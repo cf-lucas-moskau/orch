@@ -256,7 +256,7 @@ export function workerBrief(task: string, p: Project, w: Pick<Worker, 'name' | '
     `Disk: this Mac is often short on space; check df before writing more than 500 MB and keep installs and copies minimal.`,
     // A clone shares its bytes with the main checkout until written; npm ci would replace 800 MB of it (2026-11-19).
     ...installs(w.cloned).length ? [`Cloned: ${installs(w.cloned).map(c => `\`${c}\``).join(', ')} came from the main checkout as copy-on-write clones of an install that matches your lockfile, and are ready to use. Don't run npm ci or npm install unless a package-lock.json changes, and don't delete them.`] : [],
-    `When finished, end with a short report: what changed, gate results, anything you need from the user as a direct question. Never use AskUserQuestion or any dialog; put every question in the report and keep working on what you can.`, '',
+    `When finished, end with a short report: what changed, gate results, anything you need from the user as a direct question. Never use AskUserQuestion or any dialog; put every question in the report and keep working on what you can. Delete only with literal paths, never rm on a $variable or in a loop; write to a fresh output folder instead of clearing one.`, '',
   ].join('\n');
 }
 
@@ -516,10 +516,13 @@ function writtenCode(input: unknown): string {
   return [searched, i.content, i.new_string, i.new_source].filter(v => typeof v === 'string').join('\n');
 }
 
-function scanTools(transcript: string, paths: string[], text: (input: unknown) => string): string[] {
+// A transcript is its text or its lines; a long-running worker's JSONL passes 512 MB, too big for one string.
+type Transcript = string | Iterable<string>;
+
+function scanTools(transcript: Transcript, paths: string[], text: (input: unknown) => string): string[] {
   if (!paths.length) return [];
   const hits: string[] = [];
-  for (const line of transcript.split('\n')) {
+  for (const line of typeof transcript === 'string' ? transcript.split('\n') : transcript) {
     if (!line.includes('tool_use')) continue;
     let e: { message?: { content?: unknown } };
     try { e = JSON.parse(line); } catch { continue; }
@@ -534,8 +537,8 @@ function scanTools(transcript: string, paths: string[], text: (input: unknown) =
 
 // Every tool call in a Claude transcript (JSONL) that acts on one of the paths (a command, a read, a search), as short labels.
 // Only tool inputs count, so a brief or AGENTS.md that merely mentions the rule passes. These fail the gates.
-export const secretTouches = (transcript: string, paths: string[]) => scanTools(transcript, paths, accessText);
+export const secretTouches = (transcript: Transcript, paths: string[]) => scanTools(transcript, paths, accessText);
 
 // Tool calls that write code naming one of the paths (a guard that refuses it, or a script that loads it), or search for it as a pattern.
 // These warn: orch reads each one before shipping.
-export const secretMentions = (transcript: string, paths: string[]) => scanTools(transcript, paths, writtenCode);
+export const secretMentions = (transcript: Transcript, paths: string[]) => scanTools(transcript, paths, writtenCode);

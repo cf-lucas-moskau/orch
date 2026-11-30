@@ -20,6 +20,7 @@ import { pendingLines } from './ideas.ts';
 import { parseDfFreeGb, renderDisk, SAVED_DAYS, snapshotCount, staleSaved, type SavedEntry } from './disk.ts';
 import { cloneFromMain, DOCKER_RAW, duKb, ownKb, swapGb } from './disk-io.ts';
 import { failingTests } from './gate-output.ts';
+import { transcriptLines } from './transcript-io.ts';
 import { isMerged, mergedHeads } from './merged.ts';
 import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
@@ -381,10 +382,9 @@ function runGates(w: Worker, title?: string, art = false): { passed: boolean; re
   const secret = SECRET_PATHS[w.repo] ?? [];
   if (secret.length) {
     const tx = readdirSync(join(homedir(), '.claude', 'projects')).map(d => join(homedir(), '.claude', 'projects', d, `${w.sid}.jsonl`)).find(f => w.sid && existsSync(f));
-    const txText = tx ? readFileSync(tx, 'utf8') : '';
-    const mentions = secretMentions(txText, secret);
+    const mentions = secretMentions(transcriptLines(tx), secret);
     if (mentions.length) lines.push(`WARN worker wrote code naming ${secret.join(', ')}: orch reads each before shipping (a guard is fine, a loader is a D-56 touch)`, ...mentions.slice(0, 5));
-    const found = [...secretTouches(txText, secret),
+    const found = [...secretTouches(transcriptLines(tx), secret),
       ...git(w.worktree, 'diff', '--name-only', 'HEAD').split('\n').concat(git(w.worktree, 'ls-files', '--others', '--exclude-standard').split('\n')).filter(f => secret.some(s => f.startsWith(s)))];
     // Hits orch already read and accepted (accept-touches) stay in the transcript; they warn instead of failing again.
     const accepted = new Set((JSON.parse(read('accepted-touches.json', '{}')) as Record<string, string[]>)[w.name] ?? []);
@@ -395,10 +395,11 @@ function runGates(w: Worker, title?: string, art = false): { passed: boolean; re
     else lines.push(`PASS no touch of ${secret.join(', ')}`);
   }
   for (const g of p.gates) {
-    const r = spawnSync('/bin/bash', ['-lc', g], { cwd: w.worktree, encoding: 'utf8', timeout: 15 * 60_000 });
+    // 30 min: evrloot's art:gate runs ~56 test files plus the citizen e2e and passed 15 min under swap (26.11.).
+    const r = spawnSync('/bin/bash', ['-lc', g], { cwd: w.worktree, encoding: 'utf8', timeout: GATE_TIMEOUT_MS });
     const ok = r.status === 0;
     if (!ok) failed++;
-    lines.push(`${ok ? 'PASS' : 'FAIL'} ${g}`);
+    lines.push(`${ok ? 'PASS' : 'FAIL'} ${g}${r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? ` (killed after ${GATE_TIMEOUT_MS / 60_000} min, no verdict)` : ''}`);
     if (!ok) {
       const output = (r.stdout ?? '') + (r.stderr ?? '');
       const named = failingTests(output);
@@ -424,13 +425,15 @@ function gates([name, ...args]: string[]) {
   process.exit(r.passed ? 0 : 1);
 }
 
+const GATE_TIMEOUT_MS = 30 * 60_000;
+
 // accept-touches <worker> "<why>": orch read every current D-56 hit of this worker and found no access; later gates skip exactly these.
 function acceptTouches([name, why]: string[]) {
   if (!why) throw new Error('accept-touches <worker> "<why: what orch read and why it is no access>"');
   const w = worker(name);
   const secret = SECRET_PATHS[w.repo] ?? [];
   const tx = readdirSync(join(homedir(), '.claude', 'projects')).map(d => join(homedir(), '.claude', 'projects', d, `${w.sid}.jsonl`)).find(f => w.sid && existsSync(f));
-  const hits = secretTouches(tx ? readFileSync(tx, 'utf8') : '', secret);
+  const hits = secretTouches(transcriptLines(tx), secret);
   const all = JSON.parse(read('accepted-touches.json', '{}')) as Record<string, string[]>;
   all[w.name] = [...new Set([...(all[w.name] ?? []), ...hits])];
   writeFileSync(join(root, 'accepted-touches.json'), JSON.stringify(all, null, 2) + '\n');
