@@ -17,7 +17,8 @@ export type AccountsState = {
 };
 export const EMPTY: AccountsState = { usage: {}, lastSwitch: 0, fullSaid: 0, loginSaid: {}, errorSaid: {} };
 
-export const SWITCH_AT = 95; // switch when the active seat passes this on either window
+export const SWITCH_AT = 95; // switch when the active seat passes this on the 5-hour window
+export const WEEK_CAP = 90; // Lucas 26.11.: no seat goes past 90% of its week; all seats there = ACCOUNT pause, work stops
 export const ROOM_BELOW = 90; // the target seat must be under this on both windows
 export const GAP_MS = 30 * 60_000; // never two switches within this
 export const RESET_SOON_MS = 15 * 60_000; // a full window that resets this soon is waited out instead
@@ -60,7 +61,7 @@ export type Verdict =
 export function decide(accounts: Account[], active: string, s: AccountsState, now: number): Verdict {
   const u = s.usage[active];
   if (!u || now - u.at > STALE_MS) return { kind: 'stay' };
-  const hot = windows(u).filter(([, w]) => pctNow(w, now) >= SWITCH_AT);
+  const hot = windows(u).filter(([k, w]) => pctNow(w, now) >= (k === 'week' ? WEEK_CAP : SWITCH_AT));
   if (!hot.length) return { kind: 'stay' };
   // Every full window resets within minutes: waiting is cheaper than a switch.
   if (hot.every(([, w]) => w.resetsAt - now <= RESET_SOON_MS)) return { kind: 'stay' };
@@ -81,7 +82,10 @@ export function decide(accounts: Account[], active: string, s: AccountsState, no
     .filter(t => t > now);
   const earliest = room.length ? ` Earliest room: ${when(Math.min(...room), now)}.` : '';
   const rest = others.map(a => s.usage[a.name] ? `${a.name}: ${describe(s.usage[a.name], now)}` : `${a.name}: no numbers yet`).join('; ');
-  return { kind: 'full', line: `ACCOUNT full: ${active}: ${describe(u, now)}; ${rest}.${earliest}` };
+  const capped = pctNow(u.sevenDay, now) >= WEEK_CAP;
+  return { kind: 'full', line: capped
+    ? `ACCOUNT pause: every seat is at the ${WEEK_CAP}% weekly cap (${active}: ${describe(u, now)}; ${rest}).${earliest} Stop the lead and the workers.`
+    : `ACCOUNT full: ${active}: ${describe(u, now)}; ${rest}.${earliest}` };
 }
 
 // Which seats to poll now: the active one every 3 minutes, the others every 15.

@@ -46,6 +46,13 @@ test('the weekly window alone triggers it too, in both directions', () => {
   assert.equal(decide(A, 'gmbh', st({ gmbh: u(10, 95), inst: u(20, 30) }), now).kind, 'switch');
 });
 
+test('Lucas\'s weekly cap: the active seat at 90% of its week moves, and with no seat under 90% the line says pause', () => {
+  assert.equal(decide(A, 'inst', st({ inst: u(10, 90), gmbh: u(5, 40) }), now).kind, 'switch');
+  assert.equal(decide(A, 'inst', st({ inst: u(10, 89), gmbh: u(5, 40) }), now).kind, 'stay');
+  const v = decide(A, 'inst', st({ inst: u(10, 91), gmbh: u(0, 100) }), now);
+  assert.match(v.kind === 'full' ? v.line : '', /^ACCOUNT pause: every seat is at the 90% weekly cap \(inst: 5h 10%, week 91%; gmbh: 5h 0%, week 100%\)\..* Stop the lead and the workers\.$/);
+});
+
 test('a target at 90% or more on either window is no target', () => {
   const v = decide(A, 'inst', st({ inst: u(97, 50), gmbh: u(5, 90) }), now);
   assert.equal(v.kind, 'full');
