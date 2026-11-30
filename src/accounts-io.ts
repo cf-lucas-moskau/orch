@@ -46,7 +46,14 @@ export function writeItem(service: string, value: string): boolean {
   const r = spawnSync('security', ['-i'], { input: `add-generic-password -U -a "${user()}" -s "${service}" -X "${hex}"\n`, encoding: 'utf8', timeout: 15_000 });
   return r.status === 0 && readItem(service) === value;
 }
-export const liveLogin = () => parseLogin(readItem(LIVE));
+// Claude Code's own token refresh rewrites the live item without organizationUuid (30.11.); ~/.claude.json still names the org.
+const withOrg = (l: Login | undefined): Login | undefined =>
+  l && !l.organizationUuid ? { ...l, organizationUuid: readJson(CLAUDE_JSON, {}).oauthAccount?.organizationUuid } : l;
+const rawWithOrg = (raw: string, org: string | undefined) => {
+  const o = JSON.parse(raw);
+  return o.claudeAiOauth?.organizationUuid || !org ? raw : JSON.stringify({ ...o, claudeAiOauth: { ...o.claudeAiOauth, organizationUuid: org } });
+};
+export const liveLogin = () => withOrg(parseLogin(readItem(LIVE)));
 export const storeLogin = (a: Account) => parseLogin(readItem(serviceFor(a.dir)));
 
 // Which seat the live login belongs to.
@@ -125,7 +132,7 @@ async function checkLive(): Promise<string | undefined> {
 }
 
 export async function swap(from: Account, to: Account, now = Date.now(), liveOrg = checkLive, claudeJson = true): Promise<string | undefined> {
-  const rawLive = readItem(LIVE), live = parseLogin(rawLive);
+  const rawLive = readItem(LIVE), live = withOrg(parseLogin(rawLive));
   if (!rawLive || !live) return 'no live login to save';
   if (live.organizationUuid !== from.orgId) return `the live login is not ${from.name}`;
   // A refresh is about due: a session may write a new live token any second, which this swap would lose.
@@ -134,7 +141,7 @@ export async function swap(from: Account, to: Account, now = Date.now(), liveOrg
   if (!rawTarget || !target) return `${to.name} has no stored login (orch account login ${to.name})`;
   if (target.organizationUuid !== to.orgId) return `${to.name}'s stored login belongs to another organization`;
   if (target.refreshTokenExpiresAt && target.refreshTokenExpiresAt <= now) return `${to.name}'s stored login has expired (orch account login ${to.name})`;
-  if (!writeItem(serviceFor(from.dir), rawLive)) return `could not save ${from.name}'s login to its store`;
+  if (!writeItem(serviceFor(from.dir), rawWithOrg(rawLive, from.orgId))) return `could not save ${from.name}'s login to its store`;
   if (!writeItem(LIVE, rawTarget)) {
     writeItem(LIVE, rawLive);
     return 'could not write the live login; left it as it was';
@@ -198,7 +205,7 @@ export async function finishLogin(root: string, name: string, code: string): Pro
 
 // The seat that is live right now gets a store from the live login, so it can be switched back to later.
 export function adoptLive(name: string, orgId: string, orgName: string): Account | string {
-  const raw = readItem(LIVE), live = parseLogin(raw);
+  const raw = readItem(LIVE), live = withOrg(parseLogin(raw));
   if (!raw || live?.organizationUuid !== orgId) return 'the live login is not that organization';
   const dir = storeDir(name);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
