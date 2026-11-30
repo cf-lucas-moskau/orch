@@ -41,3 +41,18 @@ test('searching for the path as a pattern warns; searching inside it or reading 
   assert.equal(secretTouches(t(`grep -l "x" apps | xargs cat "data/admin/a.json"`), ['data/admin']).length, 1);
   assert.equal(secretTouches(t(`cat "data/admin/a.json"`), ['data/admin']).length, 1);
 });
+
+test('transcript lines stream in chunks, across chunk edges and multibyte text', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { transcriptLines } = await import('../src/transcript-io.ts');
+  const long = say('ä'.repeat(700_000));
+  const hit = use('Bash', { command: 'cat data/admin/x' });
+  const f = join(mkdtempSync(join(tmpdir(), 'tx-')), 't.jsonl');
+  writeFileSync(f, [long, hit, long, 'tail without newline'].join('\n'));
+  const lines = [...transcriptLines(f)];
+  assert.deepEqual(lines, [long, hit, long, 'tail without newline']);
+  assert.equal(secretTouches(transcriptLines(f), ['data/admin']).length, 1);
+  assert.deepEqual([...transcriptLines(undefined)], []);
+});
