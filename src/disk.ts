@@ -123,3 +123,22 @@ export function renderDisk(r: DiskReport): string {
     ...top.map(t => row(t.kb, t.what)),
   ].join('\n');
 }
+
+// Chrome on macOS runs from an APFS clone of its own app in <user dir>/X/<bundle id>.code_sign_clone/ and deletes it
+// on a clean quit. A killed Chrome (Playwright, agents, crashes) leaves its clone behind: 61 of them on 30.11., 130 GB
+// by du. The watcher sweeps every hour. A clone stays while any process has a file open in it (lsof) or while it is
+// under 10 minutes old, so a Chrome that is starting keeps its copy.
+export const CLONE_SWEEP_MS = 60 * 60_000;
+export const CLONE_GRACE_MS = 10 * 60_000;
+export const parseCloneNames = (lsof: string) => new Set(lsof.match(/code_sign_clone\.[A-Za-z0-9]+/g) ?? []);
+export type Clone = { path: string; name: string; mtime: number };
+export const staleClones = (clones: Clone[], inUse: Set<string>, now: number) =>
+  clones.filter(c => !inUse.has(c.name) && now - c.mtime >= CLONE_GRACE_MS).map(c => c.path);
+export const cloneLine = (removed: number, kb: number) =>
+  removed ? `DISK chrome: removed ${removed} leftover Chrome cop${removed === 1 ? 'y' : 'ies'} (${gb(kb)} GB by du, less on disk: clones share blocks)` : '';
+
+// Logs that grow without rotation: launchd services write stdout into them forever. syncthing.log reached 48 GB on
+// 30.11. (a warning per undeletable folder every 16 minutes). The hourly sweep empties one once it passes LOG_CAP_KB.
+export const CAPPED_LOGS = ['/opt/homebrew/var/log/syncthing.log'];
+export const LOG_CAP_KB = 1024 * 1024;
+export const logLine = (path: string, kb: number) => `DISK log: emptied ${path} at ${gb(kb)} GB`;

@@ -1,9 +1,10 @@
 // Disk measurements shared by orch disk and the watcher (src/disk.ts decides what they mean).
 import { execFile, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, truncateSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
 import { homedir } from 'node:os';
-import { installMatches, parseSwapGb } from './disk.ts';
+import { CAPPED_LOGS, installMatches, LOG_CAP_KB, parseCloneNames, parseSwapGb, staleClones, type Clone } from './disk.ts';
 
 const out = (cmd: string, args: string[], timeout = 120_000) => new Promise<string>(res =>
   execFile(cmd, args, { encoding: 'utf8', timeout, maxBuffer: 1 << 24 }, (_e, stdout) => res(stdout ?? '')));
@@ -75,3 +76,43 @@ export function cloneFromMain(main: string, wt: string, clone: string[]): CloneR
 }
 
 export const DOCKER_RAW = join(homedir(), 'Library/Containers/com.docker.docker/Data/vms/0/data/Docker.raw');
+
+// Chrome's leftover code-sign clones (staleClones in src/disk.ts). The X folder sits next to the per-user cache folder.
+// lsof says which clones a running Chrome uses; when it shows none while Chrome runs, lsof failed and nothing goes.
+export function chromeClones(): Clone[] {
+  const cache = spawnSync('getconf', ['DARWIN_USER_CACHE_DIR'], { encoding: 'utf8', timeout: 10_000 }).stdout?.trim();
+  if (!cache) return [];
+  const x = join(dirname(cache), 'X');
+  const ls = (d: string) => { try { return readdirSync(d); } catch { return []; } };
+  return ls(x).filter(b => b.endsWith('.code_sign_clone')).flatMap(b => ls(join(x, b))
+    .filter(n => n.startsWith('code_sign_clone.'))
+    .map(n => { const path = join(x, b, n); try { return { path, name: n, mtime: statSync(path).mtimeMs }; } catch { return undefined; } })
+    .filter((c): c is Clone => !!c));
+}
+
+export async function sweepChromeClones(now = Date.now()): Promise<{ removed: number; kb: number; skipped?: string }> {
+  const clones = chromeClones();
+  if (!clones.length) return { removed: 0, kb: 0 };
+  const inUse = parseCloneNames(await out('lsof', ['-Fn'], 120_000));
+  const chromeRuns = spawnSync('pgrep', ['-f', 'Google Chrome|Chromium'], { encoding: 'utf8', timeout: 10_000 }).stdout?.trim();
+  if (chromeRuns && !inUse.size) return { removed: 0, kb: 0, skipped: 'Chrome runs but lsof shows no clone in use' };
+  let removed = 0, kb = 0;
+  for (const path of staleClones(clones, inUse, now)) {
+    const size = await duKb(path);
+    try { await rm(path, { recursive: true, force: true }); removed++; kb += size; } catch {}
+  }
+  return { removed, kb };
+}
+
+// Empty each capped log past LOG_CAP_KB (src/disk.ts). launchd opens StandardOutPath in append mode, so the writer goes
+// on at offset 0 instead of leaving a sparse file. Returns what was emptied, in KB.
+export function capLogs(logs = CAPPED_LOGS, capKb = LOG_CAP_KB): { path: string; kb: number }[] {
+  return logs.flatMap(path => {
+    try {
+      const kb = statSync(path).size / 1024;
+      if (kb < capKb) return [];
+      truncateSync(path, 0);
+      return [{ path, kb }];
+    } catch { return []; }
+  });
+}

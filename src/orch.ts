@@ -17,8 +17,8 @@ import { addressTask, mergeBlocker, renderTriage, triagePrs, type Pr, type PrSta
 import { due, nextRun, orchPane, parseRoutine, parseSchedule, renderRoutine, runName, validRoutineName, type Mode, type Routine, type RoutineState } from './routines.ts';
 import { idea as ideaCmd, loadIdeas } from './ideas-io.ts';
 import { pendingLines } from './ideas.ts';
-import { parseDfFreeGb, renderDisk, SAVED_DAYS, snapshotCount, staleSaved, type SavedEntry } from './disk.ts';
-import { cloneFromMain, DOCKER_RAW, duKb, ownKb, swapGb } from './disk-io.ts';
+import { cloneLine, parseDfFreeGb, renderDisk, SAVED_DAYS, snapshotCount, staleSaved, type SavedEntry } from './disk.ts';
+import { chromeClones, cloneFromMain, DOCKER_RAW, duKb, ownKb, swapGb, sweepChromeClones } from './disk-io.ts';
 import { failingTests } from './gate-output.ts';
 import { transcriptLines } from './transcript-io.ts';
 import { isMerged, mergedHeads } from './merged.ts';
@@ -491,6 +491,8 @@ function cleanup([name, ...args]: string[]) {
   const extra = [kept.length ? `${kept.join(', ')} saved to ${saved}` : '', downed.length ? `compose ${downed.join(', ')} down -v` : '', hadScratch ? 'scratch folder deleted' : ''].filter(Boolean).join(', ');
   log(`cleanup ${name}${abandon ? ' (abandoned, the user decided)' : ''}: pane ${w.pane} closed, worktree removed${extra ? `, ${extra}` : ''}, branch ${w.branch} kept`);
   console.log(`${name} cleaned up${extra ? ` (${extra})` : ''}; branch ${w.branch} kept`);
+  // The worker's killed browsers leave Chrome code-sign clones (src/disk.ts); sweep them now, not at the next hourly pass.
+  void sweepChromeClones().then(r => { if (r.removed) { log(`cleanup ${name}: ${cloneLine(r.removed, r.kb)}`); console.log(cloneLine(r.removed, r.kb)); } }).catch(() => {});
 }
 
 // Files a worker's branch would change if merged into the default branch now, plus uncommitted and untracked ones.
@@ -1155,6 +1157,8 @@ async function diskReport() {
     snapshots: snapshotCount(spawnSync('tmutil', ['listlocalsnapshots', '/'], { encoding: 'utf8', timeout: 30_000 }).stdout ?? ''),
     worktrees, saved: { kb: savedKb, folders: entries.length, stale: staleSaved(entries, Date.now()).length }, dockerKb, scratchKb,
   }));
+  const clones = chromeClones().length;
+  if (clones > 1) console.log(`\n${clones} Chrome code-sign clones (one per running Chrome is normal); the watcher sweeps leftovers hourly`);
 }
 
 const [cmd, ...args] = process.argv.slice(2);

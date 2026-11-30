@@ -14,8 +14,8 @@ import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type L
 import { post, prune, read, readBeat } from './lead-inbox.ts';
 import { replay as replayStalls, stallLine, step as stepStall, tick as tickStalls, type Stall } from './stall.ts';
 import { parseDiskFloor } from './dispatch.ts';
-import { afterThin, CHECK_MS, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
-import { ownKb, swapGb } from './disk-io.ts';
+import { afterThin, CHECK_MS, CLONE_SWEEP_MS, cloneLine, logLine, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
+import { capLogs, ownKb, swapGb, sweepChromeClones } from './disk-io.ts';
 import { decide, errorLine, loginLines, pollDue } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState, readUsage, saveState, swap } from './accounts-io.ts';
 import { buildLimit, building, EMPTY, idleDue, idleLine, mergedNotCleaned, noteDone, prune as pruneDone, unshipped, unshippedDue, waitingWork, type CapacityState } from './capacity.ts';
@@ -306,6 +306,7 @@ function startOrchSide() {
   setInterval(() => void ensureQueue(), 60_000);
   setInterval(checkDisk, Number(process.env.ORCH_DISK_CHECK_MS ?? CHECK_MS));
   setInterval(() => void checkSizes(), Number(process.env.ORCH_DISK_CHECK_MS ?? CHECK_MS));
+  setInterval(() => void sweepClones(), Number(process.env.ORCH_CLONE_SWEEP_MS ?? CLONE_SWEEP_MS));
   void checkCapacity();
   setInterval(() => void checkCapacity(), Number(process.env.ORCH_CAPACITY_CHECK_MS ?? 60_000));
   void checkAccounts();
@@ -469,6 +470,20 @@ async function checkSizes() {
     for (const l of r.lines) say(l);
   } catch (e) { console.log(`DISK error: size check ${e instanceof Error ? e.message : e}`); }
   finally { sizing = false; }
+}
+
+// Chrome's leftover code-sign clones and oversized logs (src/disk.ts), hourly. DISK chrome and DISK log are FYI; one sweep at a time.
+let sweeping = false;
+async function sweepClones() {
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    for (const l of capLogs()) say(logLine(l.path, l.kb));
+    const r = await sweepChromeClones();
+    const line = cloneLine(r.removed, r.kb);
+    if (line) say(line);
+  } catch (e) { console.log(`DISK error: chrome sweep ${e instanceof Error ? e.message : e}`); }
+  finally { sweeping = false; }
 }
 
 // Keep board.md and sessions.json fresh so new sessions get names (the plan's 10-minute refresh).
