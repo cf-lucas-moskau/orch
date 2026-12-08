@@ -143,6 +143,18 @@ class M365(unittest.TestCase):
         self.assertEqual((fake.calls[0][1]['startDateTime'], fake.calls[0][1]['endDateTime']),
                          ('2026-12-23T23:00:00+00:00', '2026-12-25T23:00:00+00:00'))
 
+    def test_calendar_until_bounds_a_past_day(self):
+        fake.routes = {G + '/me/calendarView': (200, {'value': []})}
+        run('calendar', '1', '--since', '2026-12-03', '--until', '2026-12-04')
+        self.assertEqual((fake.calls[0][1]['startDateTime'], fake.calls[0][1]['endDateTime']),
+                         ('2026-12-02T23:00:00+00:00', '2026-12-03T23:00:00+00:00'))
+
+    def test_mail_until_adds_an_upper_bound(self):
+        fake.routes = {G + '/me/messages': (200, 'messages-2.json')}
+        run('mail', '--since', '2026-11-01', '--until', '2026-11-02')
+        self.assertEqual(fake.calls[0][1]['$filter'],
+                         'receivedDateTime ge 2026-10-31T23:00:00Z and receivedDateTime lt 2026-11-01T23:00:00Z')
+
     def test_calendar_since_text(self):
         fake.routes = {G + '/me/calendarView': (200, 'calendar-past.json'),
                        G + '/me/calendarView?$skiptoken=past2': (200, {'value': []})}
@@ -395,7 +407,7 @@ class M365(unittest.TestCase):
         self.assertEqual(fake.calls[1][1]['$filter'], 'createdDateTime lt 2026-11-11T23:00:00Z', 'next midnight in Berlin')
         with self.assertRaises(SystemExit) as e:
             run('chats', '--until', '2026-11-12')
-        self.assertEqual(e.exception.code, '--until: not supported by chats (only chat)')
+        self.assertEqual(e.exception.code, '--until: not supported by chats (only calendar, mail, chat)')
 
     def test_chat_not_granted(self):
         fake.routes = {G + '/chats/19%3Aabc%40thread.v2': (403, None)}

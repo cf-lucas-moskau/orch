@@ -4,9 +4,9 @@ Run with ~/.local/share/orch-m365/venv/bin/python scripts/m365.py <command>.
   login                 device code sign-in (prints the code; waits until Lucas signs in)
   me                    who is signed in
   calendar [days]       events from today for N days (default 1)
-  calendar [days] --since <d>  events from date d (past included) until N days after today, or after d if d is later
+  calendar [days] --since <d> [--until <d>]  events from date d (past included) until N days after today, or after d if d is later; --until ends the range there
   mail [n] [query]      newest n messages (default 10), optional $search query
-  mail [n] --since <d>  messages received since date d (YYYY-MM-DD or ISO time), all of them unless n is given
+  mail [n] --since <d> [--until <d>]  messages received since date d (YYYY-MM-DD or ISO time) and before --until, all of them unless n is given
   read <message id>     one message with its full body as text
   event <event id>      one calendar event with its full description as text
   chats [n] [--since d] newest n Teams chats (default 20) with their messages; needs Chat.Read (sign in with M365_CHAT=1)
@@ -330,8 +330,8 @@ def command(argv):
         sys.exit(f'--json: not supported by {cmd} (only {", ".join(JSON_CMDS)})')
     if since and cmd not in SINCE_CMDS:
         sys.exit(f'--since: not supported by {cmd} (only {", ".join(SINCE_CMDS)})')
-    if before and cmd != 'chat':
-        sys.exit(f'--until: not supported by {cmd} (only chat)')
+    if before and cmd not in ('calendar', 'mail', 'chat'):
+        sys.exit(f'--until: not supported by {cmd} (only calendar, mail, chat)')
     since, before = since and parse_since(since), before and parse_since(before)
     fresh = lambda s: since is None or (s is not None and ts(s) >= since)
     if cmd == 'login':
@@ -345,7 +345,7 @@ def command(argv):
         days = int(argv[1]) if len(argv) > 1 else 1
         today = now().replace(hour=0, minute=0, second=0, microsecond=0)
         start = since or today
-        end = max(today, start) + dt.timedelta(days=days)
+        end = before or max(today, start) + dt.timedelta(days=days)
         ev = get(f'{ME}/calendarView', {'startDateTime': start.isoformat(), 'endDateTime': end.isoformat(),
                                        '$orderby': 'start/dateTime', '$top': 100,
                                        '$select': 'id,subject,start,end,location,organizer,attendees,isOnlineMeeting,'
@@ -368,8 +368,10 @@ def command(argv):
             p['$search'] = '"' + q.replace('"', ' ') + '"'
         else:
             p['$orderby'] = 'receivedDateTime desc'
-        if since:
-            p['$filter'] = f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}"
+        bounds = ([f"receivedDateTime ge {since.strftime('%Y-%m-%dT%H:%M:%SZ')}"] if since else []) + (
+            [f"receivedDateTime lt {before.strftime('%Y-%m-%dT%H:%M:%SZ')}"] if before else [])
+        if bounds:
+            p['$filter'] = ' and '.join(bounds)
         ms = get(f'{ME}/messages', p, {'ConsistencyLevel': 'eventual'} if q else None, all_pages=True, limit=n).get('value', [])
         if as_json:
             return dump([message(m) for m in ms])

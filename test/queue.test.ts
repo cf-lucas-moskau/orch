@@ -235,7 +235,7 @@ async function page(t: { after: (fn: () => void) => void }) {
 case "$1 $2" in
   "agent list") echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch"}]}}';;
   "agent read") printf '\\xe2\\x9d\\xaf \\n\\xe2\\x94\\x80\\xe2\\x94\\x80\\n';;
-  "agent prompt") printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; echo '{"result":{}}';;
+  "agent prompt") sleep 1; printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; echo '{"result":{}}';;
   "agent get") echo '{"result":{"agent":{"agent_status":"working"}}}';;
 esac
 `);
