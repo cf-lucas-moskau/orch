@@ -60,9 +60,13 @@ test('plan marker round-trips and rejects junk', () => {
   const p = buildPlan({ date: MON, rules, existing: [], signals: [sig('session', 'work in orch', 60)] });
   const back = parsePlanMarker(`# D-1\n\n${planMarker(p)}\n`);
   assert.equal(back?.date, MON);
-  assert.deepEqual(back?.rows, p.rows);
+  assert.deepEqual(back?.rows, p.rows.map(({ why: _w, ...r }) => r), 'the why lines stay out of the marker');
+  assert.ok(p.rows[0].why?.[0].startsWith('session 60 min: work in orch'));
   assert.equal(parsePlanMarker('<!-- tempo-plan {nope} -->'), undefined);
   assert.equal(parsePlanMarker('nothing'), undefined);
+  const two = `${planMarker({ ...p, date: '2026-12-01' })}\n${planMarker(p)}`;
+  assert.equal(parsePlanMarker(two, MON)?.date, MON, 'a multi-day decision gives the marker of the asked day');
+  assert.equal(parsePlanMarker(two, '2026-12-02'), undefined);
 });
 
 test('calendar: cancelled, all-day and other-day events are not meetings; an all-day Urlaub is an absence', () => {

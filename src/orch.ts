@@ -398,7 +398,14 @@ function runGates(w: Worker, title?: string, art = false): { passed: boolean; re
   }
   for (const g of p.gates) {
     // 30 min: evrloot's art:gate runs ~56 test files plus the citizen e2e and passed 15 min under swap (26.11.).
-    const r = spawnSync('/bin/bash', ['-lc', g], { cwd: w.worktree, encoding: 'utf8', timeout: GATE_TIMEOUT_MS });
+    // Through scripts/heavy-run, so a gate takes a slot in the same queue as the workers' heavy test and cut runs
+    // instead of doubling up on them (load 57 on 3.12.); the queue wait gets its own hour on top of the gate's time.
+    const heavy = join(root, 'scripts', 'heavy-run');
+    // Gates run on this Mac with the data folder, so data-backed checks must not pass as "unverified" (evrloot 3.12.).
+    const env = { ...process.env, EVR_DATA_REQUIRED: '1' };
+    const r = existsSync(heavy)
+      ? spawnSync(heavy, [`gate-${w.name}`, '--', '/bin/bash', '-lc', g], { cwd: w.worktree, encoding: 'utf8', env, timeout: GATE_TIMEOUT_MS + 60 * 60_000 })
+      : spawnSync('/bin/bash', ['-lc', g], { cwd: w.worktree, encoding: 'utf8', env, timeout: GATE_TIMEOUT_MS });
     const ok = r.status === 0;
     if (!ok) failed++;
     lines.push(`${ok ? 'PASS' : 'FAIL'} ${g}${r.error && (r.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? ` (killed after ${GATE_TIMEOUT_MS / 60_000} min, no verdict)` : ''}`);
@@ -857,11 +864,16 @@ function prs([repoArg]: string[]) {
 }
 
 function address([repoArg, n, ...args]: string[]) {
-  if (!repoArg || !n) die('usage: orch address <repo> <pr> [--kind codex]');
+  if (!repoArg || !n) die('usage: orch address <repo> <pr> [--kind codex] [--own <review-file>]');
   const p = project(repoArg);
   const kind = (args.includes('--kind') ? args[args.indexOf('--kind') + 1] : 'claude') as Kind;
   const { me, prs } = openPrs(p);
-  const t = triagePrs(prs, me).find(x => x.pr.number === Number(n.replace('#', ''))) ?? die(`#${n} is not an open PR in ${p.repo}`);
+  const found = triagePrs(prs, me).find(x => x.pr.number === Number(n.replace('#', ''))) ?? die(`#${n} is not an open PR in ${p.repo}`);
+  // --own: Lucas asked orch to fix a colleague's PR itself; the feedback is orch's own posted review.
+  const own = args.includes('--own') ? args[args.indexOf('--own') + 1] : undefined;
+  const t = own
+    ? { kind: 'address' as const, pr: found.pr, feedback: [{ who: me, where: 'the review', body: readFileSync(join(root, own), 'utf8') }] }
+    : found;
   if (t.kind !== 'address') die(`#${t.pr.number} has no colleague feedback to address (${t.kind})`);
   const blocked = potetoMissing([kind], potetoSkill());
   if (blocked) die(blocked);
@@ -887,11 +899,19 @@ function postReview([repoArg, n, file, ...args]: string[]) {
   console.log(`review ${approve ? 'approved' : 'posted'} on #${n}`);
 }
 
+// The worktree's checked-out branch must be the recorded one: a worker that switched branches after a merge
+// would otherwise push its new work onto the old, merged branch (#596 on 3.12.).
+function onRecordedBranch(name: string, w: { worktree: string; branch: string }) {
+  const current = git(w.worktree, 'rev-parse', '--abbrev-ref', 'HEAD').trim();
+  if (current !== 'HEAD' && current !== w.branch) die(`${name}'s worktree is on ${current}, but orch recorded ${w.branch}; push or open the PR by hand, or start a new worker for the new branch`);
+}
+
 // Never forced: a rejected push comes back as an error for a decision.
 function push([name, ...args]: string[]) {
   if (!name) die(`usage: orch push <worker> ${OUTWARD}`);
   const by = allowed('push', args);
   const w = worker(name);
+  onRecordedBranch(name, w);
   const target = w.prHead ?? w.branch;
   const r = spawnSync('git', ['-C', w.worktree, 'push', 'origin', `HEAD:${target}`], { encoding: 'utf8' });
   if (r.status !== 0) die(`push failed: ${r.stderr.trim()}`);
@@ -905,6 +925,7 @@ function openPr([name, ...args]: string[]) {
   const by = allowed('push', args);
   const w = worker(name);
   if (w.prHead) die(`${name} works on an existing PR branch (${w.prHead}); push updates it`);
+  onRecordedBranch(name, w);
   const p = projectOf(w);
   const base = args.includes('--base') ? args[args.indexOf('--base') + 1] : null;
   const title = prTitle(w.task);
@@ -921,9 +942,16 @@ function merge([repoArg, n, ...args]: string[]) {
   const by = allowed('merge', args);
   const p = project(repoArg);
   const pr = n.replace('#', '');
-  const state: PrState & { headRefName: string; baseRefName: string; headRefOid: string } =
+  const read = (): PrState & { headRefName: string; baseRefName: string; headRefOid: string } =>
     JSON.parse(gh(p.path, 'pr', 'view', pr, '--json', 'isDraft,mergeable,reviewDecision,statusCheckRollup,headRefName,baseRefName,headRefOid'));
-  const behind = commitsBehind(p.path, pr, state.baseRefName, state.headRefOid);
+  let state = read();
+  let behind = commitsBehind(p.path, pr, state.baseRefName, state.headRefOid);
+  // Right after a push GitHub can still report the old head, which lacks the base merge (#577, #579 on 1.12.): read again before refusing.
+  for (let i = 0; i < 3 && behind; i++) {
+    spawnSync('sleep', ['5']);
+    state = read();
+    behind = commitsBehind(p.path, pr, state.baseRefName, state.headRefOid);
+  }
   // A stacked child's base is its parent's orch branch until it is retargeted; merged into that, it never reaches main.
   if (state.baseRefName.startsWith('orch/')) {
     const m = mergedHeads(p.path, state.baseRefName);
