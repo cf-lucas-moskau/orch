@@ -4,8 +4,10 @@
 // Tailnet requests need a token cookie (secrets/queue-token), set by a one-time login link printed to stdout; localhost needs none.
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { lookup as dnsLookup } from 'node:dns';
+import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
+import { get as httpsGet } from 'node:https';
 import { homedir, networkInterfaces } from 'node:os';
 import { extname, join } from 'node:path';
 import type { FeedEvent } from './board.ts';
@@ -14,9 +16,9 @@ import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
-import { cockpitRev, inFolder, localStamp, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, workerCards, workerNow, workersBar } from './cockpit.ts';
+import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, topicBoard, topicMessage, type Signals } from './topics.ts';
-import { changeTopic, loadTopics } from './topics-io.ts';
+import { changeTopicAsync, loadTopics } from './topics-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
 
@@ -35,15 +37,43 @@ function feed(workers: Worker[]): FeedEvent[] {
   const sids = new Set(running.map(w => w.sid).filter(Boolean)), trees = new Set(running.map(w => w.worktree));
   const files = list('feed').filter(f => /^\d{4}-\d\d-\d\d\.jsonl$/.test(f)).sort();
   const since = running.map(w => (w.started ?? '').slice(0, 10)).filter(Boolean).sort()[0] ?? '9999';
+  const roots = rootsOf();
   const out: FeedEvent[] = [];
   for (const f of files.filter((f, i) => i >= files.length - 2 || f.slice(0, 10) >= since))
-    for (const line of read(join('feed', f)).split('\n')) {
-      try {
-        const e = JSON.parse(line);
-        if (e?.sid && e?.event && (sids.has(e.sid) || trees.has(e.cwd) || e.cwd === root)) out.push({ ...e, msg: e.msg ?? '', prompt: e.prompt ?? '', cwd: e.cwd ?? '' });
-      } catch { /* partial line */ }
-    }
+    for (const e of feedFile(f)) if (sids.has(e.sid) || trees.has(e.cwd) || inFolder(e.cwd, roots)) out.push(e);
   return out;
+}
+const rootsOf = () => { try { return [root, realpathSync(root)]; } catch { return [root]; } };
+
+// Every session's hook appends to feed/<date>.jsonl many times a minute. Each file is parsed once and then only its
+// new bytes (a partial last line waits for the rest); a file that shrank or was replaced is read again from the start.
+const feedFiles = new Map<string, { ino: number; size: number; rest: Buffer; events: FeedEvent[] }>();
+function feedFile(f: string): FeedEvent[] {
+  const p = join(root, 'feed', f);
+  let s: ReturnType<typeof statSync>;
+  try { s = statSync(p); } catch { feedFiles.delete(f); return []; }
+  let c = feedFiles.get(f);
+  if (!c || c.ino !== s.ino || s.size < c.size) feedFiles.set(f, c = { ino: s.ino, size: 0, rest: Buffer.alloc(0), events: [] });
+  if (s.size > c.size) {
+    const fd = openSync(p, 'r');
+    try {
+      const buf = Buffer.alloc(s.size - c.size);
+      const n = readSync(fd, buf, 0, buf.length, c.size);
+      c.size += n;
+      // Cut at the last newline byte, so a line (or a character) split across two reads is parsed whole.
+      const all = Buffer.concat([c.rest, buf.subarray(0, n)]), end = all.lastIndexOf(0x0a) + 1;
+      c.rest = Buffer.from(all.subarray(end));
+      const lines = all.subarray(0, end).toString('utf8').split('\n');
+      for (const line of lines) {
+        try {
+          const e = JSON.parse(line);
+          if (e?.sid && e?.event) c.events.push({ ...e, msg: e.msg ?? '', prompt: e.prompt ?? '', cwd: e.cwd ?? '' });
+        } catch { /* not an event */ }
+      }
+    } finally { closeSync(fd); }
+  }
+  for (const k of feedFiles.keys()) if (!existsSync(join(root, 'feed', k))) feedFiles.delete(k);
+  return c.events;
 }
 
 // Never loadIdeas: it migrates and writes. This page only reads.
@@ -140,15 +170,21 @@ function routines(): Routine[] {
 function fingerprint(): string {
   const st = (p: string) => { try { const s = statSync(join(root, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
   const parts: string[] = ['workers.json', 'log.md', 'local.md', 'policies.md', 'routines/state.json', 'accounts/state.json', 'accounts/config.json'].map(st);
-  for (const d of ['decisions', 'topics', 'routines', 'notes', 'feed', 'ideas', 'ideas/progress', 'ideas/inbox'])
+  for (const d of ['decisions', 'topics', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
     for (const f of list(d)) parts.push(`${d}/${f}=${st(join(d, f))}`);
+  // From the feed only what the page shows: each running worker's newest event (its question, what it last said, its
+  // screenshots) and orch's own turns (the quiet events). Other sessions' hooks write there all the time; they don't count.
+  const workers = json<Worker[]>('workers.json', []), ev = feed(workers), roots = rootsOf();
+  const newest = new Map<string, string>();
+  for (const e of ev) { const k = inFolder(e.cwd, roots) ? `orch:${e.sid}` : e.sid || e.cwd; if ((newest.get(k) ?? '') < e.ts) newest.set(k, e.ts); }
+  parts.push(JSON.stringify([...newest].sort()));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
 }
-let built: { fp: string; value: ReturnType<typeof build> } | null = null;
+let built: { fp: string; value: ReturnType<typeof build> } | null = null, builds = 0;
 function cockpit() {
   const fp = fingerprint();
-  if (built?.fp !== fp) built = { fp, value: build() };
+  if (built?.fp !== fp) { built = { fp, value: build() }; builds++; }
   return built.value;
 }
 
@@ -183,7 +219,7 @@ function build() {
     return { ...i, topic: t ? { id: t.id, title: t.title } : undefined, sent: outboxView(i.key) };
   });
   const accounts = json<{ accounts?: Account[] }>('accounts/config.json', {}).accounts ?? [];
-  const roots = [root, (() => { try { return realpathSync(root); } catch { return root; } })()];
+  const roots = rootsOf();
   const orchEvents = l.feed.filter(e => inFolder(e.cwd, roots));
   allowed = {
     media: new Set([...items.flatMap(i => i.media), ...views.flatMap(v => v.media)]),
@@ -227,41 +263,51 @@ function refreshOrg() {
 
 // Whether a topic link may sit in an iframe here: no X-Frame-Options and no CSP frame-ancestors that shuts it out.
 // probeAllowed has already limited it to a tailnet host; a redirect is not followed and counts as no.
-async function frameable(u: string): Promise<boolean> {
-  try {
-    const r = await fetch(u, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
-    void r.body?.cancel();
-    const xfo = r.headers.get('x-frame-options'), csp = r.headers.get('content-security-policy') ?? '';
-    const anc = csp.match(/frame-ancestors([^;]*)/i)?.[1]?.trim();
-    return r.status >= 200 && r.status < 300 && !xfo && (!anc || anc === '*');
-  } catch { return false; }
+// The name is resolved at connect time and the connection refused unless the address is a tailnet one (isTailnetIp):
+// a *.ts.net name that resolves to loopback or the LAN is never reached.
+function frameable(u: string): Promise<boolean> {
+  return new Promise(done => {
+    const url = new URL(u);
+    const lookup = tailnetLookup((host, cb) => dnsLookup(host, { all: true }, cb));
+    const req = (url.protocol === 'https:' ? httpsGet : httpGet)(url, { lookup: lookup as never, timeout: 5000 }, r => {
+      r.destroy();
+      const xfo = r.headers['x-frame-options'], csp = String(r.headers['content-security-policy'] ?? '');
+      const anc = csp.match(/frame-ancestors([^;]*)/i)?.[1]?.trim();
+      done((r.statusCode ?? 0) >= 200 && (r.statusCode ?? 0) < 300 && !xfo && (!anc || anc === '*'));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', () => done(false));
+  });
 }
 
 // The outbox: every answer and topic note waits here HOLD_MS before it goes to orch, so Undo is a cancel on the
-// server (POST /api/cancel) and a closed tab or a locked phone loses nothing. One entry per item, which is also the
+// server (POST /api/cancel) and a closed tab or a locked phone loses nothing (a server restart inside the hold does:
+// the outbox lives in memory). One entry per item, which is also the
 // guard against two answers from two devices: held or sending refuses another, sent stays until the item leaves the
 // queue, failed can be tried again. Keys: an ask's key, or topic:<id> for "Tell orch about this topic".
 const HOLD_MS = Number(process.env.ORCH_QUEUE_HOLD_MS ?? 6000);
-type Out = { text: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; timer?: NodeJS.Timeout };
+// id: this entry, so an Undo from a device that still shows an older entry cancels nothing newer. words: the free text
+// as typed, so Undo or a failure gives it back to whichever device shows the box. warn: sent, with a problem after.
+type Out = { id: string; text: string; words?: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; warn?: string; timer?: NodeJS.Timeout };
 const outbox = new Map<string, Out>();
 let outboxStamp = 0;
 const touch = () => { outboxStamp++; };
 const hhmm = () => new Date().toLocaleTimeString('sv-SE').slice(0, 5);
 function outboxView(key: string) {
   const o = outbox.get(key);
-  return o && { text: o.text, phase: o.phase, until: o.until, at: o.at, ...(o.error ? { error: o.error } : {}) };
+  return o && { id: o.id, text: o.text, phase: o.phase, until: o.until, at: o.at, ...(o.words ? { words: o.words } : {}), ...(o.error ? { error: o.error } : {}), ...(o.warn ? { warn: o.warn } : {}) };
 }
 // Queue text for key; fire runs after the hold and says whether it reached orch. With a hold of 0 (tests) it runs at
 // once and the answer waits for it.
-async function hold(key: string, text: string, fire: () => Promise<{ ok: boolean; msg: string }>) {
-  const o: Out = { text, phase: 'held', until: Date.now() + HOLD_MS, at: '' };
+async function hold(key: string, text: string, fire: () => Promise<{ ok: boolean; msg: string; warn?: string }>, words?: string) {
+  const o: Out = { id: randomBytes(4).toString('hex'), text, words, phase: 'held', until: Date.now() + HOLD_MS, at: '' };
   outbox.set(key, o); touch();
   const go = async () => {
     if (outbox.get(key) !== o) return;
     o.phase = 'sending'; touch();
-    let r: { ok: boolean; msg: string };
+    let r: { ok: boolean; msg: string; warn?: string };
     try { r = await fire(); } catch (e) { r = { ok: false, msg: String((e as Error)?.message ?? e) }; }
-    Object.assign(o, r.ok ? { phase: 'sent', at: hhmm() } : { phase: 'failed', error: r.msg }); touch();
+    Object.assign(o, r.ok ? { phase: 'sent', at: hhmm(), warn: r.warn } : { phase: 'failed', error: r.msg }); touch();
     return r;
   };
   if (HOLD_MS <= 0) return go();
@@ -294,10 +340,11 @@ function run(cmd: string, args: string[], timeout: number) {
 
 // The same path the deck's keys take: the text lands in orch's pane as the user's own words. `orch steer` refuses
 // while the user has a draft in that pane and logs every send to log.md.
-// One send at a time, in the order they were due: two steers typing into one pane at once would interleave.
+// One send at a time, in the order they were due: two steers typing into one pane at once would interleave. stale:
+// asked at this send's turn, why it must not go any more (undefined: send it).
 let line: Promise<unknown> = Promise.resolve();
-function tellOrch(text: string): Promise<{ ok: boolean; msg: string }> {
-  const next = line.then(() => steerOrch(text));
+function tellOrch(text: string, stale?: () => string | undefined): Promise<{ ok: boolean; msg: string }> {
+  const next = line.then(() => { const why = stale?.(); return why ? { ok: false, msg: why } : steerOrch(text); });
   line = next.catch(() => undefined);
   return next;
 }
@@ -409,13 +456,15 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   }
   if (req.method === 'GET' && url.pathname === '/api/art') return reply(res, 200, art());
   if (req.method === 'GET' && url.pathname === '/api/queue') {
-    pruneOutbox(queue().map(i => i.key));
-    return reply(res, 200, { items: queue().map(i => ({ ...i, sent: outboxView(i.key) })), at: new Date().toISOString() });
+    const items = queue();
+    pruneOutbox(items.map(i => i.key));
+    return reply(res, 200, { items: items.map(i => ({ ...i, sent: outboxView(i.key) })), at: new Date().toISOString() });
   }
   // ?rev=<the rev the page shows>: when nothing changed, only { rev, same: true } goes back.
   if (req.method === 'GET' && url.pathname === '/api/cockpit') {
     let c = cockpit();
     if (pruneOutbox(c.asks.map(i => i.key))) c = cockpit();
+    res.setHeader('x-orch-builds', String(builds));
     if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, at: new Date().toISOString() });
     return reply(res, 200, { ...c, at: new Date().toISOString(), local });
   }
@@ -441,7 +490,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     const t = loadTopics(root).find(x => x.id === a.id);
     if (!t) return reply(res, 404, { error: `no topic ${String(a.id)}` });
     if (a.op === 'close' || a.op === 'reopen') {
-      const r = changeTopic(root, t.id, { op: a.op }, stamp());
+      const r = await changeTopicAsync(root, t.id, { op: a.op }, stamp());
       if (typeof r === 'string') return reply(res, 409, { error: `topic ${t.id}: ${r}` });
       logLine(`topic ${a.op} ${t.id}`);
       return reply(res, 200, { ok: true });
@@ -455,9 +504,10 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
         const sent = await tellOrch(topicMessage(t, words));
         if (!sent.ok) return sent;
         // The note goes in by the library, not the CLI: no flag parsing of the user's words, and its result counts.
-        const noted = changeTopic(root, t.id, { op: 'note', text: words, who: 'you' }, stamp());
-        return typeof noted === 'string' ? { ok: false, msg: `sent to orch, but the note failed: ${noted}` } : sent;
-      });
+        // orch has the words now: a failed note is a warning on a sent entry, so a retry never sends them twice.
+        const noted = await changeTopicAsync(root, t.id, { op: 'note', text: words, who: 'you' }, stamp(), 10_000);
+        return typeof noted === 'string' ? { ...sent, warn: `sent to orch, but the note on the topic failed: ${noted}` } : sent;
+      }, words);
       if (r && !r.ok) return reply(res, 502, { error: r.msg });
       return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
     }
@@ -471,21 +521,24 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     if ('error' in c) return reply(res, c.status, { error: c.error });
     const { key, rev } = c.item;
     const r = await hold(key, c.text, async () => {
-      // Checked again when the hold ends: an item that changed or left meanwhile gets nothing.
-      const now = buildQueue(ledger()).find(i => i.key === key);
-      if (!now || now.rev !== rev) return { ok: false, msg: `${key} changed or left the queue while the answer waited; nothing was sent` };
-      return tellOrch(c.text);
-    });
+      // Checked again at its turn in the send line (after the hold and any slower send before it): an item that
+      // changed or left meanwhile gets nothing.
+      return tellOrch(c.text, () => {
+        const now = buildQueue(ledger()).find(i => i.key === key);
+        return !now || now.rev !== rev ? `${key} changed or left the queue while the answer waited; nothing was sent` : undefined;
+      });
+    }, a.say?.trim() || undefined);
     if (r && !r.ok) return reply(res, 502, { error: r.msg });
     return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
   }
   // Undo: only while the answer or note is still held; once sending, it is orch's.
   if (req.method === 'POST' && url.pathname === '/api/cancel') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
-    let a: { key?: string };
+    let a: { key?: string; id?: string };
     try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
     const o = outbox.get(String(a.key));
-    if (!o) return reply(res, 404, { error: 'nothing waits for that' });
+    // Without the entry's id, or with an older one, nothing newer is cancelled.
+    if (!o || o.id !== a.id) return reply(res, 404, { error: 'nothing of yours waits for that' });
     if (o.phase !== 'held') return reply(res, 409, { error: o.phase === 'failed' ? 'it failed; nothing was sent' : 'too late: it is on its way to orch' });
     clearTimeout(o.timer);
     outbox.delete(String(a.key)); touch();

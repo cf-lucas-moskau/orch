@@ -4,6 +4,8 @@
 
 export type Pr = {
   number: number; title: string; url: string; isDraft: boolean; headRefName: string; baseRefName: string;
+  // A PR from a fork: its head branch lives in headRepository, not in origin; a same-named origin branch is another branch.
+  isCrossRepository?: boolean; maintainerCanModify?: boolean; headRepository?: { name: string; owner: { login: string } } | null;
   author: { login: string } | null;
   commits: { nodes: { commit: { committedDate: string } }[] };
   commitsSince?: { nodes: { commit: { oid: string; committedDate: string } }[] };
@@ -117,6 +119,21 @@ export function renderTriage(repo: string, ts: Triage[]): string {
 }
 
 // The brief an address worker gets: every open colleague comment, verbatim, with where it points.
+// Where a worker fixing PR n starts and pushes. It starts on refs/pull/<n>/head, the PR's real head whatever repo it
+// lives in. It pushes to origin when the branch is origin's, else to the fork's own URL (origin's URL with the fork's
+// owner and name, same scheme) and only if the fork lets maintainers edit. A fork branch named like an origin branch
+// (main) never touches origin's.
+export function prHeadTarget(pr: Pr, originUrl: string): { ref: string; branch: string; remote?: string } | { error: string } {
+  const ref = `refs/pull/${pr.number}/head`;
+  if (!pr.isCrossRepository) return { ref, branch: pr.headRefName };
+  const h = pr.headRepository;
+  if (!h) return { error: `#${pr.number} comes from a fork that no longer exists; nothing to push to` };
+  if (pr.maintainerCanModify === false) return { error: `#${pr.number} comes from ${h.owner.login}/${h.name}, which does not allow edits by maintainers; ask its author to allow them or to apply the fix` };
+  const remote = originUrl.trim().replace(/([:/])[^/:]+\/[^/]+?(\.git)?\/?$/, `$1${h.owner.login}/${h.name}.git`);
+  if (remote === originUrl.trim()) return { error: `cannot tell the fork's URL from origin ${originUrl.trim()}` };
+  return { ref, branch: pr.headRefName, remote };
+}
+
 export function addressTask(pr: Pr, feedback: Feedback[]): string {
   return [
     `PR #${pr.number} "${pr.title}" (${pr.url}) has review feedback from colleagues. You are on a branch made from its head, ${pr.headRefName}.`,

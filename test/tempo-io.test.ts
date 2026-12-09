@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { gather } from '../src/tempo-io.ts';
 import { join } from 'node:path';
@@ -19,6 +19,7 @@ let server: Server, base = '';
 let existing: any[] = [], required = 28800;
 let concurrent: any[] = []; // worklogs someone books after the plan was read: shown from the second read on
 let worklogReads = 0;
+let failOnce: number | null = null; // an issue id whose next POST fails, as a partial booking does
 const posted: any[] = [], authHeaders: string[] = [], requests: string[] = [];
 
 const KEYS: Record<string, { id: string }> = { 'INN-1': { id: '101' }, 'INN-9': { id: '109' } };
@@ -38,7 +39,7 @@ before(async () => {
     if (url.pathname === '/tempo/worklogs/user/acc-1') return send({ results: ++worklogReads >= 2 ? [...existing, ...concurrent] : existing, metadata: {} });
     if (url.pathname === '/tempo/worklogs' && req.method === 'POST') {
       let b = ''; req.on('data', d => b += d);
-      req.on('end', () => { const j = JSON.parse(b); posted.push(j); existing.push({ issue: { id: j.issueId }, timeSpentSeconds: j.timeSpentSeconds, startDate: j.startDate, description: j.description }); send({ tempoWorklogId: posted.length }); });
+      req.on('end', () => { const j = JSON.parse(b); if (j.issueId === failOnce) { failOnce = null; return send({ errors: [{ message: 'boom' }] }, 500); } posted.push(j); existing.push({ issue: { id: j.issueId }, timeSpentSeconds: j.timeSpentSeconds, startDate: j.startDate, description: j.description }); send({ tempoWorklogId: posted.length }); });
       return;
     }
     send({ error: 'nope' }, 404);
@@ -118,6 +119,22 @@ test('an accepted decision books once; a second run books nothing (idempotent)',
   const again = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.match(again.out, /nothing left to book|already booked 8 of 8/);
   assert.equal(posted.length, 1);
+});
+
+test('a retry after a partial booking posts only the row that failed, never the booked one again', async () => {
+  existing = []; posted.length = 0; worklogReads = 0;
+  const plan = { date: DATE, targetHours: 8, rows: [{ issue: 'INN-1', hours: 2, description: 'first' }, { issue: 'INN-9', hours: 6, description: 'second' }] };
+  writeFileSync(join(root, 'decisions', 'D-90.md'), `# D-90: Book ${DATE} in Tempo?\n\n- Session: tempo (routine)\n- Opened: 2026-12-07 18:00\n- Status: accepted\n\n## Options\n1. Book as shown\n\n<!-- tempo-plan ${JSON.stringify(plan)} -->\n\n## Recommendation\n\n## Outcome\n`);
+  failOnce = 109;
+  const first = await orch(['book', DATE, '--apply', '--accepted', 'D-90']);
+  assert.notEqual(first.code, 0, 'the failed post fails the run');
+  assert.deepEqual(posted.map(p => [p.issueId, p.timeSpentSeconds / 3600]), [[101, 2]]);
+  const retry = await orch(['book', DATE, '--apply', '--accepted', 'D-90']);
+  assert.equal(retry.code, 0, retry.out);
+  assert.deepEqual(posted.map(p => [p.issueId, p.timeSpentSeconds / 3600]), [[101, 2], [109, 6]], 'INN-1 not again, INN-9 at its full 6 h');
+  assert.match((await orch(['book', DATE, '--apply', '--accepted', 'D-90'])).out, /nothing left to book/);
+  assert.equal(posted.length, 2);
+  rmSync(join(root, 'decisions', 'D-90.md'));
 });
 
 test('only the gap up to the daily target is filled, and a holiday from the schedule is skipped', async () => {

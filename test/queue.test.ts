@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -364,28 +364,71 @@ test('an answer and a topic note wait on the server; Undo cancels them there, on
   const p = await page(t, 1500);
   mkdirSync(join(p.dir, 'topics'));
   writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
-  const cancel = (key: string) => fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key }) });
+  const cancel = (key: string, id?: string) => fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key, id }) });
   const [d7, d8] = await p.items();
   const held = await p.post({ key: 'D-7', rev: d7.rev, say: 'not yet' });
   assert.equal(held.status, 202, 'accepted and held, not sent');
-  assert.equal((await held.json()).phase, 'held');
+  const h = await held.json();
+  assert.deepEqual([h.phase, h.words], ['held', 'not yet'], 'the typed words stay with the entry');
   const c = await (await fetch(`${p.base}/api/cockpit`)).json();
-  assert.equal(c.asks[0].sent.phase, 'held', 'every device sees it waiting');
+  assert.deepEqual([c.asks[0].sent.phase, c.asks[0].sent.words], ['held', 'not yet'], 'every device sees it waiting, with the words to give back');
   assert.equal((await p.post({ key: 'D-7', rev: d7.rev, text: 'D-7: yes, go with your recommendation.' })).status, 409, 'no second answer while one waits');
-  assert.equal((await cancel('D-7')).status, 200);
-  assert.equal((await cancel('D-7')).status, 404);
+  assert.equal((await cancel('D-7')).status, 404, 'no id, no cancel');
+  assert.equal((await cancel('D-7', h.id)).status, 200);
+  assert.equal((await cancel('D-7', h.id)).status, 404);
+  // A replacement from one device is not cancelled by another device's stale Undo.
+  const again = await (await p.post({ key: 'D-7', rev: d7.rev, say: 'later today' })).json();
+  assert.equal((await cancel('D-7', h.id)).status, 404, 'the old Undo cancels nothing newer');
+  assert.equal((await cancel('D-7', again.id)).status, 200);
 
   assert.equal((await p.post({ key: 'D-8', rev: d8.rev, say: 'go' })).status, 202);
   const tell = (text: string) => fetch(`${p.base}/api/topic`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ id: 'ship', op: 'tell', text }) });
   assert.equal((await tell('first')).status, 202);
   assert.equal((await tell('second')).status, 409, 'a double send of a topic note is refused');
+  const d8id = (await (await fetch(`${p.base}/api/cockpit`)).json()).asks.find((a: { key: string }) => a.key === 'D-8').sent.id;
   await new Promise(r => setTimeout(r, 4500));
-  assert.equal((await cancel('D-8')).status, 409, 'too late once it went out');
+  assert.equal((await cancel('D-8', d8id)).status, 409, 'too late once it went out');
   assert.equal(p.prompts(), 'w1:p1 D-8: Lucas wrote: "go"\nw1:p1 Topic ship (Ship): Lucas wrote: "first"\n', 'the cancelled answer never reached orch');
   const after = await (await fetch(`${p.base}/api/cockpit`)).json();
   assert.equal(after.asks.find((a: { key: string }) => a.key === 'D-8').sent.phase, 'sent');
   assert.equal(after.tells.ship.phase, 'sent');
   assert.deepEqual(after.topics[0].events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`), ['you: first']);
+});
+
+test('other sessions writing to the feed cost no rebuild; orch\'s own turn does', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'feed'));
+  const day = join(p.dir, 'feed', `${new Date().toISOString().slice(0, 10)}.jsonl`);
+  const ev = (sid: string, cwd: string, event: string) => appendFileSync(day, `${JSON.stringify({ ts: new Date().toISOString(), sid, event, cwd, prompt: '<task-notification>', msg: '' })}\n`);
+  ev('other', '/somewhere/else', 'Stop');
+  const get = async (rev = '') => { const r = await fetch(`${p.base}/api/cockpit${rev ? `?rev=${rev}` : ''}`); return { builds: Number(r.headers.get('x-orch-builds')), d: await r.json() }; };
+  const first = await get();
+  for (let i = 0; i < 5; i++) ev(`other-${i}`, '/somewhere/else', 'UserPromptSubmit');
+  // Half a line, as a hook mid-write leaves it.
+  appendFileSync(day, '{"ts":"2026-12-09T10:00:00Z","sid":"half');
+  const quiet = await get(first.d.rev);
+  assert.deepEqual([quiet.builds, quiet.d.same], [first.builds, true], 'unrelated hook lines do not rebuild');
+  appendFileSync(day, `","event":"Stop","cwd":"/x"}\n`);
+  ev('orch', p.dir, 'UserPromptSubmit');
+  const moved = await get(first.d.rev);
+  assert.equal(moved.builds, first.builds + 1, 'orch\'s own turn rebuilds');
+});
+
+test('a topic lock held elsewhere never stalls the page: polls answer at once, the close says busy', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  mkdirSync(join(p.dir, 'topics', '.ship.lock'));
+  writeFileSync(join(p.dir, 'topics', '.ship.lock', 'owner'), 'a CLI writer');
+  const close = fetch(`${p.base}/api/topic`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ id: 'ship', op: 'close' }) });
+  await new Promise(r => setTimeout(r, 300));
+  const t0 = Date.now();
+  assert.equal((await fetch(`${p.base}/api/cockpit`)).status, 200);
+  assert.ok(Date.now() - t0 < 1000, `a poll during the wait took ${Date.now() - t0} ms`);
+  const r = await close;
+  assert.equal(r.status, 409);
+  assert.match((await r.json()).error, /busy/);
+  assert.ok(!JSON.parse(readFileSync(join(p.dir, 'topics', 'ship.json'), 'utf8')).closed, 'nothing was written past the lock');
 });
 
 test('an item that leaves or changes while its confirmation is open sends nothing', async t => {

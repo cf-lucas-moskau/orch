@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { decisionSkeleton, nextDecisionNumber, parseDecision } from './brief.ts';
 import { readItem, writeItem } from './accounts-io.ts';
 import {
-  absentFrom, absenceDefault, berlinDate, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, renderWhy, trimToRoom, typicalDay,
+  absentFrom, absenceDefault, berlinDate, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, renderWhy, trimToRoom, typicalDay, unbooked,
   type Existing, type PastLog, type Plan, type Rules, type Signal,
 } from './tempo.ts';
 
@@ -216,8 +216,11 @@ async function plan(root: string, cfg: Config, date: string, c: Clients): Promis
 // The day is read again right before posting: someone may have booked since the plan was made.
 async function book(c: Clients, accountId: string, p: Plan, planned: Plan['rows'], log: (m: string) => void, accepted?: string) {
   const date = p.date;
+  // Read the day again right before posting: rows a former partial run already booked are skipped (matched by issue
+  // id and description), the rest fit the room that is left.
   const fresh = await existingFor(c, accountId, date, date);
-  const rows = trimToRoom(planned, p.targetHours, fresh);
+  const ids = new Map(await Promise.all([...new Set(planned.map(r => r.issue))].map(async k => [k, String(await c.issueId(k))] as const)));
+  const rows = trimToRoom(unbooked(planned, fresh, k => ids.get(k) ?? k), p.targetHours, fresh);
   if (JSON.stringify(rows) !== JSON.stringify(planned)) {
     console.log(`\nthe day changed since the plan; trimmed to the remaining target:\n${renderPlan({ ...p, existingHours: fresh.reduce((a, e) => a + e.hours, 0), rows })}`);
   }
@@ -298,7 +301,7 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
     }
 
     if (sub === 'book') {
-      const { plan: p, existing, warnings, accountId } = await plan(root, cfg, date, c);
+      const { plan: p, warnings, accountId } = await plan(root, cfg, date, c);
       let rows = p.rows;
       if (accepted) {
         const file = join(root, 'decisions', `${accepted}.md`);
@@ -306,7 +309,8 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
         if (parseDecision(md).status !== 'accepted') die(`${accepted} is not accepted (status: ${parseDecision(md).status || 'unknown'})`);
         const m = parsePlanMarker(md, date) ?? die(`${accepted} carries no tempo plan for ${date}`);
         // A weekend, holiday or absence is never booked, even if a proposal was accepted before it was known.
-        rows = p.skip && !/already booked/.test(p.skip) ? [] : trimToRoom(m.rows, p.targetHours, existing);
+        // The accepted rows; book() drops what the day already holds and trims to the room left.
+        rows = p.skip && !/already booked/.test(p.skip) ? [] : m.rows;
         p.rows = rows;
       }
       console.log(renderPlan(p));
@@ -318,7 +322,7 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
     }
 
     if (sub === 'run') {
-      const { plan: p, existing, warnings, accountId } = await plan(root, cfg, date, c);
+      const { plan: p, warnings, accountId } = await plan(root, cfg, date, c);
       if (p.skip || !p.rows.length) return console.log(`${date}: nothing to book${p.skip ? ` (${p.skip})` : ''}`);
       const dir = join(root, 'decisions');
       mkdirSync(dir, { recursive: true });
@@ -331,7 +335,7 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
         const n = nextDecisionNumber(readdirSync(dir)), id = `D-${String(n).padStart(2, '0')}`;
         const body = decisionSkeleton(n, `Book ${date} in Tempo?`, 'tempo (routine)', new Date().toLocaleString('sv-SE').slice(0, 16))
           .replace('- Stakes: ', '- Stakes: posts worklogs to Tempo for Lucas (outward, hard to undo by hand)')
-          .replace('## Options\n1. ', `## Options\n1. Book as shown\n2. Change tempo/rules.json and propose again\n3. Skip the day\n\n${renderPlan(p)}\n\n## Why\n\n${renderWhy(p)}\n\n${planMarker(p)}`)
+          .replace('## Options\n1. ', `## Options\n1. Book as shown\n2. Change tempo/rules.json and propose again\n3. Skip the day\n\n${planMarker(p)}\n\n${renderPlan(p)}\n\n## Why\n\n${renderWhy(p)}`)
           .replace('## Recommendation\n', `## Recommendation\nBook as shown. On accept: npm run -s orch -- tempo book ${date} --apply --accepted ${id}\n${warnings.length ? `(skipped sources: ${warnings.join('; ')})\n` : ''}`);
         try { writeFileSync(join(dir, `${id}.md`), body, { flag: 'wx' }); } catch (e: any) { if (e.code === 'EEXIST') continue; throw e; }
         log(`tempo run ${date}: proposed in ${id}`);

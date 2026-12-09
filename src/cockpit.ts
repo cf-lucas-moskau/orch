@@ -109,6 +109,24 @@ export function inFolder(cwd: string, roots: string[]): boolean {
 // The preview probe fetches a link only when it is one of the topics' own links and points at a tailnet host
 // (MagicDNS *.ts.net or a 100.64.0.0/10 address) on a port the link names or its scheme's default: never loopback,
 // never the LAN, never a redirect (the caller fetches with redirect: 'manual').
+// A Tailscale address: 100.64.0.0/10, or fd7a:115c:a1e0::/48. The probe connects only to one, whatever a name resolves to.
+export function isTailnetIp(addr: string): boolean {
+  const a = addr.toLowerCase().replace(/^::ffff:/, '');
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(a)) { const [x, y] = a.split('.').map(Number); return x === 100 && y >= 64 && y <= 127; }
+  return /^fd7a:115c:a1e0:/.test(a);
+}
+
+// A socket lookup for the probe: it resolves through resolve and fails unless every address is a tailnet one, so the
+// check and the connection use the same answer (no second lookup an attacker's DNS could change in between).
+type Addr = { address: string; family: number };
+export const tailnetLookup = (resolve: (host: string, cb: (e: Error | null, list: Addr[]) => void) => void) =>
+  (host: string, opts: { all?: boolean }, cb: (e: Error | null, addr?: string | Addr[], fam?: number) => void) =>
+    resolve(host, (e, list) => {
+      if (e) return cb(e);
+      if (!list.length || !list.every(a => isTailnetIp(a.address))) return cb(new Error(`${host} resolves outside the tailnet`));
+      return opts?.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
+    });
+
 export function probeAllowed(url: string, links: Set<string>): boolean {
   if (!links.has(url)) return false;
   let u: URL;

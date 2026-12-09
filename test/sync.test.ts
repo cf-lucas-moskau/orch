@@ -382,3 +382,34 @@ test('the watcher prints an OVERLAP error line when the check fails', async () =
     assert.match(line, /^OVERLAP error: check exited 1: .*JSON/);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
+
+test('address --own on a fork PR starts from the PR head and pushes to the fork, even when its branch is named main', () => {
+  const w = world();
+  try {
+    const b = w.base;
+    // origin is tiki/app; alex's fork has its own main with the PR's commit, which GitHub mirrors as refs/pull/9/head.
+    w.sh(b, 'mkdir tiki alex && git clone -q --bare origin.git tiki/app.git && git clone -q --bare origin.git alex/app-fork.git');
+    w.sh(w.repo, `git remote set-url origin ${b}/tiki/app.git && git fetch -q origin`);
+    w.sh(b, `git clone -q alex/app-fork.git fwork 2>/dev/null && cd fwork && echo fork > fork.txt && git add -A && git commit -qm fork && git push -q origin main && git push -q ${b}/tiki/app.git HEAD:refs/pull/9/head`);
+    const forkHead = w.sh(b, 'git --git-dir=alex/app-fork.git rev-parse main'), originMain = w.sh(b, 'git --git-dir=tiki/app.git rev-parse main');
+    writeFileSync(join(b, 'prs.json'), JSON.stringify({ data: { repository: { pullRequests: { nodes: [{
+      number: 9, title: 'Fix from a fork', url: 'https://github.com/tiki/app/pull/9', isDraft: false, headRefName: 'main', baseRefName: 'main',
+      isCrossRepository: true, maintainerCanModify: true, headRepository: { name: 'app-fork', owner: { login: 'alex' } }, author: { login: 'alex' },
+      commits: { nodes: [] }, reviews: { nodes: [] }, reviewThreads: { nodes: [] }, comments: { nodes: [] },
+    }] } } } }));
+    writeFileSync(join(b, 'bin', 'gh'), `#!/bin/sh\ncase "$*" in\n  "repo view"*) echo "tiki app" ;;\n  "api user"*) echo lucas ;;\n  "api graphql"*) cat "${b}/prs.json" ;;\n  *) echo "unexpected gh $*" >&2; exit 1 ;;\nesac\n`, { mode: 0o755 });
+    mkdirSync(join(b, 'orch', 'reviews'));
+    writeFileSync(join(b, 'orch', 'reviews', 'r.md'), 'rename x');
+    w.orch('address', 'demo', '9', '--kind', 'codex', '--own', 'reviews/r.md');
+    const rec = JSON.parse(readFileSync(join(b, 'orch', 'workers.json'), 'utf8')).find((x: { name: string }) => x.name === 'pr9');
+    assert.ok(rec, 'the worker was recorded');
+    assert.deepEqual([rec.base, rec.prHead, rec.prRemote], [forkHead, 'main', `${b}/alex/app-fork.git`]);
+    assert.equal(w.sh(rec.worktree, 'git rev-parse HEAD'), forkHead, 'it starts on the PR head, not origin/main');
+    w.sh(rec.worktree, 'echo fixed > fix.txt && git add -A && git commit -qm fix');
+    const ours = w.sh(rec.worktree, 'git rev-parse HEAD');
+    const r = w.orch('push', 'pr9');
+    assert.equal(r.status, 0, r.out);
+    assert.equal(w.sh(b, 'git --git-dir=alex/app-fork.git rev-parse main'), ours, 'the fork\'s main got the fix');
+    assert.equal(w.sh(b, 'git --git-dir=tiki/app.git rev-parse main'), originMain, 'origin\'s main is untouched');
+  } finally { w.done(); }
+});

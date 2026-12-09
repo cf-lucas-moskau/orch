@@ -13,7 +13,7 @@ import { SECRET_PATHS, secretMentions, secretTouches, herdrCaps, readyStep, subm
   restoreList, resumeCommand, trustKeys, workerBrief, workerPrompt, type Autonomous, type Candidate, type Disk, type Kind, type Live, type Project, type Worker,
 } from './dispatch.ts';
 import { nextTasks, parsePlan, setTaskState } from './plan.ts';
-import { addressTask, mergeBlocker, renderTriage, triagePrs, type Pr, type PrState } from './prs.ts';
+import { addressTask, mergeBlocker, prHeadTarget, renderTriage, triagePrs, type Pr, type PrState } from './prs.ts';
 import { due, nextRun, orchPane, parseRoutine, parseSchedule, renderRoutine, runName, validRoutineName, type Mode, type Routine, type RoutineState } from './routines.ts';
 import { idea as ideaCmd, loadIdeas } from './ideas-io.ts';
 import { pendingLines } from './ideas.ts';
@@ -878,10 +878,13 @@ function address([repoArg, n, ...args]: string[]) {
   const blocked = potetoMissing([kind], potetoSkill());
   if (blocked) die(blocked);
   dispatchable(loadWorkers(), `pr${t.pr.number}`);
-  git(p.path, 'fetch', '-q', 'origin', t.pr.headRefName);
-  const from = `origin/${t.pr.headRefName}`;
+  // The PR's real head (a fork's branch may share a name with one of origin's), and where its branch lives.
+  const target = prHeadTarget(t.pr, git(p.path, 'remote', 'get-url', 'origin'));
+  if ('error' in target) die(target.error);
+  git(p.path, 'fetch', '-q', 'origin', target.ref);
+  const from = git(p.path, 'rev-parse', 'FETCH_HEAD').trim();
   startWorker(p, `pr${t.pr.number}`, kind, addressTask(t.pr, t.feedback),
-    { base: git(p.path, 'rev-parse', from).trim(), prHead: t.pr.headRefName }, from);
+    { base: from, prHead: target.branch, ...(target.remote ? { prRemote: target.remote } : {}) }, from);
 }
 
 const OUTWARD = '[--accepted D-NN]';
@@ -913,10 +916,12 @@ function push([name, ...args]: string[]) {
   const w = worker(name);
   onRecordedBranch(name, w);
   const target = w.prHead ?? w.branch;
-  const r = spawnSync('git', ['-C', w.worktree, 'push', 'origin', `HEAD:${target}`], { encoding: 'utf8' });
+  // A fork PR's branch goes back to the fork it came from (prRemote), never to origin's branch of the same name.
+  const remote = w.prRemote ?? 'origin', where = w.prRemote ? `${w.prRemote} ${target}` : `origin/${target}`;
+  const r = spawnSync('git', ['-C', w.worktree, 'push', remote, `HEAD:refs/heads/${target}`], { encoding: 'utf8' });
   if (r.status !== 0) die(`push failed: ${r.stderr.trim()}`);
-  log(`push ${name} (${by}): HEAD -> origin/${target}`);
-  console.log(`pushed ${name} to origin/${target}`);
+  log(`push ${name} (${by}): HEAD -> ${where}`);
+  console.log(`pushed ${name} to ${where}`);
 }
 
 // Opens a PR for a pushed worker branch against the branch it started from (the repo default otherwise).

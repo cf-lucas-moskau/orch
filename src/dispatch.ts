@@ -6,7 +6,7 @@ import type { Merged } from './review.ts';
 export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[] };
 export type Kind = 'claude' | 'codex';
 export type Worker = {
-  name: string; kind?: Kind; model?: string; pair?: string; base?: string; prHead?: string; parent?: string; repo: string; repoPath?: string; task: string; branch: string; worktree: string;
+  name: string; kind?: Kind; model?: string; pair?: string; base?: string; prHead?: string; prRemote?: string; parent?: string; repo: string; repoPath?: string; task: string; branch: string; worktree: string;
   workspace: string; pane: string; sid: string; started: string; status: 'running' | 'closed';
   // When its first prompt landed; until then it sits idle, which is no finish.
   prompted?: string;

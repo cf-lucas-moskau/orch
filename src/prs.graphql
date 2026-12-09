@@ -2,7 +2,8 @@ query($owner: String!, $name: String!, $states: [PullRequestState!]) {
   repository(owner: $owner, name: $name) {
     pullRequests(states: $states, first: 50, orderBy: {field: UPDATED_AT, direction: DESC}) {
       nodes {
-        number title url isDraft headRefName baseRefName
+        number title url isDraft headRefName baseRefName isCrossRepository maintainerCanModify
+        headRepository { name owner { login } }
         author { login }
         commits(last: 1) { nodes { commit { committedDate } } }
         commitsSince: commits(last: 30) { nodes { commit { oid committedDate } } }

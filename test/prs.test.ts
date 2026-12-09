@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { addressTask, mergeBlocker, renderTriage, triagePr, triagePrs, type Pr, type PrState } from '../src/prs.ts';
+import { addressTask, mergeBlocker, prHeadTarget, renderTriage, triagePr, triagePrs, type Pr, type PrState } from '../src/prs.ts';
 
 const me = 'me';
 const pr = (n: number, author: string, o: Partial<{ draft: boolean; reviews: [string, string, string][]; threads: [boolean, string, string][]; comments: [string, string][]; last: string }> = {}): Pr => ({
@@ -54,6 +54,16 @@ test('address brief quotes every comment with its location', () => {
   assert.match(out, /PR #1 "PR 1"/);
   assert.match(out, /1\. @KorbinianK on src\/a\.ts:12:\nrename this/);
   assert.match(out, /Do not reply on GitHub/);
+});
+
+test('a PR is fixed from its real head; a fork PR pushes to the fork, never to origin\'s branch of the same name', () => {
+  const same = { ...pr(4, 'Alex'), headRefName: 'main' };
+  assert.deepEqual(prHeadTarget(same, 'git@github.com:tiki/app.git'), { ref: 'refs/pull/4/head', branch: 'main' });
+  const fork = { ...same, isCrossRepository: true, maintainerCanModify: true, headRepository: { name: 'app-fork', owner: { login: 'alex' } } };
+  assert.deepEqual(prHeadTarget(fork, 'git@github.com:tiki/app.git'), { ref: 'refs/pull/4/head', branch: 'main', remote: 'git@github.com:alex/app-fork.git' });
+  assert.deepEqual(prHeadTarget(fork, 'https://github.com/tiki/app\n'), { ref: 'refs/pull/4/head', branch: 'main', remote: 'https://github.com/alex/app-fork.git' });
+  assert.match((prHeadTarget({ ...fork, maintainerCanModify: false }, 'git@github.com:tiki/app.git') as { error: string }).error, /does not allow edits by maintainers/);
+  assert.match((prHeadTarget({ ...fork, headRepository: null }, 'git@github.com:tiki/app.git') as { error: string }).error, /no longer exists/);
 });
 
 test('merge waits for green checks, approvals and no conflicts', () => {

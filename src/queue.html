@@ -326,7 +326,7 @@ const S = {
   // key -> { phase: 'post' (on its way to the server) | 'error' (the server refused it), label, error }
   pending: {},
   // draftRev: the item's revision when its free text was started; dismissed: failed answers put back as open cards.
-  draftRev: {}, dismissed: {}, storyAll: {}, tellLocal: {},
+  draftRev: {}, dismissed: {}, storyAll: {}, tellLocal: {}, givenBack: new Set(),
   // skew: server clock minus this one, for the held countdown.
   skew: 0, panel: null, toast: null, tip: null,
 };
@@ -357,6 +357,10 @@ function prune() {
   for (const k of [...S.later]) if (!keys.has(k)) S.later.delete(k);
   saveLater();
   for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:')) delete m[k];
+  // A topic note that failed gives its words back once.
+  for (const [id, t] of Object.entries(S.data.tells ?? {})) if (t.phase === 'failed' && !S.givenBack.has(t.id)) { S.givenBack.add(t.id); giveBack(id, t.words); }
+  // Once orch has an answer its draft is done.
+  for (const a of S.data.asks) if (a.sent?.phase === 'sent') { delete S.drafts[a.key]; delete S.draftRev[a.key]; }
 }
 
 // The asks as the page shows them: open ones (Later at the end), then those on their way or sent.
@@ -559,21 +563,25 @@ async function answer(a, body, label, rev = a.rev) {
   render();
   try {
     const d = await post('/api/answer', { key, rev, ...body });
-    a.sent = { text: d.text, phase: d.phase, until: d.until, at: d.at ?? '' };
-    delete S.pending[key]; delete S.drafts[key]; delete S.draftRev[key]; delete S.dismissed[key];
+    a.sent = d;
+    // The draft stays until the server says sent: Undo or a failure gives it back.
+    delete S.pending[key]; delete S.dismissed[key];
   } catch (e) { Object.assign(S.pending[key], { phase: 'error', error: e.message }); }
   render(); load(true);
 }
 // Undo while the server still holds it; Back after a refusal or a failure brings the card back.
 async function undo(key) {
   const a = S.data.asks.find(x => x.key === key);
+  // The words come back from the server's copy, so the device that undoes gets them even if another one typed them.
+  const words = a?.sent?.words;
   if (S.pending[key]?.phase === 'error' || a?.sent?.phase === 'failed') {
     delete S.pending[key]; S.dismissed[key] = true;
     if (a && S.draftRev[key] && S.draftRev[key] !== a.rev) S.draftRev[key] = a.rev;
   } else {
-    try { await post('/api/cancel', { key }); if (a) a.sent = undefined; }
+    try { await post('/api/cancel', { key, id: a?.sent?.id }); if (a) a.sent = undefined; }
     catch (e) { toast(`Not undone: ${e.message}`); load(true); return; }
   }
+  if (words && !S.drafts[key]?.trim()) S.drafts[key] = words;
   S.focus = key; render(); load(true);
   document.querySelector(`[data-say="${CSS.escape(key)}"]`)?.focus();
 }
@@ -642,7 +650,7 @@ function deep(t) {
     : loc?.phase === 'post' ? '<span class="status">Sending…</span>'
     : sv?.phase === 'held' ? `<span class="status"><span data-until="${sv.until - S.skew}"></span> <button class="ghost" data-tellundo="${esc(t.id)}">Undo</button></span>`
     : sv?.phase === 'sending' ? '<span class="status">Sending…</span>'
-    : sv?.phase === 'sent' ? `<span class="status ok">Sent to orch ${esc(sv.at)}.</span>`
+    : sv?.phase === 'sent' ? `<span class="status ok">Sent to orch ${esc(sv.at)}.</span>${sv.warn ? ` <span class="status err">${esc(sv.warn)}</span>` : ''}`
     : sv?.phase === 'failed' ? `<span class="status err">Not sent: ${esc(sv.error ?? '')}</span>` : '';
   return `<div class="deep">
     <div class="l">
@@ -829,19 +837,28 @@ async function tell(id) {
   S.tellLocal[id] = { phase: 'post' }; render();
   try {
     const d = await topicOp(id, 'tell', words);
-    S.data.tells = { ...S.data.tells, [id]: { text: d.text, phase: d.phase, until: d.until, at: d.at ?? '' } };
-    delete S.tellLocal[id]; delete S.drafts['tell:' + id]; S.told = { ...S.told, [id]: words };
+    S.data.tells = { ...S.data.tells, [id]: d };
+    // The box empties; the server keeps the words and gives them back on Undo or a failure.
+    delete S.tellLocal[id]; delete S.drafts['tell:' + id];
     const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`); if (box) box.value = '';
   } catch (e) { S.tellLocal[id] = { phase: 'error', error: e.message }; }
   render(); load(true);
 }
+// A note that was undone or failed puts its words back, unless a new note is already being typed in the box.
+function giveBack(id, words) {
+  const k = 'tell:' + id;
+  if (!words || S.drafts[k]?.trim()) return;
+  S.drafts[k] = words;
+  const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`);
+  if (box) { box.value = words; box.nextElementSibling.disabled = false; grow(box); }
+}
 async function tellUndo(id) {
   try {
-    await post('/api/cancel', { key: `topic:${id}` });
+    const sv = S.data.tells?.[id];
+    await post('/api/cancel', { key: `topic:${id}`, id: sv?.id });
     const { [id]: _, ...rest } = S.data.tells ?? {}; S.data.tells = rest;
-    S.drafts['tell:' + id] = S.told?.[id] ?? '';
-    const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`); if (box) box.value = S.drafts['tell:' + id];
-    toast('Not sent. Your words are back in the box.');
+    giveBack(id, sv?.words);
+    toast(S.drafts['tell:' + id] === sv?.words ? 'Not sent. Your words are back in the box.' : 'Not sent. You had started a new note, so it stays in the box.');
   } catch (e) { toast(`Not undone: ${e.message}`); }
   render(); load(true);
 }

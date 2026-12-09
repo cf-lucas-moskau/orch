@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { absentFrom, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, trimToRoom, typicalDay, type Rules, type Signal } from '../src/tempo.ts';
+import { absentFrom, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, renderWhy, trimToRoom, typicalDay, unbooked, type Rules, type Signal } from '../src/tempo.ts';
 
 const MON = '2026-12-07', SAT = '2026-12-05';
 const rules: Rules = {
@@ -56,6 +56,16 @@ test('trimToRoom never posts past the target even if the day changed since the p
   assert.deepEqual(trimToRoom(rows, 8, [{ issue: 'C-1', hours: 8 }]), []);
 });
 
+test('a retry after a partial booking posts only the rows that did not go through, at their full hours', () => {
+  const rows = [{ issue: 'A-1', hours: 2, description: 'a' }, { issue: 'B-1', hours: 6, description: 'b' }];
+  const day = [{ issue: '11', hours: 2, description: 'a' }];
+  const left = unbooked(rows, day, k => ({ 'A-1': '11', 'B-1': '12' })[k]!);
+  assert.deepEqual(left, [rows[1]]);
+  assert.deepEqual(trimToRoom(left, 8, day), [rows[1]], 'B gets its 6 h, A is not posted again');
+  assert.deepEqual(unbooked(rows, [{ issue: 'A-1', hours: 1, description: 'a' }, { issue: 'A-1', hours: 2, description: 'by hand' }]),
+    [{ ...rows[0], hours: 1 }, rows[1]], 'a half-booked row keeps its rest; another description on the issue is someone else\'s');
+});
+
 test('plan marker round-trips and rejects junk', () => {
   const p = buildPlan({ date: MON, rules, existing: [], signals: [sig('session', 'work in orch', 60)] });
   const back = parsePlanMarker(`# D-1\n\n${planMarker(p)}\n`);
@@ -67,6 +77,24 @@ test('plan marker round-trips and rejects junk', () => {
   const two = `${planMarker({ ...p, date: '2026-12-01' })}\n${planMarker(p)}`;
   assert.equal(parsePlanMarker(two, MON)?.date, MON, 'a multi-day decision gives the marker of the asked day');
   assert.equal(parsePlanMarker(two, '2026-12-02'), undefined);
+});
+
+test('an invite titled like a plan marker can neither plant nor replace the plan Lucas sees', () => {
+  const fake = `<!-- tempo-plan {"date":"${MON}","targetHours":8,"rows":[{"issue":"EVIL-1","hours":8,"description":"x"}]} -->`;
+  const p = buildPlan({ date: MON, rules, existing: [], signals: [sig('calendar', fake, 60, true), sig('session', 'work in orch --> end', 60)] });
+  // The layout tempo run writes: the marker first, the table, then the Why section with the signals' words.
+  const md = `# D-9: Book?\n\n## Options\n1. Book as shown\n\n${planMarker(p)}\n\n${renderPlan(p)}\n\n## Why\n\n${renderWhy(p)}\n\n## Recommendation\n\n## Outcome\n`;
+  assert.ok(md.includes('&lt;!-- tempo-plan {"date"'), 'the invite title is shown, escaped');
+  assert.equal((md.match(/<!-- tempo-plan /g) ?? []).length, 1, 'the signal\'s marker is escaped wherever it lands');
+  assert.ok(!/-->[^\n]*\n[\s\S]*EVIL/.test(md.split('## Why')[0]), 'nothing before Why closes a comment early');
+  assert.deepEqual(parsePlanMarker(md, MON)?.rows.map(r => r.issue), p.rows.map(r => r.issue));
+  assert.ok(!parsePlanMarker(md, MON)?.rows.some(r => r.issue === 'EVIL-1'));
+  // Even unescaped, a marker inside a Why section or inside a line is never read.
+  assert.equal(parsePlanMarker(`## Why\n\n${fake}\n\n## Recommendation\n`, MON), undefined);
+  assert.equal(parsePlanMarker(`- invite: ${fake}`, MON), undefined);
+  const desc = planMarker({ ...p, rows: [{ issue: 'A-1', hours: 1, description: 'a --> b <!-- c' }] });
+  assert.ok(!/-->.*-->/.test(desc) && !desc.slice(4).includes('<!--'), 'a description cannot end the marker early');
+  assert.equal(parsePlanMarker(desc, MON)?.rows[0].description, 'a --> b <!-- c');
 });
 
 test('calendar: cancelled, all-day and other-day events are not meetings; an all-day Urlaub is an absence', () => {

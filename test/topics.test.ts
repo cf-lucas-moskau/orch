@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tryLock } from '../src/topics-io.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyOp, askTopic, deriveTopic, parseTopic, topicBoard, topicMessage, type Signals, type Topic } from '../src/topics.ts';
@@ -167,6 +168,22 @@ test('only a PR of the topic\'s own workers ships it; a parked worker moves noth
   assert.equal(shipped.stage, 'shipped');
   const parked = deriveTopic(topic('p', { match: ['pin-fist'], stage: 'shipped' }), signals({ workers: [worker('pin-fist', { pane: 'gone:p1' })], live: new Set(['other:p1']) }));
   assert.deepEqual([parked.stage, parked.live], ['shipped', false]);
+});
+
+test('a stale lock is taken over once; a writer that saw it stale never removes the fresh lock taken after it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-topic-stale-'));
+  try {
+    const lock = join(dir, '.t.lock');
+    mkdirSync(lock); writeFileSync(join(lock, 'owner'), 'crashed');
+    const old = new Date(Date.now() - 60_000); utimesSync(lock, old, old);
+    assert.equal(tryLock(lock), null, 'the stale lock is cleared, not taken in the same step');
+    const first = tryLock(lock);
+    assert.ok(first, 'the next try takes it');
+    // A second writer that stat'ed the old lock before: its takeover re-checks the age under the break lock.
+    assert.equal(tryLock(lock), null);
+    assert.equal(readFileSync(join(lock, 'owner'), 'utf8'), first, 'the fresh lock and its owner stay');
+    assert.ok(!existsSync(join(dir, '.t.break')), 'the break lock is released');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('concurrent writers to one topic lose nothing: every note lands and a close stays closed', async () => {

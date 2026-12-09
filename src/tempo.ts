@@ -150,6 +150,24 @@ export function buildPlan(o: {
   return { ...base, rows: out, unmapped };
 }
 
+// The planned rows the day's worklogs do not already hold. A worklog on the same issue with the same description
+// counts for that row once (a retry after a partial booking skips what went through); only what is missing remains.
+// idOf maps a row's issue key to the id Tempo reports for a worklog.
+export function unbooked(rows: Row[], existing: Existing[], idOf: (issue: string) => string = i => i): Row[] {
+  const left = existing.map(e => ({ ...e }));
+  return rows.flatMap(r => {
+    let need = r.hours;
+    for (const e of left) {
+      if (need <= 0) break;
+      if (e.hours <= 0 || e.issue !== idOf(r.issue) || (e.description ?? '') !== r.description) continue;
+      const take = Math.min(need, e.hours);
+      need -= take; e.hours -= take;
+    }
+    const h = round(need);
+    return h >= STEP ? [{ ...r, hours: h }] : [];
+  });
+}
+
 // What may still be posted: never past the target, and never an issue's hours twice.
 export function trimToRoom(rows: Row[], targetHours: number, existing: Existing[]): Row[] {
   let room = targetHours - sum(existing.map(e => e.hours));
@@ -166,21 +184,28 @@ export function trimToRoom(rows: Row[], targetHours: number, existing: Existing[
 export function renderPlan(p: Plan): string {
   const head = `${p.date}: target ${fmt(p.targetHours)} h, already booked ${fmt(p.existingHours)} h`;
   if (p.skip) return `${head}\nnothing to book: ${p.skip}`;
-  const lines = p.rows.map(r => `| ${r.issue} | ${fmt(r.hours)} | ${r.description.replace(/\|/g, '/')} |`);
+  const lines = p.rows.map(r => `| ${noComment(r.issue)} | ${fmt(r.hours)} | ${noComment(r.description).replace(/\|/g, '/')} |`);
   const total = sum(p.rows.map(r => r.hours));
   return [head, '', '| issue | hours | description |', '| --- | --- | --- |', ...lines, `| total | ${fmt(total)} | |`,
-    ...(p.unmapped.length ? ['', 'not mapped to an issue (add a rule or a fallback, they are not booked):', ...p.unmapped.map(u => `- ${fmt(u.hours)} h ${u.text}`)] : [])].join('\n');
+    ...(p.unmapped.length ? ['', 'not mapped to an issue (add a rule or a fallback, they are not booked):', ...p.unmapped.map(u => `- ${fmt(u.hours)} h ${noComment(u.text)}`)] : [])].join('\n');
 }
 
-// The decision file carries the plan as JSON so accept books exactly what was shown.
-const MARK = /<!-- tempo-plan (\{.*\}) -->/;
-export const planMarker = (p: Plan) => `<!-- tempo-plan ${JSON.stringify({ date: p.date, targetHours: p.targetHours, rows: p.rows.map(({ why: _why, ...r }) => r) })} -->`;
+// The decision file carries the plan as JSON so accept books exactly what was shown. Text from signals (invite
+// titles, mail, Teams: other people's words) must never plant or replace a marker: every line of it that lands in a
+// decision has its comment delimiters escaped, the marker's own JSON has no < or >, the marker is written before the
+// Why section, and the parser reads only markers on a line of their own outside any Why section.
+const MARK = /^<!-- tempo-plan (\{.*\}) -->$/gm;
+export const noComment = (s: string) => s.replace(/<!--/g, '&lt;!--').replace(/--!?>/g, '--&gt;').replace(/\n/g, ' ');
+export const planMarker = (p: Plan) => `<!-- tempo-plan ${JSON.stringify({ date: p.date, targetHours: p.targetHours, rows: p.rows.map(({ why: _why, ...r }) => r) })
+  .replace(/</g, '\\u003c').replace(/>/g, '\\u003e')} -->`;
 
 // Why each row: the signals that went into it, for the decision Lucas reads before anything is booked.
-export const renderWhy = (p: Plan) => p.rows.map(r => [`**${r.issue}** (${fmt(r.hours)} h)`, ...(r.why ?? []).map(w => `- ${w}`)].join('\n')).join('\n\n');
+export const renderWhy = (p: Plan) => p.rows.map(r => [`**${noComment(r.issue)}** (${fmt(r.hours)} h)`, ...(r.why ?? []).map(w => `- ${noComment(w)}`)].join('\n')).join('\n\n');
+// The decision without its Why sections (from a "## Why" heading to the next "## " heading).
+const withoutWhy = (md: string) => md.replace(/^## Why[^\n]*\n[\s\S]*?(?=^## |(?![\s\S]))/gm, '');
 // A decision may carry several days (one marker each); with a date, the marker for that day.
 export function parsePlanMarker(md: string, date?: string): { date: string; targetHours: number; rows: Row[] } | undefined {
-  for (const m of md.matchAll(new RegExp(MARK.source, 'g'))) {
+  for (const m of withoutWhy(md).matchAll(MARK)) {
     try {
       const j = JSON.parse(m[1]);
       if (typeof j.date !== 'string' || !Array.isArray(j.rows) || typeof j.targetHours !== 'number') continue;

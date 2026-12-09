@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cockpitRev, inFolder, parkedWhy, probeAllowed, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
+import { cockpitRev, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
+import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
 import { deriveTopic, type Topic } from '../src/topics.ts';
@@ -113,6 +114,28 @@ test('the preview probe reaches only topic links on tailnet hosts', () => {
   assert.deepEqual([...links].filter(u => probeAllowed(u, links)), ['https://spare-mbp.tailaf0ef9.ts.net:8443/', 'http://100.75.11.36:3000/']);
   assert.equal(probeAllowed('http://100.75.11.36:6379/', links), false, 'another port of a listed host is not listed');
   assert.equal(probeAllowed('http://100.128.0.1/', new Set(['http://100.128.0.1/'])), false, 'outside 100.64.0.0/10');
+});
+
+test('the probe connects only to tailnet addresses: a ts.net name resolving to loopback is never reached', async () => {
+  assert.deepEqual(['100.64.0.1', '100.127.255.254', '::ffff:100.75.11.36', 'fd7a:115c:a1e0::1'].map(isTailnetIp), [true, true, true, true]);
+  assert.deepEqual(['127.0.0.1', '10.0.0.4', '192.168.1.4', '100.128.0.1', '100.63.0.1', '::1', 'fe80::1'].map(isTailnetIp), [false, false, false, false, false, false, false]);
+  let hits = 0;
+  const server = createServer((_q, r) => { hits++; r.end('ok'); });
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as { port: number }).port;
+  try {
+    const rebound = tailnetLookup((_h, cb) => cb(null, [{ address: '127.0.0.1', family: 4 }]));
+    const err = await new Promise<string>(done => {
+      const req = httpGet(`http://box.tailaf0ef9.ts.net:${port}/`, { lookup: rebound as never }, () => done('reached'));
+      req.on('error', e => done(e.message));
+    });
+    assert.match(err, /resolves outside the tailnet/);
+    assert.equal(hits, 0, 'no request reached the loopback service');
+    const mixed = tailnetLookup((_h, cb) => cb(null, [{ address: '100.75.11.36', family: 4 }, { address: '127.0.0.1', family: 4 }]));
+    assert.match(await new Promise<string>(done => mixed('x.ts.net', {}, e => done(e?.message ?? 'ok'))), /outside the tailnet/, 'one bad address is enough to refuse');
+    const fine = tailnetLookup((_h, cb) => cb(null, [{ address: '100.75.11.36', family: 4 }]));
+    assert.equal(await new Promise<string>(done => fine('x.ts.net', {}, (e, a) => done(e ? e.message : String(a)))), '100.75.11.36');
+  } finally { server.close(); }
 });
 
 test('orch\'s feed events are found however the hook spelled its folder', () => {

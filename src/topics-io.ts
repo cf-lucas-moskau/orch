@@ -26,29 +26,73 @@ function saveTopic(root: string, t: Topic) {
 
 // One writer per topic at a time: a lock directory (mkdir is atomic) held for the read, the change and the write, so
 // a note orch adds and a close from the cockpit never overwrite each other. A lock left by a crashed writer is taken
-// over after 30 s.
-const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-function locked<T>(root: string, id: string, fn: () => T): T {
-  mkdirSync(topicsDir(root), { recursive: true });
-  const lock = join(topicsDir(root), `.${id}.lock`);
-  for (const start = Date.now(); ;) {
-    try { mkdirSync(lock); break; } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
-      try { if (Date.now() - statSync(lock).mtimeMs > 30_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
-      if (Date.now() - start > 10_000) throw new Error(`topic ${id} stayed locked for 10 s`);
-      sleep(10 + Math.random() * 30);
-    }
+// over after 30 s, and only under a second lock (`.<id>.break`) that re-checks the age: two writers that both saw the
+// old lock can't both remove it, so the second never removes the fresh lock the first just took. Each lock holds its
+// owner's token and is released only by that owner.
+const STALE_MS = 30_000;
+const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const age = (p: string) => { try { return Date.now() - statSync(p).mtimeMs; } catch { return -1; } };
+// One try: the owner token if the lock was taken, else null (held, or a stale one was just cleared: try again).
+export function tryLock(lock: string): string | null {
+  const token = `${process.pid}.${randomBytes(6).toString('hex')}`;
+  try {
+    mkdirSync(lock);
+    writeFileSync(join(lock, 'owner'), token);
+    return token;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
   }
-  try { return fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
+  if (age(lock) > STALE_MS) {
+    const brk = `${lock.slice(0, -'.lock'.length)}.break`;
+    // A breaker that crashed inside its few lines is cleared after twice the stale time.
+    if (age(brk) > 2 * STALE_MS) rmSync(brk, { recursive: true, force: true });
+    try {
+      mkdirSync(brk);
+      try { if (age(lock) > STALE_MS) rmSync(lock, { recursive: true, force: true }); } finally { rmSync(brk, { recursive: true, force: true }); }
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; }
+  }
+  return null;
+}
+function unlock(lock: string, token: string) {
+  let owner = '';
+  try { owner = readFileSync(join(lock, 'owner'), 'utf8'); } catch { /* taken over, or gone */ }
+  if (owner === token) rmSync(lock, { recursive: true, force: true });
+}
+const lockOf = (root: string, id: string) => { mkdirSync(topicsDir(root), { recursive: true }); return join(topicsDir(root), `.${id}.lock`); };
+
+// The CLI waits up to 10 s; it is its own process, so blocking it stops nothing else.
+function locked<T>(root: string, id: string, fn: () => T): T {
+  const lock = lockOf(root, id);
+  let token: string | null;
+  for (const start = Date.now(); !(token = tryLock(lock));) {
+    if (Date.now() - start > 10_000) throw new Error(`topic ${id} stayed locked for 10 s`);
+    sleepSync(10 + Math.random() * 30);
+  }
+  try { return fn(); } finally { unlock(lock, token); }
+}
+// The cockpit server never blocks its event loop on a lock: it retries on timers for up to waitMs, then says busy.
+async function lockedAsync<T>(root: string, id: string, fn: () => T, waitMs = 2000): Promise<T> {
+  const lock = lockOf(root, id);
+  let token: string | null;
+  for (const start = Date.now(); !(token = tryLock(lock));) {
+    if (Date.now() - start > waitMs) throw new Error(`topic ${id} is busy (another write holds it); try again`);
+    await new Promise(r => setTimeout(r, 15 + Math.random() * 35));
+  }
+  try { return fn(); } finally { unlock(lock, token); }
 }
 
 // Read, change and write one topic under its lock: the new topic, or why not.
+const change = (root: string, id: string, op: Op, now: string) => () => {
+  const next = applyOp(loadTopic(root, id), op, now);
+  if (typeof next !== 'string') saveTopic(root, next);
+  return next;
+};
 export function changeTopic(root: string, id: string, op: Op, now: string): Topic | string {
-  return locked(root, id, () => {
-    const next = applyOp(loadTopic(root, id), op, now);
-    if (typeof next !== 'string') saveTopic(root, next);
-    return next;
-  });
+  return locked(root, id, change(root, id, op, now));
+}
+// The same for the server: a busy lock comes back as the reason, never as a wait on the event loop.
+export async function changeTopicAsync(root: string, id: string, op: Op, now: string, waitMs?: number): Promise<Topic | string> {
+  try { return await lockedAsync(root, id, change(root, id, op, now), waitMs); } catch (e) { return (e as Error).message; }
 }
 
 const USAGE = `usage: orch topic new <id> "<title>" [--match name,repo,...]
