@@ -13,7 +13,8 @@ export type Rules = {
   rules: Rule[];
   absence?: string;
 };
-export type Row = { issue: string; hours: number; description: string; attributes?: Record<string, string> };
+// why: the signals behind the row, shown to Lucas in the decision (never posted).
+export type Row = { issue: string; hours: number; description: string; attributes?: Record<string, string>; why?: string[] };
 export type Unmapped = { text: string; hours: number };
 export type Plan = { date: string; targetHours: number; existingHours: number; rows: Row[]; unmapped: Unmapped[]; skip?: string };
 export type Existing = { issue: string; hours: number; description?: string };
@@ -138,10 +139,11 @@ export function buildPlan(o: {
     const target = rule ?? (o.rules.fallback ? { ...o.rules.fallback, match: '', issue: o.rules.fallback.issue } : undefined);
     if (!target?.issue) { unmapped.push({ text: s.text, hours: h }); return; }
     const key = target.issue;
-    const cur = rows.get(key) ?? { issue: key, hours: 0, description: '', attributes: target.attributes, labels: [] };
+    const cur = rows.get(key) ?? { issue: key, hours: 0, description: '', attributes: target.attributes, labels: [], why: [] };
     cur.hours += h;
     const label = rule?.description ?? target.description ?? s.text;
     if (!cur.labels.includes(label)) cur.labels.push(label);
+    cur.why!.push(`${s.source} ${Math.round(s.minutes)} min: ${s.text.replace(/\s+/g, ' ').slice(0, 120)}${rule ? '' : ' (no rule, fallback)'}`);
     rows.set(key, cur);
   });
   const out = [...rows.values()].map(({ labels, ...r }) => ({ ...r, description: labels.slice(0, 4).join('; ') }));
@@ -172,14 +174,20 @@ export function renderPlan(p: Plan): string {
 
 // The decision file carries the plan as JSON so accept books exactly what was shown.
 const MARK = /<!-- tempo-plan (\{.*\}) -->/;
-export const planMarker = (p: Plan) => `<!-- tempo-plan ${JSON.stringify({ date: p.date, targetHours: p.targetHours, rows: p.rows })} -->`;
-export function parsePlanMarker(md: string): { date: string; targetHours: number; rows: Row[] } | undefined {
-  const m = md.match(MARK);
-  if (!m) return undefined;
-  try {
-    const j = JSON.parse(m[1]);
-    return typeof j.date === 'string' && Array.isArray(j.rows) && typeof j.targetHours === 'number' ? j : undefined;
-  } catch { return undefined; }
+export const planMarker = (p: Plan) => `<!-- tempo-plan ${JSON.stringify({ date: p.date, targetHours: p.targetHours, rows: p.rows.map(({ why: _why, ...r }) => r) })} -->`;
+
+// Why each row: the signals that went into it, for the decision Lucas reads before anything is booked.
+export const renderWhy = (p: Plan) => p.rows.map(r => [`**${r.issue}** (${fmt(r.hours)} h)`, ...(r.why ?? []).map(w => `- ${w}`)].join('\n')).join('\n\n');
+// A decision may carry several days (one marker each); with a date, the marker for that day.
+export function parsePlanMarker(md: string, date?: string): { date: string; targetHours: number; rows: Row[] } | undefined {
+  for (const m of md.matchAll(new RegExp(MARK.source, 'g'))) {
+    try {
+      const j = JSON.parse(m[1]);
+      if (typeof j.date !== 'string' || !Array.isArray(j.rows) || typeof j.targetHours !== 'number') continue;
+      if (!date || j.date === date) return j;
+    } catch { /* not a plan */ }
+  }
+  return undefined;
 }
 
 // Tempo worklogs of past weeks into a first rules draft: per issue, its attributes, typical hours per day and the

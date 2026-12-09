@@ -2,10 +2,10 @@
 //   key tempo|atlassian    store a token from stdin in the keychain (never in the repo, logs or output)
 //   learn [weeks]          read the last weeks of worklogs and draft tempo/rules.json
 //   day [date]             what the day looked like: the signals orch has, by source
-//   book [date] [--apply]  the plan for the day as a table; --apply posts it (--accepted D-NN: what that decision showed)
-//   run [date]             the evening routine: mode propose files a decision, mode auto books
+//   book [date] [--apply --accepted D-NN]  the plan for the day as a table; --apply posts what accepted decision D-NN showed, never anything else
+//   run [date]             the evening routine: files a decision with the plan and why; nothing is booked without Lucas's accept
 //   status                 config and keys, no network
-// Local files (gitignored): tempo/config.json {site, email, mode, ...}, tempo/rules.json (the mapping, edit freely).
+// Local files (gitignored): tempo/config.json {site, email, cloudId?, ...}, tempo/rules.json (the mapping, edit freely).
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,12 +13,12 @@ import { join } from 'node:path';
 import { decisionSkeleton, nextDecisionNumber, parseDecision } from './brief.ts';
 import { readItem, writeItem } from './accounts-io.ts';
 import {
-  absentFrom, absenceDefault, berlinDate, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, trimToRoom, typicalDay,
+  absentFrom, absenceDefault, berlinDate, buildPlan, calendarSignals, dropDuplicateTranscripts, feedSignals, learnRules, parsePlanMarker, planMarker, renderPlan, renderWhy, trimToRoom, typicalDay,
   type Existing, type PastLog, type Plan, type Rules, type Signal,
 } from './tempo.ts';
 
 export type Config = {
-  site: string; email: string; mode?: 'propose' | 'auto'; tempoUrl?: string; codeDir?: string; vaultDir?: string;
+  site: string; email: string; tempoUrl?: string; cloudId?: string; codeDir?: string; vaultDir?: string;
   gitAuthors?: string[]; sources?: string[]; m365?: string;
 };
 const KINDS = ['tempo', 'atlassian'] as const;
@@ -55,7 +55,9 @@ export function clients(cfg: Config) {
   const site = cfg.site.replace(/\/$/, ''), tempoUrl = (cfg.tempoUrl ?? 'https://api.tempo.io/4').replace(/\/$/, '');
   const jiraH = { Authorization: `Basic ${Buffer.from(`${cfg.email}:${atlTok}`).toString('base64')}` };
   const tempoH = { Authorization: `Bearer ${tempoTok}` };
-  const jira = (path: string) => call(`${site}/rest/api/3${path}`, jiraH);
+  // A scoped API token only works through the gateway (cloudId from <site>/_edge/tenant_info).
+  const jiraBase = cfg.cloudId ? `https://api.atlassian.com/ex/jira/${cfg.cloudId}` : site;
+  const jira = (path: string) => call(`${jiraBase}/rest/api/3${path}`, jiraH);
   const tempo = (path: string, init?: { method?: string; body?: unknown }) => call(`${tempoUrl}${path}`, tempoH, init);
   const issueIds = new Map<string, Promise<string>>(), issueKeys = new Map<string, Promise<string>>();
   return {
@@ -260,7 +262,7 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
   }
 
   if (sub === 'status' || !sub) {
-    console.log(`config: ${cfg ? `${cfg.site}, ${cfg.email}, mode ${cfg.mode ?? 'propose'}` : 'missing (tempo/config.json: {"site":"https://<name>.atlassian.net","email":"..."})'}`);
+    console.log(`config: ${cfg ? `${cfg.site}, ${cfg.email}, books only on an accepted decision` : 'missing (tempo/config.json: {"site":"https://<name>.atlassian.net","email":"..."})'}`);
     for (const k of KINDS) console.log(`${k} key: ${readItem(SERVICE(k)) ? 'stored' : 'missing'}`);
     console.log(`rules: ${existsSync(join(dirOf(root), 'rules.json')) ? `${loadRules(root).rules.length} rules` : 'none yet (orch tempo learn)'}`);
     return;
@@ -302,34 +304,34 @@ export async function tempo(root: string, args: string[], { log, die }: Out) {
         const file = join(root, 'decisions', `${accepted}.md`);
         const md = existsSync(file) ? readFileSync(file, 'utf8') : die(`no decisions/${accepted}.md`);
         if (parseDecision(md).status !== 'accepted') die(`${accepted} is not accepted (status: ${parseDecision(md).status || 'unknown'})`);
-        const m = parsePlanMarker(md) ?? die(`${accepted} carries no tempo plan`);
-        if (pos[0] && m.date !== date) die(`${accepted} is for ${m.date}, not ${date}`);
+        const m = parsePlanMarker(md, date) ?? die(`${accepted} carries no tempo plan for ${date}`);
         // A weekend, holiday or absence is never booked, even if a proposal was accepted before it was known.
         rows = p.skip && !/already booked/.test(p.skip) ? [] : trimToRoom(m.rows, p.targetHours, existing);
         p.rows = rows;
       }
       console.log(renderPlan(p));
       for (const w of warnings) console.log(`(skipped ${w})`);
-      if (!flags.has('--apply')) return console.log('\ndry run, nothing booked (--apply books it).');
+      if (!flags.has('--apply')) return console.log('\ndry run, nothing booked (--apply --accepted D-NN books what that decision showed).');
+      // Lucas 08.12.: orch never books on its own; every booking is a decision he accepted.
+      if (!accepted) die('--apply needs --accepted D-NN: every booking goes through a decision Lucas accepted');
       return book(c, accountId, p, rows, log, accepted);
     }
 
     if (sub === 'run') {
       const { plan: p, existing, warnings, accountId } = await plan(root, cfg, date, c);
       if (p.skip || !p.rows.length) return console.log(`${date}: nothing to book${p.skip ? ` (${p.skip})` : ''}`);
-      if ((cfg.mode ?? 'propose') === 'auto') { console.log(renderPlan(p)); return book(c, accountId, p, trimToRoom(p.rows, p.targetHours, existing), log); }
       const dir = join(root, 'decisions');
       mkdirSync(dir, { recursive: true });
       for (const f of readdirSync(dir)) {
         const md = /^D-\d+\.md$/.test(f) ? readFileSync(join(dir, f), 'utf8') : '';
         if (!md.includes('<!-- tempo-plan ') || parseDecision(md).status !== 'open') continue;
-        if (parsePlanMarker(md)?.date === date) return console.log(`${date}: ${f.replace('.md', '')} already proposes it`);
+        if (parsePlanMarker(md, date)) return console.log(`${date}: ${f.replace('.md', '')} already proposes it`);
       }
       for (;;) {
         const n = nextDecisionNumber(readdirSync(dir)), id = `D-${String(n).padStart(2, '0')}`;
         const body = decisionSkeleton(n, `Book ${date} in Tempo?`, 'tempo (routine)', new Date().toLocaleString('sv-SE').slice(0, 16))
           .replace('- Stakes: ', '- Stakes: posts worklogs to Tempo for Lucas (outward, hard to undo by hand)')
-          .replace('## Options\n1. ', `## Options\n1. Book as shown\n2. Change tempo/rules.json and propose again\n3. Skip the day\n\n${renderPlan(p)}\n\n${planMarker(p)}`)
+          .replace('## Options\n1. ', `## Options\n1. Book as shown\n2. Change tempo/rules.json and propose again\n3. Skip the day\n\n${renderPlan(p)}\n\n## Why\n\n${renderWhy(p)}\n\n${planMarker(p)}`)
           .replace('## Recommendation\n', `## Recommendation\nBook as shown. On accept: npm run -s orch -- tempo book ${date} --apply --accepted ${id}\n${warnings.length ? `(skipped sources: ${warnings.join('; ')})\n` : ''}`);
         try { writeFileSync(join(dir, `${id}.md`), body, { flag: 'wx' }); } catch (e: any) { if (e.code === 'EEXIST') continue; throw e; }
         log(`tempo run ${date}: proposed in ${id}`);

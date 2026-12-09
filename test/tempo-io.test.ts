@@ -90,26 +90,46 @@ test('dry run prints the table and posts nothing; the tokens only travel as head
   assert.ok(!r.out.includes(TOKEN_T) && !r.out.includes(TOKEN_A));
 });
 
-test('--apply books once; a second run books nothing (idempotent)', async () => {
+// Every booking goes through a decision Lucas accepted: file one with run, accept it, return its id.
+async function acceptRun(date: string): Promise<string> {
+  const r = await orch(['run', date]);
+  assert.equal(r.code, 0, r.out);
+  const id = r.out.match(/(D-\d+)(\.md| already proposes it)/)?.[1] ?? assert.fail(`no decision filed: ${r.out}`);
+  const file = join(root, 'decisions', `${id}.md`);
+  writeFileSync(file, readFileSync(file, 'utf8').replace('Status: open', 'Status: accepted'));
+  return id;
+}
+
+test('--apply without an accepted decision refuses and books nothing', async () => {
+  const before = posted.length;
   const r = await orch(['book', DATE, '--apply']);
+  assert.notEqual(r.code, 0);
+  assert.match(r.out, /--apply needs --accepted D-NN/);
+  assert.equal(posted.length, before);
+});
+
+test('an accepted decision books once; a second run books nothing (idempotent)', async () => {
+  const id = await acceptRun(DATE);
+  const r = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /booked 1 worklogs/);
   assert.deepEqual(posted.map(p => ({ issueId: p.issueId, sec: p.timeSpentSeconds, date: p.startDate, auth: p.authorAccountId, attr: p.attributes })),
     [{ issueId: 101, sec: 28800, date: DATE, auth: 'acc-1', attr: [{ key: '_Account_', value: 'A1' }] }]);
-  const again = await orch(['book', DATE, '--apply']);
-  assert.match(again.out, /already booked 8 of 8/);
+  const again = await orch(['book', DATE, '--apply', '--accepted', id]);
+  assert.match(again.out, /nothing left to book|already booked 8 of 8/);
   assert.equal(posted.length, 1);
 });
 
 test('only the gap up to the daily target is filled, and a holiday from the schedule is skipped', async () => {
   existing = [{ issue: { id: '109' }, timeSpentSeconds: 5 * 3600, startDate: DATE, description: 'by hand' }];
   posted.length = 0;
-  const r = await orch(['book', DATE, '--apply']);
+  const id = await acceptRun(DATE);
+  const r = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.match(r.out, /already booked 5 h/);
   assert.equal(posted.length, 1);
   assert.equal(posted[0].timeSpentSeconds, 3 * 3600);
   existing = []; required = 0;
-  const hol = await orch(['book', DATE, '--apply']);
+  const hol = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.match(hol.out, /holiday/);
   assert.equal(posted.length, 1);
   required = 28800;
@@ -117,49 +137,52 @@ test('only the gap up to the daily target is filled, and a holiday from the sche
 
 test('weekends are skipped without touching the API for bookings', async () => {
   const before = posted.length;
-  const r = await orch(['book', '2026-12-06', '--apply']);
+  const r = await orch(['book', '2026-12-06']);
   assert.match(r.out, /nothing to book: weekend/);
   assert.equal(posted.length, before);
 });
 
-test('run in propose mode files one decision; book --accepted needs it accepted, then books exactly that', async () => {
+test('run files one decision with the plan and why; book --accepted needs it accepted, then books exactly that', async () => {
   existing = []; posted.length = 0;
   const run = await orch(['run', DATE]);
   assert.equal(run.code, 0, run.out);
-  const file = join(root, 'decisions/D-01.md');
+  const id = run.out.match(/(D-\d+)\.md/)![1];
+  const file = join(root, 'decisions', `${id}.md`);
   const md = readFileSync(file, 'utf8');
   assert.match(md, /Book 2026-12-07 in Tempo\?/);
   assert.match(md, /\| INN-1 \| 8 \|/);
-  assert.match((await orch(['run', DATE])).out, /D-01 already proposes it/);
+  assert.match(md, /## Why[\s\S]*\*\*INN-1\*\* \(8 h\)\n- /);
+  assert.match((await orch(['run', DATE])).out, new RegExp(`${id} already proposes it`));
   assert.equal(posted.length, 0);
 
-  const early = await orch(['book', DATE, '--apply', '--accepted', 'D-01']);
+  const early = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.notEqual(early.code, 0);
   assert.match(early.out, /not accepted/);
   writeFileSync(file, md.replace('Status: open', 'Status: accepted'));
-  const ok = await orch(['book', DATE, '--apply', '--accepted', 'D-01']);
+  const ok = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.equal(ok.code, 0, ok.out);
   assert.equal(posted.length, 1);
   assert.equal(posted[0].timeSpentSeconds, 28800);
-  const twice = await orch(['book', DATE, '--apply', '--accepted', 'D-01']);
+  const twice = await orch(['book', DATE, '--apply', '--accepted', id]);
   assert.match(twice.out, /nothing left to book/);
   assert.equal(posted.length, 1);
 });
 
-test('run in auto mode books directly, from one read of the day', async () => {
-  existing = []; posted.length = 0; requests.length = 0;
+test('run never books, even with mode auto left in the config', async () => {
+  existing = []; posted.length = 0;
   writeFileSync(join(root, 'tempo/config.json'), JSON.stringify({ site: base, email: 'me@example.com', tempoUrl: `${base}/tempo`, sources: ['feed'], mode: 'auto' }));
   const r = await orch(['run', DATE]);
   assert.equal(r.code, 0, r.out);
-  assert.equal(posted.length, 1);
-  assert.equal(requests.filter(q => q === 'GET /tempo/schedule').length + requests.filter(q => q === 'GET /tempo/user-schedule/acc-1').length, 1, 'the day was planned once, not again by book');
-  assert.equal(requests.filter(q => q === 'GET /tempo/worklogs/user/acc-1').length, 2, 'the plan read plus the re-read before posting');
+  assert.match(r.out, /D-\d+\.md/);
+  assert.equal(posted.length, 0);
 });
 
 test('the day is re-read right before posting: what someone booked meanwhile is trimmed off and shown', async () => {
   existing = []; posted.length = 0; worklogReads = 0;
+  const id = await acceptRun(DATE);
+  worklogReads = 0;
   concurrent = [{ issue: { id: '109' }, timeSpentSeconds: 3 * 3600, startDate: DATE, description: 'booked meanwhile' }];
-  const r = await orch(['book', DATE, '--apply']);
+  const r = await orch(['book', DATE, '--apply', '--accepted', id]);
   concurrent = [];
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /trimmed to the remaining target[\s\S]*already booked 3 h[\s\S]*\| INN-1 \| 5 \|/);
