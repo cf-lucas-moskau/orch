@@ -247,7 +247,8 @@ test('the watcher starts the queue page when its port is down, and it outlives t
 });
 
 // A server on an orch folder of its own, with a fake herdr that records what orch would be sent.
-async function page(t: { after: (fn: () => void) => void }) {
+// holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
+async function page(t: { after: (fn: () => void) => void }, holdMs = 0) {
   const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
@@ -266,7 +267,7 @@ esac
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
-    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { srv.kill(); rmSync(dir, { recursive: true, force: true }); });
   let out = '';
@@ -320,7 +321,14 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'routines', 'seats', 'topics', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'topics', 'workers']);
+  // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
+  const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
+  assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);
+  assert.deepEqual([again.rev, again.same], [c.rev, true]);
+  const stale = await (await fetch(`${p.base}/api/cockpit?rev=older`)).json();
+  assert.equal(stale.rev, c.rev, 'another rev gets the whole build, the same one');
+  assert.equal(stale.asks.length, 2);
 
   const [d7] = c.asks;
   const say = await p.post({ key: 'D-7', rev: d7.rev, say: 'wait for CI,\nthen push' });
@@ -347,6 +355,37 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.match(log, /topic close ship$/m);
   assert.match(log, /topic reopen ship$/m);
   assert.equal((await fetch(`${p.base}/api/frame?u=${encodeURIComponent('http://example.com/')}`)).status, 404, 'only a topic\'s own links are probed');
+  const changed = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
+  assert.notEqual(changed.rev, c.rev, 'a note, a close and an answer change the rev');
+  assert.equal(changed.same, undefined);
+});
+
+test('an answer and a topic note wait on the server; Undo cancels them there, once sending it is too late', async t => {
+  const p = await page(t, 1500);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const cancel = (key: string) => fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key }) });
+  const [d7, d8] = await p.items();
+  const held = await p.post({ key: 'D-7', rev: d7.rev, say: 'not yet' });
+  assert.equal(held.status, 202, 'accepted and held, not sent');
+  assert.equal((await held.json()).phase, 'held');
+  const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.equal(c.asks[0].sent.phase, 'held', 'every device sees it waiting');
+  assert.equal((await p.post({ key: 'D-7', rev: d7.rev, text: 'D-7: yes, go with your recommendation.' })).status, 409, 'no second answer while one waits');
+  assert.equal((await cancel('D-7')).status, 200);
+  assert.equal((await cancel('D-7')).status, 404);
+
+  assert.equal((await p.post({ key: 'D-8', rev: d8.rev, say: 'go' })).status, 202);
+  const tell = (text: string) => fetch(`${p.base}/api/topic`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ id: 'ship', op: 'tell', text }) });
+  assert.equal((await tell('first')).status, 202);
+  assert.equal((await tell('second')).status, 409, 'a double send of a topic note is refused');
+  await new Promise(r => setTimeout(r, 4500));
+  assert.equal((await cancel('D-8')).status, 409, 'too late once it went out');
+  assert.equal(p.prompts(), 'w1:p1 D-8: Lucas wrote: "go"\nw1:p1 Topic ship (Ship): Lucas wrote: "first"\n', 'the cancelled answer never reached orch');
+  const after = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.equal(after.asks.find((a: { key: string }) => a.key === 'D-8').sent.phase, 'sent');
+  assert.equal(after.tells.ship.phase, 'sent');
+  assert.deepEqual(after.topics[0].events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`), ['you: first']);
 });
 
 test('an item that leaves or changes while its confirmation is open sends nothing', async t => {

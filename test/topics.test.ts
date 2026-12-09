@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { applyOp, askTopic, deriveTopic, parseTopic, topicBoard, topicMessage, type Signals, type Topic } from '../src/topics.ts';
@@ -146,5 +146,42 @@ test('orch topic writes topics/<id>.json, logs new, move, close and reopen, and 
     writeFileSync(join(dir, 'topics', 'broken.json'), '{');
     mkdirSync(join(dir, 'topics', 'sub'));
     assert.match(orch('list').stdout, /^ask /m, 'a broken file hides nothing else');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('only a PR of the topic\'s own workers ships it; a parked worker moves nothing; an older routine run keeps its own line', () => {
+  const log = [
+    '- 2026-12-09 10:00 open-pr mine (autonomous): https://github.com/o/evr/pull/1',
+    '- 2026-12-09 10:05 open-pr theirs (autonomous): https://github.com/o/evr/pull/2',
+    '- 2026-12-09 10:10 merge evr #2 (autonomous): squash-merged abc',
+    '- 2026-12-09 03:00 routine disk-hygiene (orch, slot 2026-12-09 03:00): ok, handed to orch',
+    '- 2026-12-08 03:00 routine disk-hygiene (orch, slot 2026-12-08 03:00): failed: exit 1',
+  ].join('\n');
+  const t = topic('mine', { match: ['mine', 'disk-hygiene'], opened: '2026-12-08 00:00', stage: 'build' });
+  const workers = [worker('mine', { repo: 'evr', status: 'closed', started: '2026-12-09 09:00' }), worker('theirs', { repo: 'evr', status: 'closed', started: '2026-12-09 09:00' })];
+  const v = deriveTopic(t, signals({ workers, log, results: { 'disk-hygiene': '26.0 GB free.' } }));
+  assert.equal(v.events.some(e => e.text.startsWith('merged')), false, 'evr #2 is the other worker\'s');
+  assert.deepEqual(v.events.filter(e => e.who === 'disk-hygiene').map(e => [e.ts, e.text]),
+    [['2026-12-08 03:00', 'failed: exit 1'], ['2026-12-09 03:00', '26.0 GB free.']]);
+  const shipped = deriveTopic(t, signals({ workers, log: `${log}\n- 2026-12-09 10:20 merge evr #1 (autonomous): squash-merged def` }));
+  assert.equal(shipped.stage, 'shipped');
+  const parked = deriveTopic(topic('p', { match: ['pin-fist'], stage: 'shipped' }), signals({ workers: [worker('pin-fist', { pane: 'gone:p1' })], live: new Set(['other:p1']) }));
+  assert.deepEqual([parked.stage, parked.live], ['shipped', false]);
+});
+
+test('concurrent writers to one topic lose nothing: every note lands and a close stays closed', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-topic-lock-'));
+  try {
+    const run = (...args: string[]) => new Promise<number>(res => {
+      const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'topic', ...args], { env: { ...process.env, ORCH_DIR: dir } });
+      p.on('exit', c => res(c ?? 1));
+    });
+    assert.equal(await run('new', 'race', 'Race'), 0);
+    const codes = await Promise.all([...Array.from({ length: 12 }, (_, i) => run('note', 'race', `note ${i}`)), run('close', 'race')]);
+    assert.deepEqual(codes, Array(13).fill(0));
+    const t = parseTopic(readFileSync(join(dir, 'topics', 'race.json'), 'utf8'))!;
+    assert.ok(t.closed, 'the close survived the notes');
+    assert.deepEqual(t.events.map(e => e.text).filter(x => x.startsWith('note')).sort(), Array.from({ length: 12 }, (_, i) => `note ${i}`).sort());
+    assert.deepEqual(readdirSync(join(dir, 'topics')), ['race.json'], 'no lock or temporary file left');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

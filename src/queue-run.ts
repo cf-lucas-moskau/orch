@@ -4,7 +4,7 @@
 // Tailnet requests need a token cookie (secrets/queue-token), set by a one-time login link printed to stdout; localhost needs none.
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { homedir, networkInterfaces } from 'node:os';
 import { extname, join } from 'node:path';
@@ -14,9 +14,9 @@ import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
-import { localStamp, quietEvents, routineResult, routineRows, seats, topicFiles, workersBar } from './cockpit.ts';
+import { cockpitRev, inFolder, localStamp, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, topicBoard, topicMessage, type Signals } from './topics.ts';
-import { loadTopics } from './topics-io.ts';
+import { changeTopic, loadTopics } from './topics-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
 
@@ -124,12 +124,9 @@ function ledger(): Ledger {
 }
 const present = (i: Item) => ({ ...i, media: i.media.filter(p => existsSync(p)), docs: i.docs.filter(p => existsSync(p)) });
 function queue(): Item[] {
-  const items = buildQueue(ledger()).map(present);
-  allowed = { media: new Set(items.flatMap(i => i.media)), docs: new Set(items.flatMap(i => i.docs)), urls: new Set() };
-  return items;
+  return buildQueue(ledger()).map(present);
 }
 
-const MD_EXT = /\.(md|markdown|txt)$/i;
 function routines(): Routine[] {
   return list('routines').filter(f => f.endsWith('.md') && f !== 'README.md').flatMap(f => {
     const r = parseRoutine(read(join('routines', f)), f.slice(0, -3));
@@ -137,8 +134,26 @@ function routines(): Routine[] {
   });
 }
 
-// Everything the cockpit shows, built from the ledger on each poll.
+// What the cockpit is built from, as one string: the size and mtime of every ledger file it reads, herdr's panes,
+// GitHub's PR states, the outbox and a 10-minute clock (the quiet window and the next routine move with time). The
+// same fingerprint serves the last build, so a poll that brings nothing new costs a few hundred stats.
+function fingerprint(): string {
+  const st = (p: string) => { try { const s = statSync(join(root, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
+  const parts: string[] = ['workers.json', 'log.md', 'local.md', 'policies.md', 'routines/state.json', 'accounts/state.json', 'accounts/config.json'].map(st);
+  for (const d of ['decisions', 'topics', 'routines', 'notes', 'feed', 'ideas', 'ideas/progress', 'ideas/inbox'])
+    for (const f of list(d)) parts.push(`${d}/${f}=${st(join(d, f))}`);
+  parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
+  return parts.join('|');
+}
+let built: { fp: string; value: ReturnType<typeof build> } | null = null;
 function cockpit() {
+  const fp = fingerprint();
+  if (built?.fp !== fp) built = { fp, value: build() };
+  return built.value;
+}
+
+// Everything the cockpit shows, built from the ledger.
+function build() {
   const l = ledger();
   const items = buildQueue(l).map(present);
   const now = new Date();
@@ -154,39 +169,55 @@ function cockpit() {
     return res ? [[r.name, res]] : [];
   }));
   const topics = loadTopics(root);
-  const signals: Signals = { root, workers: l.workers, items, decisions: l.decisions, log: l.log, routines: state, results };
+  const signals: Signals = { root, workers: l.workers, items, decisions: l.decisions, log: l.log, routines: state, results, live: livePanes };
   const board = topicBoard(topics, signals);
-  const views = [...board.open, ...board.closed].map(t => {
-    const f = topicFiles(t, items, l.decisions, l.feed, l.workers, root, homedir());
+  const stops = l.feed.filter(e => e.event === 'Stop');
+  const views = board.open.map(t => {
+    const f = topicFiles(t, items, l.decisions, stops, l.workers, root, homedir());
     return { ...t, media: f.media.filter(p => existsSync(p)), docs: f.docs.filter(p => existsSync(p)) };
   });
+  // The archive only lists and reopens: no timelines or files.
+  const archive = board.closed.map(t => ({ id: t.id, title: t.title, line: t.line, closed: t.closed }));
   const asks = items.map(i => {
     const t = askTopic(topics, i, signals);
-    return { ...i, topic: t ? { id: t.id, title: t.title } : undefined, sent: sent.get(i.key) };
+    return { ...i, topic: t ? { id: t.id, title: t.title } : undefined, sent: outboxView(i.key) };
   });
   const accounts = json<{ accounts?: Account[] }>('accounts/config.json', {}).accounts ?? [];
-  const orchEvents = l.feed.filter(e => e.cwd === root);
+  const roots = [root, (() => { try { return realpathSync(root); } catch { return root; } })()];
+  const orchEvents = l.feed.filter(e => inFolder(e.cwd, roots));
   allowed = {
     media: new Set([...items.flatMap(i => i.media), ...views.flatMap(v => v.media)]),
     docs: new Set([...items.flatMap(i => i.docs), ...views.flatMap(v => v.docs)]),
-    urls: new Set(views.flatMap(v => [...v.links.map(k => k.url), ...v.events.map(e => e.ref ?? '')]).filter(u => /^https?:\/\//.test(u))),
+    // Only topic links, never event refs or ask links: the probe's allowlist.
+    urls: new Set(views.flatMap(v => v.links.map(k => k.url))),
   };
-  return {
-    at: now.toISOString(),
+  const topicOf: Record<string, string> = {};
+  for (const v of views.filter(x => !x.closed)) for (const w of v.workers) topicOf[w] ??= v.id;
+  const askers = new Set(items.flatMap(i => i.kind === 'blocked' || i.kind === 'question' || i.kind === 'merge' ? [i.who.split(/[\s(]/)[0]] : []));
+  const openIds = new Set(items.filter(i => i.kind === 'decision').map(i => i.key));
+  const parkedOn = Object.fromEntries(l.ideas.flatMap(i => i.worker && i.parked && openIds.has(i.parked) ? [[i.worker, i.parked]] : []));
+  const nowOf = Object.fromEntries(l.workers.filter(w => w.status === 'running').map(w =>
+    [w.name, workerNow(l.feed.filter(e => (w.sid ? e.sid === w.sid : e.cwd === w.worktree)))]));
+  const shown = {
     asks,
-    topics: views.filter(v => !v.closed), archive: views.filter(v => v.closed),
-    workers: workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))),
+    topics: views, archive,
+    tells: Object.fromEntries(views.flatMap(v => { const o = outboxView(`topic:${v.id}`); return o ? [[v.id, o]] : []; })),
+    workers: { ...workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))),
+      cards: workerCards(l.workers, livePanes, { log: l.log, now: nowOf, topicOf, asks: askers, parkedOn }) },
     seats: seats(accounts, json<Pick<AccountsState, 'usage'>>('accounts/state.json', { usage: {} }), activeOrg),
     routines: routineRows(rs, state, notesByDay, l.log, open, now),
     quiet: quietEvents(orchEvents, l.log, new Date(now.getTime() - 24 * 36e5).toISOString()),
   };
+  return { ...shown, rev: cockpitRev(shown), at: now.toISOString() };
 }
 
 // Which herdr panes are up, for the workers bar; refreshed in the background, null until herdr answered once.
-let livePanes: Set<string> | null = null;
+let livePanes: Map<string, string> | null = null;
 async function refreshPanes() {
   const r = await run('herdr', ['agent', 'list'], 10_000);
-  try { livePanes = new Set((JSON.parse(r.out).result?.agents ?? []).map((a: { pane_id: string }) => a.pane_id)); } catch { /* keep the last */ }
+  try {
+    livePanes = new Map((JSON.parse(r.out).result?.agents ?? []).map((a: { pane_id: string; agent_status?: string }) => [a.pane_id, a.agent_status ?? 'unknown']));
+  } catch { /* keep the last */ }
 }
 // The live login's organization, from ~/.claude.json (no token there); the keychain is never read here.
 let activeOrg: string | undefined;
@@ -194,21 +225,66 @@ function refreshOrg() {
   try { activeOrg = JSON.parse(readFileSync(join(homedir(), '.claude.json'), 'utf8')).oauthAccount?.organizationUuid; } catch { /* keep the last */ }
 }
 
-// Whether a link may sit in an iframe here: no X-Frame-Options and no CSP frame-ancestors that shuts it out.
+// Whether a topic link may sit in an iframe here: no X-Frame-Options and no CSP frame-ancestors that shuts it out.
+// probeAllowed has already limited it to a tailnet host; a redirect is not followed and counts as no.
 async function frameable(u: string): Promise<boolean> {
   try {
-    const r = await fetch(u, { method: 'GET', redirect: 'follow', signal: AbortSignal.timeout(5000) });
+    const r = await fetch(u, { method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(5000) });
     void r.body?.cancel();
     const xfo = r.headers.get('x-frame-options'), csp = r.headers.get('content-security-policy') ?? '';
     const anc = csp.match(/frame-ancestors([^;]*)/i)?.[1]?.trim();
-    return r.ok && !xfo && (!anc || anc === '*');
+    return r.status >= 200 && r.status < 300 && !xfo && (!anc || anc === '*');
   } catch { return false; }
 }
 
-// What this server sent, so a second device sees it and nobody answers twice; cleared once the item leaves the queue.
-// sending: answers on their way, so two at once for one item are refused.
-const sent = new Map<string, { text: string; at: string }>();
-const sending = new Set<string>();
+// The outbox: every answer and topic note waits here HOLD_MS before it goes to orch, so Undo is a cancel on the
+// server (POST /api/cancel) and a closed tab or a locked phone loses nothing. One entry per item, which is also the
+// guard against two answers from two devices: held or sending refuses another, sent stays until the item leaves the
+// queue, failed can be tried again. Keys: an ask's key, or topic:<id> for "Tell orch about this topic".
+const HOLD_MS = Number(process.env.ORCH_QUEUE_HOLD_MS ?? 6000);
+type Out = { text: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; timer?: NodeJS.Timeout };
+const outbox = new Map<string, Out>();
+let outboxStamp = 0;
+const touch = () => { outboxStamp++; };
+const hhmm = () => new Date().toLocaleTimeString('sv-SE').slice(0, 5);
+function outboxView(key: string) {
+  const o = outbox.get(key);
+  return o && { text: o.text, phase: o.phase, until: o.until, at: o.at, ...(o.error ? { error: o.error } : {}) };
+}
+// Queue text for key; fire runs after the hold and says whether it reached orch. With a hold of 0 (tests) it runs at
+// once and the answer waits for it.
+async function hold(key: string, text: string, fire: () => Promise<{ ok: boolean; msg: string }>) {
+  const o: Out = { text, phase: 'held', until: Date.now() + HOLD_MS, at: '' };
+  outbox.set(key, o); touch();
+  const go = async () => {
+    if (outbox.get(key) !== o) return;
+    o.phase = 'sending'; touch();
+    let r: { ok: boolean; msg: string };
+    try { r = await fire(); } catch (e) { r = { ok: false, msg: String((e as Error)?.message ?? e) }; }
+    Object.assign(o, r.ok ? { phase: 'sent', at: hhmm() } : { phase: 'failed', error: r.msg }); touch();
+    return r;
+  };
+  if (HOLD_MS <= 0) return go();
+  o.timer = setTimeout(() => void go(), HOLD_MS);
+  return undefined;
+}
+// Answers to items that left the queue go; a topic note sent or failed goes after 10 minutes. True if any went.
+function pruneOutbox(keys: string[]): boolean {
+  const live = new Set(keys);
+  let gone = false;
+  for (const [k, o] of outbox) {
+    const old = k.startsWith('topic:') ? o.phase !== 'held' && o.phase !== 'sending' && Date.now() - o.until > 10 * 60_000 : !live.has(k) && o.phase !== 'held' && o.phase !== 'sending';
+    if (old) { outbox.delete(k); gone = true; }
+  }
+  if (gone) touch();
+  return gone;
+}
+const stamp = () => new Date().toLocaleString('sv-SE').slice(0, 16);
+const logLine = (msg: string) => appendFileSync(join(root, 'log.md'), `- ${stamp()} ${msg}\n`);
+const busy = () => ({
+  sending: new Set([...outbox].filter(([, o]) => o.phase === 'held' || o.phase === 'sending').map(([k]) => k)),
+  sent: new Map([...outbox].filter(([, o]) => o.phase === 'sent').map(([k, o]) => [k, o])),
+});
 
 function run(cmd: string, args: string[], timeout: number) {
   return new Promise<{ code: number; out: string }>(res =>
@@ -218,7 +294,14 @@ function run(cmd: string, args: string[], timeout: number) {
 
 // The same path the deck's keys take: the text lands in orch's pane as the user's own words. `orch steer` refuses
 // while the user has a draft in that pane and logs every send to log.md.
-async function tellOrch(text: string): Promise<{ ok: boolean; msg: string }> {
+// One send at a time, in the order they were due: two steers typing into one pane at once would interleave.
+let line: Promise<unknown> = Promise.resolve();
+function tellOrch(text: string): Promise<{ ok: boolean; msg: string }> {
+  const next = line.then(() => steerOrch(text));
+  line = next.catch(() => undefined);
+  return next;
+}
+async function steerOrch(text: string): Promise<{ ok: boolean; msg: string }> {
   const l = await run('herdr', ['agent', 'list'], 10_000);
   let agents = [];
   try { agents = JSON.parse(l.out).result?.agents ?? []; } catch { return { ok: false, msg: `herdr agent list failed: ${l.out.slice(0, 200)}` }; }
@@ -316,32 +399,37 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, 'queue.html')));
   }
+  if (req.method === 'GET' && url.pathname === '/cockpit-patch.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(readFileSync(join(import.meta.dirname, 'cockpit-patch.js')));
+  }
   if (req.method === 'GET' && url.pathname === '/art') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, 'art.html')));
   }
   if (req.method === 'GET' && url.pathname === '/api/art') return reply(res, 200, art());
   if (req.method === 'GET' && url.pathname === '/api/queue') {
-    const items = queue();
-    for (const k of sent.keys()) if (!items.some(i => i.key === k)) sent.delete(k);
-    return reply(res, 200, { items: items.map(i => ({ ...i, sent: sent.get(i.key) })), at: new Date().toISOString() });
+    pruneOutbox(queue().map(i => i.key));
+    return reply(res, 200, { items: queue().map(i => ({ ...i, sent: outboxView(i.key) })), at: new Date().toISOString() });
   }
+  // ?rev=<the rev the page shows>: when nothing changed, only { rev, same: true } goes back.
   if (req.method === 'GET' && url.pathname === '/api/cockpit') {
-    const c = cockpit();
-    for (const k of sent.keys()) if (!c.asks.some(i => i.key === k)) sent.delete(k);
-    return reply(res, 200, { ...c, local });
+    let c = cockpit();
+    if (pruneOutbox(c.asks.map(i => i.key))) c = cockpit();
+    if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, at: new Date().toISOString() });
+    return reply(res, 200, { ...c, at: new Date().toISOString(), local });
   }
-  // Only files the last build named, so the page can't be turned into a file reader.
+  // Only files the current build named, so the page can't be turned into a file reader.
   if (req.method === 'GET' && (url.pathname === '/media' || url.pathname === '/doc')) {
     const p = url.searchParams.get('p') ?? '';
-    const named = () => !!allowed && (url.pathname === '/media' ? allowed.media : allowed.docs).has(p);
-    // A file named since the last build (or by the other endpoint) is found by building once more.
-    if (!named() && (cockpit(), !named())) return reply(res, 404, { error: 'not in the queue' });
+    cockpit();
+    if (!(url.pathname === '/media' ? allowed!.media : allowed!.docs).has(p)) return reply(res, 404, { error: 'not in the queue' });
     return sendFile(req, res, p, url.pathname === '/media' ? TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' : 'text/plain; charset=utf-8');
   }
   if (req.method === 'GET' && url.pathname === '/api/frame') {
     const u = url.searchParams.get('u') ?? '';
-    if (!allowed?.urls.has(u) && (cockpit(), !allowed!.urls.has(u))) return reply(res, 404, { error: 'not a topic link' });
+    cockpit();
+    if (!probeAllowed(u, allowed!.urls)) return reply(res, 404, { error: 'only a topic link on a tailnet host is checked' });
     return reply(res, 200, { frameable: await frameable(u) });
   }
   // A custom header forces a CORS preflight this server never grants, so no other site can post here.
@@ -352,18 +440,26 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
     const t = loadTopics(root).find(x => x.id === a.id);
     if (!t) return reply(res, 404, { error: `no topic ${String(a.id)}` });
-    const orch = (args: string[]) => run(process.execPath, [...process.execArgv, join(import.meta.dirname, 'orch.ts'), 'topic', ...args], 30_000);
     if (a.op === 'close' || a.op === 'reopen') {
-      const r = await orch([a.op, t.id]);
-      return r.code === 0 ? reply(res, 200, { ok: true }) : reply(res, 409, { error: r.out });
+      const r = changeTopic(root, t.id, { op: a.op }, stamp());
+      if (typeof r === 'string') return reply(res, 409, { error: `topic ${t.id}: ${r}` });
+      logLine(`topic ${a.op} ${t.id}`);
+      return reply(res, 200, { ok: true });
     }
     if (a.op === 'tell') {
       const words = String(a.text ?? '').trim();
       if (!words) return reply(res, 400, { error: 'write something first' });
-      const r = await tellOrch(topicMessage(t, words));
-      if (!r.ok) return reply(res, 502, { error: r.msg });
-      await orch(['note', t.id, words, '--who', 'you']);
-      return reply(res, 200, { ok: true });
+      const key = `topic:${t.id}`, o = outbox.get(key);
+      if (o && (o.phase === 'held' || o.phase === 'sending')) return reply(res, 409, { error: 'a note on this topic is already on its way' });
+      const r = await hold(key, topicMessage(t, words), async () => {
+        const sent = await tellOrch(topicMessage(t, words));
+        if (!sent.ok) return sent;
+        // The note goes in by the library, not the CLI: no flag parsing of the user's words, and its result counts.
+        const noted = changeTopic(root, t.id, { op: 'note', text: words, who: 'you' }, stamp());
+        return typeof noted === 'string' ? { ok: false, msg: `sent to orch, but the note failed: ${noted}` } : sent;
+      });
+      if (r && !r.ok) return reply(res, 502, { error: r.msg });
+      return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
     }
     return reply(res, 400, { error: 'op is close, reopen or tell' });
   }
@@ -371,15 +467,29 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     if (forged()) return reply(res, 403, { error: 'forbidden' });
     let a: { key?: string; rev?: string; text?: string; say?: string };
     try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
-    const c = checkAnswer(buildQueue(ledger()), a, { sending, sent });
+    const c = checkAnswer(buildQueue(ledger()), a, busy());
     if ('error' in c) return reply(res, c.status, { error: c.error });
-    sending.add(c.item.key);
-    try {
-      const r = await tellOrch(c.text);
-      if (!r.ok) return reply(res, 502, { error: r.msg });
-      sent.set(c.item.key, { text: c.text, at: new Date().toLocaleTimeString('sv-SE').slice(0, 5) });
-      return reply(res, 200, { ok: true, msg: r.msg });
-    } finally { sending.delete(c.item.key); }
+    const { key, rev } = c.item;
+    const r = await hold(key, c.text, async () => {
+      // Checked again when the hold ends: an item that changed or left meanwhile gets nothing.
+      const now = buildQueue(ledger()).find(i => i.key === key);
+      if (!now || now.rev !== rev) return { ok: false, msg: `${key} changed or left the queue while the answer waited; nothing was sent` };
+      return tellOrch(c.text);
+    });
+    if (r && !r.ok) return reply(res, 502, { error: r.msg });
+    return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
+  }
+  // Undo: only while the answer or note is still held; once sending, it is orch's.
+  if (req.method === 'POST' && url.pathname === '/api/cancel') {
+    if (forged()) return reply(res, 403, { error: 'forbidden' });
+    let a: { key?: string };
+    try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
+    const o = outbox.get(String(a.key));
+    if (!o) return reply(res, 404, { error: 'nothing waits for that' });
+    if (o.phase !== 'held') return reply(res, 409, { error: o.phase === 'failed' ? 'it failed; nothing was sent' : 'too late: it is on its way to orch' });
+    clearTimeout(o.timer);
+    outbox.delete(String(a.key)); touch();
+    return reply(res, 200, { ok: true });
   }
   reply(res, 404, { error: 'not found' });
 }

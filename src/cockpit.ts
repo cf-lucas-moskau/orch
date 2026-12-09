@@ -1,5 +1,6 @@
 // The cockpit's side panels: routines and what came out of them, the quiet events kept out of the way, the workers
 // bar, the Claude seats and the files a topic's detail opens. Pure; src/queue-run.ts reads the ledger.
+import { createHash } from 'node:crypto';
 import type { FeedEvent } from './board.ts';
 import type { Account, AccountsState } from './accounts.ts';
 import type { Worker } from './dispatch.ts';
@@ -77,24 +78,51 @@ const cut = (s: string, n = 100) => s.length > n ? `${s.slice(0, n - 1).trimEnd(
 export function quietEvents(orch: FeedEvent[], log: string, since: string): Quiet[] {
   const evs = orch.filter(e => e.ts >= since).sort((a, b) => a.ts.localeCompare(b.ts));
   const out: Quiet[] = [];
-  evs.forEach((e, i) => {
-    if (e.event !== 'UserPromptSubmit' || !String(e.prompt ?? '').startsWith('<task-notification')) return;
-    const nextPrompt = evs.findIndex((x, j) => j > i && x.event === 'UserPromptSubmit');
-    const stop = evs.slice(i + 1, nextPrompt < 0 ? undefined : nextPrompt).find(x => x.event === 'Stop');
-    // A report or a question for the user was not quiet: orch spoke to them.
-    const said = (stop?.msg ?? '').trim();
-    if (said.length > 200 || /\?\s*$/.test(said)) return;
-    out.push({ ts: localStamp(new Date(e.ts)), text: said ? cut(firstLine(said)) : 'watcher line, nothing new' });
-  });
+  // One pass; each session's open watcher turn ends at that session's next Stop (a lead in the same folder has its
+  // own). A turn with no Stop yet is still running and not counted.
+  const open = new Map<string, FeedEvent | null>();
+  for (const e of evs) {
+    if (e.event === 'UserPromptSubmit') open.set(e.sid, String(e.prompt ?? '').startsWith('<task-notification') ? e : null);
+    else if (e.event === 'Stop') {
+      const turn = open.get(e.sid);
+      open.delete(e.sid);
+      if (!turn) continue;
+      // A report or a question for the user was not quiet: orch spoke to them.
+      const said = (e.msg ?? '').trim();
+      if (said.length > 200 || /\?\s*$/.test(said)) continue;
+      out.push({ ts: localStamp(new Date(turn.ts)), text: said ? cut(firstLine(said)) : 'watcher line, nothing new' });
+    }
+  }
   const sinceLocal = localStamp(new Date(since));
   for (const m of log.matchAll(/^- (\d{4}-\d\d-\d\d \d\d:\d\d) routine (\S+) \([^)]*\): (.*)$/gm))
     if (m[1] >= sinceLocal) out.push({ ts: m[1], text: `routine ${m[2]}: ${m[3]}` });
   return out.sort((a, b) => b.ts.localeCompare(a.ts));
 }
 
+// orch's own feed events: those in its folder, however the hook spelled the path (a trailing slash, /private/var
+// for /var, the symlink or its target).
+export function inFolder(cwd: string, roots: string[]): boolean {
+  const norm = (p: string) => p.replace(/\/+$/, '').replace(/^\/private(?=\/(var|tmp|etc)\/)/, '');
+  return roots.some(r => norm(r) === norm(cwd ?? ''));
+}
+
+// The preview probe fetches a link only when it is one of the topics' own links and points at a tailnet host
+// (MagicDNS *.ts.net or a 100.64.0.0/10 address) on a port the link names or its scheme's default: never loopback,
+// never the LAN, never a redirect (the caller fetches with redirect: 'manual').
+export function probeAllowed(url: string, links: Set<string>): boolean {
+  if (!links.has(url)) return false;
+  let u: URL;
+  try { u = new URL(url); } catch { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  if (u.username || u.password) return false;
+  const h = u.hostname.toLowerCase();
+  const tailIp = /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/.test(h);
+  return tailIp || /^[a-z0-9-]+\.[a-z0-9-]+\.ts\.net$/.test(h);
+}
+
 // Running workers whose pane herdr still shows run; the others are parked (kept, not working). live null: herdr
 // could not be asked, so every running worker counts as running.
-export function workersBar(workers: Worker[], live: Set<string> | null, cap: number) {
+export function workersBar(workers: Worker[], live: { has(pane: string): boolean } | null, cap: number) {
   const on = workers.filter(w => w.status === 'running');
   return {
     cap, running: on.filter(w => !live || live.has(w.pane)).map(w => w.name),
@@ -113,11 +141,9 @@ export function parkedWhy(name: string, log: string, parkedOn?: string): string 
   const word = new RegExp(`(^|[\\s,(])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([\\s,.:;)]|$)`);
   const line = log.split('\n').filter(l => word.test(l) && /\b(idle|halt|stop|end|paus|park)/i.test(l)).at(-1);
   if (!line) return 'its pane is gone in herdr; the worktree is kept';
-  const m = line.match(/^-?\s*(\d{4}-)?(\d\d)-?(\d\d)?\.?(\d\d)?\.? ?(\d\d:\d\d)? ?(.*)$/);
-  const text = (m?.[6] ?? line).replace(/^(steer|cleanup) \S+:?\s*/, '');
-  const stamp = line.match(/(\d{4})-(\d\d)-(\d\d) (\d\d:\d\d)/) ?? line.match(/(\d\d)\.(\d\d)\. (\d\d:\d\d)/);
-  const when = !stamp ? '' : stamp.length === 5 ? `${stamp[3]}.${stamp[2]}. ${stamp[4]}` : `${stamp[1]}.${stamp[2]}. ${stamp[3]}`;
-  return `${when ? `${when}: ` : ''}${cut(text.split(/[;:] (?=[a-z]+[ ,])/)[0], 140)}`;
+  // log.md lines are "- 2026-12-08 13:06 ...", "- 04.12. 11:34 ..." or a milestone without the dash.
+  const m = line.match(/^-?\s*(?:\d{4}-(\d\d)-(\d\d)|(\d\d)\.(\d\d)\.) (\d\d:\d\d) (.*)$/);
+  return m ? `${m[2] ?? m[3]}.${m[1] ?? m[4]}. ${m[5]}: ${cut(m[6], 140)}` : cut(line, 140);
 }
 
 // One card per running worker for the header squares: what it does now, its stage, its topic; parked ones with why.
@@ -147,7 +173,11 @@ export function workerNow(events: FeedEvent[]): string {
   return e.event === 'Stop' ? `said: ${cut(firstLine(e.msg), 140)}` : `told: ${cut(firstLine(e.prompt), 140)}`;
 }
 
-export type Seat ={ name: string; active: boolean; week: number | null; fiveHour: number | null; at: number | null };
+// The revision of what the page shows: the same ledger gives the same rev, so a poll that brings nothing new changes
+// nothing on the page. The caller leaves out what changes on every build (the build time).
+export const cockpitRev = (shown: unknown) => createHash('sha256').update(JSON.stringify(shown)).digest('hex').slice(0, 16);
+
+export type Seat = { name: string; active: boolean; week: number | null; fiveHour: number | null; at: number | null };
 // Each seat's last usage as the watcher read it; active: the seat the live login belongs to (by organization).
 export function seats(accounts: Pick<Account, 'name' | 'orgId'>[], state: Pick<AccountsState, 'usage'>, activeOrg?: string): Seat[] {
   return accounts.map(a => {

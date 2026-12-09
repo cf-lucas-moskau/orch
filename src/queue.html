@@ -46,6 +46,14 @@ h1 .sep { color: var(--dim); }
 .cell.run { background: var(--ink); border-color: var(--ink); }
 .cell.park { background: var(--muted); }
 .cell.over { background: var(--amber); border-color: var(--amber); }
+button.cell { padding: 0; cursor: pointer; }
+button.cell:hover, button.cell:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+#tip { position: fixed; z-index: 30; max-width: 340px; padding: 12px 14px; display: flex; flex-direction: column; gap: 4px; background: var(--well); border: 1px solid var(--muted); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .45); font-size: 13px; color: var(--body); pointer-events: none; }
+#tip[hidden] { display: none; }
+#tip b { color: var(--ink); font-size: 14px; }
+#tip .tr, #tip .tc { color: var(--dim); }
+#tip .tw { color: var(--amber); }
+#tip .tt { color: var(--ink); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; width: 150px; }
 .meter i { display: block; height: 100%; background: var(--ink); }
 .meter i.hot { background: var(--amber); }
@@ -271,7 +279,7 @@ h1 .nw { white-space: nowrap; }
       </section>
       <section aria-labelledby="h-topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
-        <div id="topics"></div>
+        <div id="topics"><div id="tnow"><div class="tgrid thead" aria-hidden="true" id="thead"></div><div id="tlist"></div><div id="tparked"></div></div><div id="tarch" hidden style="border-top:1px solid var(--line)"></div></div>
       </section>
     </main>
     <aside id="aside" aria-labelledby="h-routines">
@@ -285,10 +293,11 @@ h1 .nw { white-space: nowrap; }
 </div></div>
 <div id="overlay"></div>
 <div id="toast"></div>
-<script>
-const STAGES = ['new', 'plan', 'build', 'check', 'you', 'shipped'];
+<div id="tip" role="tooltip" hidden></div>
+<script type="module">
+import { patchHtml, patchList } from '/cockpit-patch.js';
+const STAGES =['new', 'plan', 'build', 'check', 'you', 'shipped'];
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
-const UNDO_MS = 6000;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const base = p => String(p).split('/').pop();
@@ -314,62 +323,136 @@ function shortWhen(s, prev) {
 const S = {
   data: null, focus: null, view: 'now', open: null, quiet: false, routinesAll: false,
   drafts: {}, later: new Set(JSON.parse(localStorage.getItem('orch.later') || '[]')),
-  pending: {}, // key -> { label, until, timer, error }
-  storyAll: {}, sentLocal: {},
-  panel: null, toast: null,
+  // key -> { phase: 'post' (on its way to the server) | 'error' (the server refused it), label, error }
+  pending: {},
+  // draftRev: the item's revision when its free text was started; dismissed: failed answers put back as open cards.
+  draftRev: {}, dismissed: {}, storyAll: {}, tellLocal: {},
+  // skew: server clock minus this one, for the held countdown.
+  skew: 0, panel: null, toast: null, tip: null,
 };
 const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
-async function load() {
+// The poll sends the revision it shows; when nothing changed the server says so and the page is not touched.
+// force: after this page changed something itself, fetch the whole build.
+let loading = false, again = false;
+async function load(force = false) {
+  if (loading) { again ||= force; return; }
+  loading = true;
   try {
-    const r = await fetch('/api/cockpit', { cache: 'no-store' });
+    const r = await fetch(`/api/cockpit${S.data && !force ? `?rev=${encodeURIComponent(S.data.rev)}` : ''}`, { cache: 'no-store' });
     if (!r.ok) throw new Error((await r.json()).error || r.statusText);
-    S.data = await r.json();
-    $('conn').textContent = '';
-    for (const k of [...S.later]) if (!S.data.asks.some(a => a.key === k)) S.later.delete(k);
-    saveLater();
+    const d = await r.json();
+    if ($('conn').textContent) $('conn').textContent = '';
+    S.skew = Date.parse(d.at) - Date.now();
+    if (d.same) return;
+    S.data = d;
+    prune();
     render();
   } catch (e) { $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(e.message)}</span>`; }
+  finally { loading = false; if (again) { again = false; load(true); } }
+}
+// What this tab keeps about items that left the queue goes with them.
+function prune() {
+  const keys = new Set(S.data.asks.map(a => a.key));
+  for (const k of [...S.later]) if (!keys.has(k)) S.later.delete(k);
+  saveLater();
+  for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:')) delete m[k];
 }
 
 // The asks as the page shows them: open ones (Later at the end), then those on their way or sent.
 function askState() {
   const asks = S.data.asks;
-  const done = a => a.sent || S.pending[a.key] || S.sentLocal[a.key];
+  const done = a => !!S.pending[a.key] || (!!a.sent && !(a.sent.phase === 'failed' && S.dismissed[a.key]));
   const open = asks.filter(a => !done(a));
   const ordered = [...open.filter(a => !S.later.has(a.key)), ...open.filter(a => S.later.has(a.key))];
   if (!ordered.some(a => a.key === S.focus)) S.focus = ordered[0]?.key ?? null;
   return { ordered, done: asks.filter(done) };
 }
 
+// Every part is patched, never rewritten whole: a part whose signature is unchanged is not touched, so focus, typed
+// text, scroll and loaded images stay. A rebuilt reply box gets its draft back from S.drafts and its focus here.
 function render() {
   if (!S.data) return;
-  const typing = document.activeElement?.tagName === 'TEXTAREA' ? { id: document.activeElement.id, s: document.activeElement.selectionStart, e: document.activeElement.selectionEnd } : null;
+  const a = document.activeElement;
+  const typing = a?.tagName === 'TEXTAREA' ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
+  const cell = a?.dataset?.worker;
   renderHeader(); renderAsks(); renderTopics(); renderAside();
-  if (typing) { const t = $(typing.id); if (t) { t.focus(); t.setSelectionRange(typing.s, typing.e); } }
+  if (typing && document.activeElement?.id !== typing.id) { const t = $(typing.id); if (t) { t.focus(); t.setSelectionRange(typing.s, typing.e); } }
+  // A worker square rebuilt under keyboard focus gets it back.
+  if (cell && document.activeElement !== a) document.querySelector(`.cell[data-worker="${CSS.escape(cell)}"]`)?.focus({ preventScroll: true });
   document.querySelectorAll('textarea').forEach(grow);
+  tick();
+}
+
+// Clock, ages and countdowns change their text only, once a second.
+function tick() {
+  const now = new Date();
+  const clock = `<span class="day">${now.toLocaleDateString('en-GB', { weekday: 'long' })} </span>${now.getDate()} ${now.toLocaleDateString('en-GB', { month: 'long' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  if ($('now').innerHTML !== clock) $('now').innerHTML = clock;
+  for (const el of document.querySelectorAll('[data-age]')) { const t = (el.dataset.pre ?? '') + age(el.dataset.age); if (el.textContent !== t) el.textContent = t; }
+  for (const el of document.querySelectorAll('[data-until]')) {
+    const t = `sending in ${Math.max(1, Math.ceil((+el.dataset.until - Date.now()) / 1000))} s.`;
+    if (el.textContent !== t) el.textContent = t;
+  }
 }
 
 function renderHeader() {
-  const d = S.data, now = new Date();
-  $('now').innerHTML = `<span class="day">${now.toLocaleDateString('en-GB', { weekday: 'long' })} </span>${now.getDate()} ${now.toLocaleDateString('en-GB', { month: 'long' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const d = S.data;
   const n = askState().ordered.length;
   const moving = d.topics.filter(t => ['new', 'plan', 'build', 'check'].includes(t.stage)).length;
   const run = d.workers.running.length;
   const calls = n === 0 ? 'Nothing needs you' : n === 1 ? '1 call is yours' : `${n} calls are yours`;
   const topics = moving === 1 ? '1 topic moving' : `${moving} topics moving`;
   const runs = run === 0 ? '<span class="dim">nothing running</span>' : `${run} running`;
-  $('headline').innerHTML = `<span class="nw" style="color:${n ? 'var(--amber)' : 'var(--ink)'}">${calls}</span> <span class="sep first">·</span><span class="rest"> <span class="nw">${topics}</span> <span class="sep">·</span> <span class="nw">${runs}</span></span>`;
-  const w = d.workers, cells = [];
-  for (let i = 0; i < Math.max(w.cap, w.running.length + w.parked.length); i++)
-    cells.push(`<span class="cell ${i < w.running.length ? (i >= w.cap ? 'over' : 'run') : i < w.running.length + w.parked.length ? 'park' : ''}"></span>`);
+  patchHtml($('headline'), `${n}|${moving}|${run}`, `<span class="nw" style="color:${n ? 'var(--amber)' : 'var(--ink)'}">${calls}</span> <span class="sep first">·</span><span class="rest"> <span class="nw">${topics}</span> <span class="sep">·</span> <span class="nw">${runs}</span></span>`);
+  const w = d.workers, cards = w.cards ?? [];
+  const on = cards.filter(c => c.stage !== 'parked'), off = cards.filter(c => c.stage === 'parked');
+  const cells = [...on.map(c => cellButton(c, on.indexOf(c) >= w.cap ? 'over' : 'run')), ...off.map(c => cellButton(c, 'park'))];
+  for (let i = cells.length; i < w.cap; i++) cells.push('<span class="cell" aria-hidden="true"></span>');
   const seat = d.seats.find(s => s.active) ?? [...d.seats].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
   const week = seat?.week ?? null;
-  $('gauges').innerHTML = `
-    <div class="gauge"><span>Workers</span><div class="cells" aria-label="${w.running.length} of ${w.cap} workers running, ${w.parked.length} parked" title="${esc([...w.running.map(x => `${x} running`), ...w.parked.map(x => `${x} parked`)].join('\n'))}">${cells.join('')}</div>
-      <span><span class="v">${w.running.length}</span> running · ${w.parked.length} parked</span></div>
+  patchHtml($('gauges'), JSON.stringify([cards, w.cap, seat?.name, week, seat?.fiveHour]), `
+    <div class="gauge"><span id="workers-label">Workers</span><div class="cells" role="group" aria-labelledby="workers-label">${cells.join('')}</div>
+      <span><span class="v">${on.length}</span> running · ${off.length} parked</span></div>
     ${seat ? `<div class="gauge"><span>Claude week${d.seats.length > 1 ? ` · ${esc(seat.name)}` : ''}</span><div class="meter"><i class="${week >= 80 ? 'hot' : ''}" style="width:${Math.min(100, week ?? 0)}%"></i></div>
-      <span><span class="v">${week ?? '?'} %</span> · 5h window ${seat.fiveHour ?? '?'} %</span></div>` : ''}`;
+      <span><span class="v">${week ?? '?'} %</span> · 5h window ${seat.fiveHour ?? '?'} %</span></div>` : ''}`);
+  if (S.tip) showTip(S.tip);
+}
+
+// The worker squares: a button each; hover or focus shows the worker, a click opens the topic it works on.
+const STAGE_WORD = { build: 'building', check: 'in check (gates, review or PR)', you: 'waiting on you', parked: 'parked' };
+function cellButton(c, cls) {
+  const topic = c.topic ? S.data.topics.find(t => t.id === c.topic)?.title : '';
+  return `<button class="cell ${cls}" data-worker="${esc(c.name)}" aria-describedby="tip" aria-label="${esc(`${c.name}, ${STAGE_WORD[c.stage]}${topic ? `, topic ${topic}` : ''}`)}"></button>`;
+}
+function tipHtml(c) {
+  const topic = c.topic ? S.data.topics.find(t => t.id === c.topic) : null;
+  const status = c.stage === 'parked' ? '' : c.status === 'working' ? ' · working now' : c.status === 'idle' || c.status === 'done' ? ' · idle' : c.status === 'blocked' ? ' · blocked' : '';
+  return `<b>${esc(c.name)}</b><span class="tr">${esc(c.repo)} · ${esc(STAGE_WORD[c.stage])}${status} · for <span data-age="${esc(c.started)}"></span></span>
+    ${c.why ? `<span class="tw">Why parked: ${esc(c.why)}</span>` : ''}
+    ${c.now ? `<span>${esc(c.now)}</span>` : ''}
+    <span class="tt">${esc(c.task)}</span>
+    <span class="tc">${topic ? `Click: open ${esc(topic.title)}` : 'No topic yet'}</span>`;
+}
+function showTip(name) {
+  const c = S.data?.workers.cards?.find(x => x.name === name);
+  const cell = document.querySelector(`.cell[data-worker="${CSS.escape(name)}"]`);
+  if (!c || !cell) return hideTip();
+  S.tip = name;
+  const tip = $('tip');
+  if (tip.dataset.sig !== JSON.stringify(c)) { tip.dataset.sig = JSON.stringify(c); tip.innerHTML = tipHtml(c); tick(); }
+  tip.hidden = false;
+  const r = cell.getBoundingClientRect(), w = tip.offsetWidth;
+  tip.style.left = `${Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2))}px`;
+  tip.style.top = `${r.bottom + 8}px`;
+}
+function hideTip() { S.tip = null; $('tip').hidden = true; }
+function openWorker(name) {
+  const c = S.data.workers.cards.find(x => x.name === name);
+  if (!c?.topic) return toast(`${name} works on no topic yet.`);
+  hideTip();
+  S.view = 'now'; S.open = c.topic; render();
+  document.querySelector(`.topic[data-key="${CSS.escape(c.topic)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function why(a) {
@@ -404,24 +487,23 @@ function thumbs(media, ctx) {
     : `<img src="/media?p=${encodeURIComponent(p)}" alt="" loading="lazy">`}</button>`).join('');
 }
 
-let asksSig = '';
+// One keyed row per ask. A row's signature is what it shows; times live in data-age and data-until and change as
+// text only (tick), so an unchanged ask is never rebuilt and the focused reply box is never replaced by a poll.
 function renderAsks() {
   const { ordered, done } = askState();
-  const sig = JSON.stringify([ordered.map(a => [a.key, a.rev, a.topic?.id]), done.map(a => [a.key, a.sent, S.pending[a.key] && [S.pending[a.key].error, Math.ceil((S.pending[a.key].until - Date.now()) / 1000)], S.sentLocal[a.key]]), S.focus, [...S.later], Math.floor(Date.now() / 60000)]);
-  if (sig === asksSig) return;
-  asksSig = sig;
-  const html = [];
-  if (!ordered.length) html.push(`<div class="empty">Nothing waits on you.</div>`);
+  const items = [];
+  if (!ordered.length) items.push({ key: '-empty', sig: 'empty', html: `<div class="empty">Nothing waits on you.</div>` });
   for (const a of ordered) {
     const tag = tagOf(a), topic = a.topic?.title ?? a.who;
+    const view = { rev: a.rev, topic, focus: a.key === S.focus, later: S.later.has(a.key), changed: !!S.draftRev[a.key] && S.draftRev[a.key] !== a.rev };
     if (a.key !== S.focus) {
-      html.push(`<div class="ask"><button class="row${S.later.has(a.key) ? ' laterd' : ''}" data-focus="${esc(a.key)}"><span class="dot"></span><span class="tag">${esc(tag)}</span><span class="t">${esc(question(a))}</span><span class="age">${S.later.has(a.key) ? 'later · ' : ''}${esc(age(a.since))}</span></button></div>`);
+      items.push({ key: a.key, sig: JSON.stringify(view), html: `<div class="ask"><button class="row${view.later ? ' laterd' : ''}" data-focus="${esc(a.key)}"><span class="dot"></span><span class="tag">${esc(tag)}</span><span class="t">${esc(question(a))}</span><span class="age" data-age="${esc(a.since)}" data-pre="${view.later ? 'later · ' : ''}"></span></button></div>` });
       continue;
     }
     const w = why(a);
     const id = `say-${btoa(unescape(encodeURIComponent(a.key))).replace(/[^a-z0-9]/gi, '')}`;
-    html.push(`<div class="ask"><div class="card rise">
-      <div class="meta"><span class="dot you"></span><span class="tag">${esc(tag)}</span><span>${esc(topic)}</span><span aria-hidden="true">·</span><span>${esc(age(a.since))}</span></div>
+    items.push({ key: a.key, sig: JSON.stringify(view), html: `<div class="ask"><div class="card rise">
+      <div class="meta"><span class="dot you"></span><span class="tag">${esc(tag)}</span><span>${esc(topic)}</span><span aria-hidden="true">·</span><span data-age="${esc(a.since)}"></span></div>
       <div class="q">${esc(question(a))}</div>
       ${a.recommendation || w ? `<div class="says">${a.recommendation ? `<span>orch says</span><span>${esc(a.recommendation)}</span>` : ''}${w ? `<span>Why</span><span>${esc(w)}</span>` : ''}</div>` : ''}
       ${a.links.length || a.docs.length ? `<div class="chips">${linkChips(a.links, a.docs, 'ask:' + a.key)}</div>` : ''}
@@ -430,20 +512,28 @@ function renderAsks() {
       <div class="opts">${a.answers.options.map((o, i) => `<button class="opt${i === 0 ? ' primary' : ''}" data-pick="${i}" title="${esc(o.text)}">${esc(o.label)}${i === 0 ? '<kbd>a</kbd>' : ''}</button>`).join('')}
         <button class="ghost later" data-later="${esc(a.key)}">Later</button></div>
       <div class="say"><textarea id="${id}" data-say="${esc(a.key)}" rows="1" placeholder="Reply in your words">${esc(S.drafts[a.key] ?? '')}</textarea><button data-send="${esc(a.key)}" ${S.drafts[a.key]?.trim() ? '' : 'disabled'}>Send</button></div>
+      ${view.changed ? `<div class="status err">${esc(tag)} changed since you started writing. Your text is kept; read it again, sending it will be refused once.</div>` : ''}
       <div class="hint">Enter sends, Shift+Enter is a new line. Goes to orch as your words for ${esc(tag)}.</div>
-    </div></div>`);
+    </div></div>` });
   }
   for (const a of done) {
-    const p = S.pending[a.key], sent = a.sent || S.sentLocal[a.key];
-    const what = p ? p.label : sent ? labelFor(a, sent.text) : '';
-    html.push(`<div class="ask"><div class="done rise">
-      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="${p?.error ? 'var(--err)' : '#5CC48A'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+    const v = doneView(a), bad = v.phase === 'error' || v.phase === 'failed';
+    items.push({ key: a.key, sig: JSON.stringify(v), html: `<div class="ask"><div class="done">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="${bad ? 'var(--err)' : '#5CC48A'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
       <span class="tag">${esc(tagOf(a))}</span>
-      <span class="t">${p?.error ? `<span class="err">Not sent: ${esc(p.error)}</span> ` : ''}<b>${esc(what)}</b> ${p && !p.error ? `sending in ${Math.max(1, Math.ceil((p.until - Date.now()) / 1000))} s.` : p?.error ? '' : `sent${sent?.at ? ' ' + esc(sent.at) : ''}.`} ${esc(question(a))}</span>
-      ${p ? `<button class="ghost" data-undo="${esc(a.key)}">${p.error ? 'Back' : 'Undo'}</button>` : '<span></span>'}
-    </div></div>`);
+      <span class="t">${bad ? `<span class="err">Not sent: ${esc(v.error)}</span> ` : ''}<b>${esc(v.what)}</b> ${{ held: `<span data-until="${v.until}"></span>`, post: 'sending…', sending: 'sending…', sent: `sent${v.at ? ' ' + esc(v.at) : ''}.` }[v.phase] ?? ''} ${esc(question(a))}</span>
+      ${v.phase === 'held' ? `<button class="ghost" data-undo="${esc(a.key)}">Undo</button>` : bad ? `<button class="ghost" data-undo="${esc(a.key)}">Back</button>` : '<span></span>'}
+    </div></div>` });
   }
-  $('asks').innerHTML = html.join('');
+  patchList($('asks'), items);
+}
+// An answered row shows the server's outbox entry: held (Undo), sending, sent or failed. Until the server answers
+// the POST, the page shows it as posting; a POST the server refused shows why. The server's state is the only one
+// after that, so a poll can't flip it back.
+function doneView(a) {
+  const s = a.sent, p = S.pending[a.key];
+  if (s) return { phase: s.phase, what: labelFor(a, s.text), until: s.phase === 'held' ? s.until - S.skew : 0, at: s.at ?? '', error: s.error ?? '' };
+  return { phase: p.phase, what: p.label, until: 0, at: '', error: p.error ?? '' };
 }
 function labelFor(a, text) {
   const o = a.answers.options.find(o => o.text === text);
@@ -452,65 +542,73 @@ function labelFor(a, text) {
   return m ? `“${m[1].length > 60 ? m[1].slice(0, 59) + '…' : m[1]}”` : String(text).slice(0, 60);
 }
 
-// An answer waits UNDO_MS before it goes out, so Undo can take it back; the server still refuses a stale or double one.
-function answer(a, body, label) {
-  if (S.pending[a.key]) return;
+const post = async (path, body) => {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+};
+// The answer goes to the server at once; the server holds it a few seconds (Undo) and then tells orch. rev: the
+// revision the words were written for, so an item that changed meanwhile is refused instead of answered.
+async function answer(a, body, label, rev = a.rev) {
   const key = a.key;
-  const p = S.pending[key] = { label, until: Date.now() + UNDO_MS };
-  p.timer = setTimeout(async () => {
-    try {
-      const r = await fetch('/api/answer', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key, rev: a.rev, ...body }) });
-      const d = await r.json();
-      if (!r.ok) throw new Error(d.error || r.statusText);
-      S.sentLocal[key] = { text: body.text ?? `Lucas wrote: "${body.say}"`, at: new Date().toTimeString().slice(0, 5) };
-      delete S.pending[key]; delete S.drafts[key];
-    } catch (e) { p.error = e.message; }
-    asksSig = ''; render(); load();
-  }, UNDO_MS);
+  if (S.pending[key] || a.sent && a.sent.phase !== 'failed') return;
+  S.pending[key] = { phase: 'post', label };
   const next = askState().ordered.find(x => x.key !== key && !S.later.has(x.key));
   S.focus = next?.key ?? null;
-  asksSig = ''; render();
+  render();
+  try {
+    const d = await post('/api/answer', { key, rev, ...body });
+    a.sent = { text: d.text, phase: d.phase, until: d.until, at: d.at ?? '' };
+    delete S.pending[key]; delete S.drafts[key]; delete S.draftRev[key]; delete S.dismissed[key];
+  } catch (e) { Object.assign(S.pending[key], { phase: 'error', error: e.message }); }
+  render(); load(true);
 }
-function undo(key) {
-  const p = S.pending[key]; if (!p) return;
-  clearTimeout(p.timer); delete S.pending[key];
-  S.focus = key; asksSig = ''; render();
+// Undo while the server still holds it; Back after a refusal or a failure brings the card back.
+async function undo(key) {
+  const a = S.data.asks.find(x => x.key === key);
+  if (S.pending[key]?.phase === 'error' || a?.sent?.phase === 'failed') {
+    delete S.pending[key]; S.dismissed[key] = true;
+    if (a && S.draftRev[key] && S.draftRev[key] !== a.rev) S.draftRev[key] = a.rev;
+  } else {
+    try { await post('/api/cancel', { key }); if (a) a.sent = undefined; }
+    catch (e) { toast(`Not undone: ${e.message}`); load(true); return; }
+  }
+  S.focus = key; render(); load(true);
   document.querySelector(`[data-say="${CSS.escape(key)}"]`)?.focus();
 }
 function later(key) {
   S.later.add(key); saveLater();
   const next = askState().ordered.find(x => x.key !== key && !S.later.has(x.key));
-  S.focus = next?.key ?? key; asksSig = ''; render();
+  S.focus = next?.key ?? key; render();
 }
 
-let topicsSig = '';
+// The topics: a fixed header, one keyed row per topic (its deep dive inside it), the parked line, and the archive.
+// A row is rebuilt only when what it shows changed; ages tick as text.
 function renderTopics() {
   const d = S.data;
-  $('views').innerHTML = `<button class="${S.view === 'now' ? 'on' : ''}" data-view="now">In motion</button><button class="${S.view === 'archive' ? 'on' : ''}" data-view="archive">Archive ${d.archive.length}</button>`;
-  const sig = JSON.stringify([S.view, S.open, d.topics, d.archive.map(t => [t.id, t.closed]), d.workers.parked, S.storyAll, S.tellStatus, Math.floor(Date.now() / 60000)]);
-  if (sig === topicsSig) return;
-  topicsSig = sig;
-  if (S.view === 'archive') {
-    $('topics').innerHTML = d.archive.length ? `<div style="border-top:1px solid var(--line)">${d.archive.map(t => `
-      <div class="arch rise"><div class="t"><span>${esc(t.title)}</span><span>${esc(t.line)}</span></div><span class="c">closed ${esc(age(t.closed) === 'now' ? 'just now' : age(t.closed) + ' ago')}</span><button data-reopen="${esc(t.id)}">Reopen</button></div>`).join('')}</div>`
-      : `<div class="empty" style="border-top:1px solid var(--line)">Nothing closed yet. × on a topic puts it here.</div>`;
-    return;
-  }
-  const rows = d.topics.map(t => {
+  patchHtml($('views'), `${S.view}|${d.archive.length}`, `<button class="${S.view === 'now' ? 'on' : ''}" data-view="now">In motion</button><button class="${S.view === 'archive' ? 'on' : ''}" data-view="archive">Archive ${d.archive.length}</button>`);
+  $('tnow').hidden = S.view !== 'now';
+  $('tarch').hidden = S.view !== 'archive';
+  patchHtml($('thead'), 'head', `<span></span><div class="stages">${STAGES.map(s => `<span class="${s === 'you' ? 'y' : ''}"><i>${STAGE_LABEL[s]}</i></span>`).join('')}</div><span style="text-align:right">Moved</span><span></span>`);
+  patchList($('tlist'), d.topics.length ? d.topics.map(t => {
     const open = S.open === t.id;
-    return `<div class="topic${open ? ' open' : ''}">
+    const tellState = open ? [d.tells?.[t.id], S.tellLocal[t.id]] : null;
+    return { key: t.id, sig: JSON.stringify([t, open, open && !!S.storyAll[t.id], tellState]), html: `<div class="topic${open ? ' open' : ''}">
       <div class="tgrid">
         <button class="tbtn" data-topic="${esc(t.id)}" aria-expanded="${open}"><span class="tt">${esc(t.title)}</span><span class="tl">${esc(t.line || lastWords(t))}</span></button>
         ${track(t)}
-        <span class="moved">${esc(age(t.moved))}</span>
+        <span class="moved" data-age="${esc(t.moved)}"></span>
         <button class="ghost x" data-close="${esc(t.id)}" aria-label="Close topic ${esc(t.title)}" title="Close: to the archive"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button>
       </div>
       ${open ? deep(t) : ''}
-    </div>`;
-  }).join('');
-  $('topics').innerHTML = `<div class="tgrid thead" aria-hidden="true"><span></span><div class="stages">${STAGES.map(s => `<span class="${s === 'you' ? 'y' : ''}"><i>${STAGE_LABEL[s]}</i></span>`).join('')}</div><span style="text-align:right">Moved</span><span></span></div>
-    ${rows || `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>`}
-    ${d.workers.parked.length ? `<div class="parked"><span>Parked</span><span class="n">${esc(d.workers.parked.join(', '))}</span><span>kept, not running</span></div>` : ''}`;
+    </div>` };
+  }) : [{ key: '-empty', sig: 'empty', html: `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>` }]);
+  const parked = d.workers.parked;
+  patchHtml($('tparked'), parked.join(','), parked.length ? `<div class="parked"><span>Parked</span><span class="n">${esc(parked.join(', '))}</span><span>kept, not running</span></div>` : '');
+  patchList($('tarch'), d.archive.length ? d.archive.map(t => ({ key: t.id, sig: JSON.stringify(t), html:
+    `<div class="arch"><div class="t"><span>${esc(t.title)}</span><span>${esc(t.line)}</span></div><span class="c" data-age="${esc(t.closed)}" data-pre="closed "></span><button data-reopen="${esc(t.id)}">Reopen</button></div>` }))
+    : [{ key: '-empty', sig: 'empty', html: `<div class="empty">Nothing closed yet. × on a topic puts it here.</div>` }]);
 }
 function lastWords(t) { const e = t.events.at(-1); return e ? `${e.who === 'you' ? 'You' : e.who}: ${e.text}` : ''; }
 function track(t) {
@@ -537,15 +635,23 @@ function deep(t) {
   const workers = t.workers.length ? `<div class="who-line">Workers: ${esc(t.workers.join(', '))}${t.decisions.length ? ` · Decisions: ${esc(t.decisions.join(', '))}` : ''}</div>` : t.decisions.length ? `<div class="who-line">Decisions: ${esc(t.decisions.join(', '))}</div>` : '';
   // Reviews open from their timeline entry; the chips carry links, decisions and briefs.
   const docs = t.docs.filter(p => !t.links.some(l => l.url === p) && !p.includes('/reviews/'));
-  const st = S.tellStatus?.[t.id];
-  return `<div class="deep rise">
+  // The note's state: the server's outbox entry, else this page's post or its refusal.
+  const sv = S.data.tells?.[t.id], loc = S.tellLocal[t.id];
+  const busy = loc?.phase === 'post' || sv?.phase === 'held' || sv?.phase === 'sending';
+  const st = loc?.phase === 'error' ? `<span class="status err">Not sent: ${esc(loc.error)}</span>`
+    : loc?.phase === 'post' ? '<span class="status">Sending…</span>'
+    : sv?.phase === 'held' ? `<span class="status"><span data-until="${sv.until - S.skew}"></span> <button class="ghost" data-tellundo="${esc(t.id)}">Undo</button></span>`
+    : sv?.phase === 'sending' ? '<span class="status">Sending…</span>'
+    : sv?.phase === 'sent' ? `<span class="status ok">Sent to orch ${esc(sv.at)}.</span>`
+    : sv?.phase === 'failed' ? `<span class="status err">Not sent: ${esc(sv.error ?? '')}</span>` : '';
+  return `<div class="deep">
     <div class="l">
       ${t.summary ? `<p>${esc(t.summary)}</p>` : ''}
       ${t.links.length || docs.length ? `<div class="chips">${linkChips(t.links.filter(l => !isMedia(l.url)), docs, 'topic:' + t.id)}</div>` : ''}
       ${t.media.length ? `<div class="thumbs">${thumbs(t.media.slice(0, 8), 'topic:' + t.id)}${t.media.length > 8 ? `<button class="chip" data-gal="topic:${esc(t.id)}" data-i="8">+${t.media.length - 8} more</button>` : ''}</div>` : ''}
       ${workers}
-      <div class="say"><textarea id="tell-${esc(t.id)}" data-tell="${esc(t.id)}" rows="1" placeholder="Tell orch about this topic">${esc(S.drafts['tell:' + t.id] ?? '')}</textarea><button data-tellsend="${esc(t.id)}" ${S.drafts['tell:' + t.id]?.trim() ? '' : 'disabled'}>Send</button></div>
-      ${st ? `<span class="status ${st.cls}">${esc(st.text)}</span>` : ''}
+      <div class="say"><textarea id="tell-${esc(t.id)}" data-tell="${esc(t.id)}" rows="1" placeholder="Tell orch about this topic">${esc(S.drafts['tell:' + t.id] ?? '')}</textarea><button data-tellsend="${esc(t.id)}" ${S.drafts['tell:' + t.id]?.trim() && !busy ? '' : 'disabled'}>Send</button></div>
+      ${st}
     </div>
     <div class="r">
       ${evs.length ? `<ol class="story">${shown.length < evs.length ? `<li style="display:block"><button class="more" data-storyall="${esc(t.id)}">${evs.length - shown.length} earlier</button></li>` : ''}${story}</ol>` : '<span class="dim">No events yet.</span>'}
@@ -583,10 +689,23 @@ async function paintPanel() {
   if (p.kind === 'gallery') {
     const media = gallery(p.ctx), i = Math.max(0, Math.min(p.i, media.length - 1)), m = media[i];
     if (!m) return closePanel();
+    p.i = i;
     const u = `/media?p=${encodeURIComponent(m)}`;
-    shell(`${base(m)}`, u, `<div class="gal-main">${isVideo(m) ? `<video src="${u}" controls autoplay muted playsinline></video>` : `<img src="${u}" alt="${esc(base(m))}">`}
-      <div class="gal-cap"><span>${i + 1} of ${media.length} · ${esc(m)}</span><span class="gal-nav"><button data-gstep="-1" ${i ? '' : 'disabled'}>← Prev</button><button data-gstep="1" ${i < media.length - 1 ? '' : 'disabled'}>Next →</button></span></div></div>
-      <div class="gal-strip">${media.map((x, j) => `<button class="thumb${j === i ? ' on' : ''}" data-gjump="${j}">${isVideo(x) ? `<video src="/media?p=${encodeURIComponent(x)}#t=0.5" muted preload="metadata"></video><span class="play">CLIP</span>` : `<img src="/media?p=${encodeURIComponent(x)}" alt="" loading="lazy">`}</button>`).join('')}</div>`);
+    const main = `${isVideo(m) ? `<video src="${u}" controls autoplay muted playsinline></video>` : `<img src="${u}" alt="${esc(base(m))}">`}
+      <div class="gal-cap"><span>${i + 1} of ${media.length} · ${esc(m)}</span><span class="gal-nav"><button data-gstep="-1" ${i ? '' : 'disabled'}>← Prev</button><button data-gstep="1" ${i < media.length - 1 ? '' : 'disabled'}>Next →</button></span></div>`;
+    // Moving within the open gallery swaps the big picture only; the strip stays and keeps its scroll.
+    const pb = $('pb');
+    if (pb?.dataset.gal === p.ctx && pb.querySelector('.gal-main')) {
+      pb.querySelector('.gal-main').innerHTML = main;
+      $('overlay').querySelector('.pt').textContent = base(m);
+      $('overlay').querySelector('.ph a')?.setAttribute('href', u);
+      pb.querySelectorAll('.gal-strip .thumb').forEach((b, j) => b.classList.toggle('on', j === i));
+    } else {
+      // Clips in the strip are a label, not a video element: a long strip loads no video until one is picked.
+      shell(`${base(m)}`, u, `<div class="gal-main">${main}</div>
+        <div class="gal-strip">${media.map((x, j) => `<button class="thumb${j === i ? ' on' : ''}" data-gjump="${j}" aria-label="${esc(base(x))}">${isVideo(x) ? `<span class="play">CLIP</span>` : `<img src="/media?p=${encodeURIComponent(x)}" alt="" loading="lazy">`}</button>`).join('')}</div>`);
+      $('pb').dataset.gal = p.ctx;
+    }
     $('pb').querySelector('.gal-strip .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
     return;
   }
@@ -687,6 +806,7 @@ async function topicOp(id, op, text) {
   const r = await fetch('/api/topic', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ id, op, text }) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
 }
 async function closeTopic(id) {
   const t = S.data.topics.find(x => x.id === id);
@@ -701,46 +821,59 @@ async function reopen(id) {
   try { await topicOp(id, 'reopen'); toast('Reopened.'); } catch (e) { toast(`Not reopened: ${e.message}`); }
   await load();
 }
-S.tellStatus = {};
-function tell(id) {
+// The note goes to the server at once; the server holds it a few seconds (Undo in the deep dive), then tells orch.
+async function tell(id) {
   const words = (S.drafts['tell:' + id] ?? '').trim(); if (!words) return;
-  const st = S.tellStatus;
-  st[id] = { text: `Sending in ${UNDO_MS / 1000} s…`, cls: '' };
-  const timer = setTimeout(async () => {
-    try { await topicOp(id, 'tell', words); st[id] = { text: `Sent to orch ${new Date().toTimeString().slice(0, 5)}.`, cls: 'ok' }; delete S.drafts['tell:' + id]; }
-    catch (e) { st[id] = { text: `Not sent: ${e.message}`, cls: 'err' }; }
-    topicsSig = ''; render(); load();
-  }, UNDO_MS);
-  toast('Telling orch about this topic.', { label: 'Undo', run: () => { clearTimeout(timer); delete st[id]; topicsSig = ''; render(); } });
-  topicsSig = ''; render();
+  const sv = S.data.tells?.[id];
+  if (S.tellLocal[id]?.phase === 'post' || sv?.phase === 'held' || sv?.phase === 'sending') return;
+  S.tellLocal[id] = { phase: 'post' }; render();
+  try {
+    const d = await topicOp(id, 'tell', words);
+    S.data.tells = { ...S.data.tells, [id]: { text: d.text, phase: d.phase, until: d.until, at: d.at ?? '' } };
+    delete S.tellLocal[id]; delete S.drafts['tell:' + id]; S.told = { ...S.told, [id]: words };
+    const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`); if (box) box.value = '';
+  } catch (e) { S.tellLocal[id] = { phase: 'error', error: e.message }; }
+  render(); load(true);
+}
+async function tellUndo(id) {
+  try {
+    await post('/api/cancel', { key: `topic:${id}` });
+    const { [id]: _, ...rest } = S.data.tells ?? {}; S.data.tells = rest;
+    S.drafts['tell:' + id] = S.told?.[id] ?? '';
+    const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`); if (box) box.value = S.drafts['tell:' + id];
+    toast('Not sent. Your words are back in the box.');
+  } catch (e) { toast(`Not undone: ${e.message}`); }
+  render(); load(true);
 }
 
 function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scrollHeight + 2) + 'px'; }
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.dataset.say !== undefined) { S.drafts[t.dataset.say] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t.dataset.say !== undefined) { const k = t.dataset.say; S.drafts[k] = t.value; if (t.value) S.draftRev[k] ??= S.data.asks.find(a => a.key === k)?.rev; else delete S.draftRev[k]; t.nextElementSibling.disabled = !t.value.trim(); }
   if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
   if (t.tagName === 'TEXTAREA') grow(t);
 });
 function sendSay(key) {
   const a = S.data.asks.find(x => x.key === key), words = (S.drafts[key] ?? '').trim();
-  if (a && words) answer(a, { say: words }, `“${words.length > 60 ? words.slice(0, 59) + '…' : words}”`);
+  if (a && words) answer(a, { say: words }, `“${words.length > 60 ? words.slice(0, 59) + '…' : words}”`, S.draftRev[key] ?? a.rev);
 }
 document.addEventListener('click', e => {
   const b = e.target.closest('button, a[data-open], [data-rall], [data-closepanel]'); if (!b) return;
   if (b.tagName === 'A') e.preventDefault();
   const d = b.dataset;
-  if (d.focus) { S.focus = d.focus; asksSig = ''; render(); return; }
+  if (d.focus) { S.focus = d.focus; render(); return; }
   if (d.pick !== undefined) { const a = S.data.asks.find(x => x.key === S.focus); const o = a?.answers.options[+d.pick]; if (o) answer(a, { text: o.text }, o.label); return; }
   if (d.later) return later(d.later);
   if (d.send) return sendSay(d.send);
-  if (d.undo) return undo(d.undo);
-  if (d.view) { S.view = d.view; topicsSig = ''; render(); return; }
-  if (d.topic) { S.open = S.open === d.topic ? null : d.topic; topicsSig = ''; render(); return; }
+  if (d.undo) return void undo(d.undo);
+  if (d.view) { S.view = d.view; render(); return; }
+  if (d.topic) { S.open = S.open === d.topic ? null : d.topic; render(); return; }
   if (d.close) return void closeTopic(d.close);
   if (d.reopen) return void reopen(d.reopen);
-  if (d.storyall) { S.storyAll[d.storyall] = true; topicsSig = ''; render(); return; }
-  if (d.tellsend) return tell(d.tellsend);
+  if (d.storyall) { S.storyAll[d.storyall] = true; render(); return; }
+  if (d.tellsend) return void tell(d.tellsend);
+  if (d.tellundo) return void tellUndo(d.tellundo);
+  if (d.worker) return openWorker(d.worker);
   if (d.open) return openUrl(d.open, d.label, d.ctx);
   if (d.gal) return openPanel({ kind: 'gallery', ctx: d.gal, i: +d.i });
   if (d.gstep) { S.panel.i += +d.gstep; return void paintPanel(); }
@@ -750,8 +883,17 @@ document.addEventListener('click', e => {
   if (b.id === 'quietT') { S.quiet = !S.quiet; render(); return; }
   if (b.id === 'rsum') { $('aside').classList.toggle('showall'); return; }
 });
+// The worker squares: hover or keyboard focus shows the worker; Escape hides it.
+document.addEventListener('mouseover', e => { const c = e.target.closest?.('[data-worker]'); if (c) showTip(c.dataset.worker); });
+document.addEventListener('mouseout', e => { const c = e.target.closest?.('[data-worker]'); if (c && !c.contains(e.relatedTarget) && document.activeElement !== c) hideTip(); });
+document.addEventListener('focusin', e => { const c = e.target.closest?.('[data-worker]'); if (c) showTip(c.dataset.worker); else if (S.tip) hideTip(); });
+document.addEventListener('focusout', e => { if (e.target.closest?.('[data-worker]') && !e.relatedTarget?.closest?.('[data-worker]')) hideTip(); });
+window.addEventListener('scroll', () => { if (S.tip) showTip(S.tip); }, { passive: true });
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape' && S.tip) { hideTip(); return; }
+  // A held key repeats keydown; only the first press counts, so holding a never answers twice or more.
+  if (e.repeat && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); return; }
   const t = e.target;
   if (t.tagName === 'TEXTAREA') {
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -768,17 +910,18 @@ document.addEventListener('keydown', e => {
   }
   const { ordered } = S.data ? askState() : { ordered: [] };
   const i = ordered.findIndex(a => a.key === S.focus);
-  const move = d => { if (!ordered.length) return; S.focus = ordered[Math.max(0, Math.min(ordered.length - 1, i + d))].key; asksSig = ''; render(); };
+  const move = d => { if (!ordered.length) return; S.focus = ordered[Math.max(0, Math.min(ordered.length - 1, i + d))].key; render(); };
   const k = {
     j: () => move(1), k: () => move(-1),
-    a: () => { const a = ordered[i]; const o = a?.answers.options[0]; if (o) answer(a, { text: o.text }, o.label); },
+    // Two steps: a puts focus on orch's pick, Enter or Space then sends it. One stray key answers nothing.
+    a: () => document.querySelector('[data-pick="0"]')?.focus(),
     r: () => document.querySelector('[data-say]')?.focus(), e: () => document.querySelector('[data-say]')?.focus(),
     l: () => S.focus && later(S.focus),
   }[e.key];
   if (k) { e.preventDefault(); k(); }
 });
-// Pending answers count down in their rows.
-setInterval(() => { if (Object.keys(S.pending).length) renderAsks(); }, 1000);
+// The clock, ages and countdowns tick as text; nothing is re-rendered.
+setInterval(tick, 1000);
 load();
 setInterval(load, 5000);
 </script>

@@ -1,6 +1,7 @@
 // `orch topic`: the topic ledger in topics/<id>.json (src/topics.ts). new, move, close and reopen are logged to log.md;
 // notes, links and fields are the topic's own record.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { applyOp, parseTopic, renderTopic, validTopicId, type Op, type Topic } from './topics.ts';
 
@@ -15,12 +16,39 @@ export function loadTopics(root: string): Topic[] {
 function loadTopic(root: string, id: string): Topic | null {
   try { return parseTopic(readFileSync(join(topicsDir(root), `${id}.json`), 'utf8')); } catch { return null; }
 }
-// Written to a temporary name and renamed, so the page never reads half a file.
+// Written to a temporary name of this process's own and renamed, so a reader never sees half a file.
 function saveTopic(root: string, t: Topic) {
-  mkdirSync(topicsDir(root), { recursive: true });
   const file = join(topicsDir(root), `${t.id}.json`);
-  writeFileSync(`${file}.tmp`, renderTopic(t));
-  renameSync(`${file}.tmp`, file);
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  writeFileSync(tmp, renderTopic(t));
+  renameSync(tmp, file);
+}
+
+// One writer per topic at a time: a lock directory (mkdir is atomic) held for the read, the change and the write, so
+// a note orch adds and a close from the cockpit never overwrite each other. A lock left by a crashed writer is taken
+// over after 30 s.
+const sleep = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+function locked<T>(root: string, id: string, fn: () => T): T {
+  mkdirSync(topicsDir(root), { recursive: true });
+  const lock = join(topicsDir(root), `.${id}.lock`);
+  for (const start = Date.now(); ;) {
+    try { mkdirSync(lock); break; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+      try { if (Date.now() - statSync(lock).mtimeMs > 30_000) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
+      if (Date.now() - start > 10_000) throw new Error(`topic ${id} stayed locked for 10 s`);
+      sleep(10 + Math.random() * 30);
+    }
+  }
+  try { return fn(); } finally { rmSync(lock, { recursive: true, force: true }); }
+}
+
+// Read, change and write one topic under its lock: the new topic, or why not.
+export function changeTopic(root: string, id: string, op: Op, now: string): Topic | string {
+  return locked(root, id, () => {
+    const next = applyOp(loadTopic(root, id), op, now);
+    if (typeof next !== 'string') saveTopic(root, next);
+    return next;
+  });
 }
 
 const USAGE = `usage: orch topic new <id> "<title>" [--match name,repo,...]
@@ -62,9 +90,8 @@ export function topic(root: string, [sub, id, ...args]: string[], io: { log: (m:
     : sub === 'close' ? { op: 'close' } : sub === 'reopen' ? { op: 'reopen' } : null;
   if (!op) return io.die(USAGE);
   if (op.op === 'note' && op.at && !/^\d{4}-\d\d-\d\d \d\d:\d\d$/.test(op.at)) io.die('--at takes "YYYY-MM-DD HH:MM"');
-  const next = applyOp(loadTopic(root, id), op, io.now);
+  const next = changeTopic(root, id, op, io.now);
   if (typeof next === 'string') return io.die(`topic ${id}: ${next}`);
-  saveTopic(root, next);
   if (['new', 'move', 'close', 'reopen'].includes(op.op))
     io.log(`topic ${sub} ${id}${op.op === 'move' ? ` ${next.stage}` : ''}${op.op === 'new' ? `: ${next.title}` : ''}`);
   console.log(`${id}: ${next.closed ? `closed ${next.closed}` : next.stage} · ${next.title}`);

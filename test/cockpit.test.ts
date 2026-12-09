@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, workersBar } from '../src/cockpit.ts';
+import { cockpitRev, inFolder, parkedWhy, probeAllowed, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
+import { planPatch } from '../src/cockpit-patch.js';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
 import { deriveTopic, type Topic } from '../src/topics.ts';
@@ -60,11 +61,16 @@ test('quiet events are the watcher turns orch handled and routine handoffs, newe
     ev('2026-12-09T09:31:00Z', 'Stop', { msg: 'Should I merge PR 12 now?' }),
     ev('2026-12-09T09:40:00Z', 'UserPromptSubmit', { prompt: '<task-notification>' }),
     ev('2026-12-09T09:41:00Z', 'Stop', { msg: `The review is through. ${'Three findings block it. '.repeat(10)}` }),
+    ev('2026-12-09T09:50:00Z', 'UserPromptSubmit', { prompt: '<task-notification>' }),
+    ev('2026-12-09T09:50:30Z', 'Stop', { sid: 'lead', msg: 'the lead in the same folder' }),
+    ev('2026-12-09T09:51:00Z', 'Stop', { msg: '' }),
+    ev('2026-12-09T09:55:00Z', 'UserPromptSubmit', { prompt: '<task-notification>' }),
   ];
   const q = quietEvents(feed, LOG, '2026-12-09T00:00:00Z');
   const local = (iso: string) => { const d = new Date(iso); return `2026-12-09 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  // 09:20 was cut short by Lucas's own prompt, 09:30 asked, 09:40 reported, 09:55 still runs: none of them quiet.
   assert.deepEqual(q, [
-    { ts: local('2026-12-09T09:20:00Z'), text: 'watcher line, nothing new' },
+    { ts: local('2026-12-09T09:50:00Z'), text: 'watcher line, nothing new' },
     { ts: local('2026-12-09T09:10:00Z'), text: 'ACCOUNT switched to tiki-gmbh, no restart' },
     { ts: '2026-12-09 07:30', text: 'routine pipeline-ki: ok, handed to orch' },
   ].sort((a, b) => b.ts.localeCompare(a.ts)));
@@ -90,7 +96,8 @@ test('a topic\'s files: screenshots from its links, decisions and worker reports
   const t: Topic = { id: 'hub', title: 'Hub', stage: 'build', line: '', summary: '', opened: '2026-12-09 00:00', match: ['tiki-hub'],
     links: [{ label: 'Shot', url: '/s/a.png' }, { label: 'Handover', url: '/h/README.md' }, { label: 'PR', url: 'https://github.com/o/tiki-hub/pull/4' }], events: [] };
   const w = { name: 'hub-public', repo: 'tiki-hub', sid: 's1', worktree: '/w', branch: 'orch/hub-public', status: 'running', started: '2026-12-09 01:00' } as Worker;
-  const decisions = [{ id: 'D-1', md: '# D-1: x\n\n- Session: hub-public\n- Status: accepted\n\nSee /s/d.png' }];
+  const decisions = [{ id: 'D-1', md: '# D-1: x\n\n- Session: hub-public\n- Opened: 2026-12-09 01:30\n- Status: accepted\n\nSee /s/d.png' },
+    { id: 'D-0', md: '# D-0: older\n\n- Session: hub-public\n- Opened: 2026-11-01 10:00\n- Status: accepted\n\nSee /s/old.png' }];
   const log = '- 2026-12-09 02:00 review tiki-hub orch/hub-public: 1 agreed -> reviews/r.md';
   const v = deriveTopic(t, { root: '/orch', workers: [w], items: [], decisions, log, routines: {} });
   const feed = [{ ts: 'x', sid: 's1', event: 'Stop', cwd: '/w', prompt: '', msg: 'done, see /s/w.png', tail: '' }, { ts: 'x', sid: 'other', event: 'Stop', cwd: '/o', prompt: '', msg: '/s/no.png' }];
@@ -98,4 +105,53 @@ test('a topic\'s files: screenshots from its links, decisions and worker reports
     media: ['/s/a.png', '/s/d.png', '/s/w.png'],
     docs: ['/h/README.md', '/orch/decisions/D-1.md', '/orch/reviews/r.md', '/orch/briefs/hub-public.md'],
   });
+});
+
+test('the preview probe reaches only topic links on tailnet hosts', () => {
+  const links = new Set(['https://spare-mbp.tailaf0ef9.ts.net:8443/', 'http://100.75.11.36:3000/', 'http://127.0.0.1:7399/', 'http://localhost:5432/',
+    'http://192.168.1.4/', 'https://example.com/', 'file:///etc/passwd', 'http://u:p@spare-mbp.tailaf0ef9.ts.net/']);
+  assert.deepEqual([...links].filter(u => probeAllowed(u, links)), ['https://spare-mbp.tailaf0ef9.ts.net:8443/', 'http://100.75.11.36:3000/']);
+  assert.equal(probeAllowed('http://100.75.11.36:6379/', links), false, 'another port of a listed host is not listed');
+  assert.equal(probeAllowed('http://100.128.0.1/', new Set(['http://100.128.0.1/'])), false, 'outside 100.64.0.0/10');
+});
+
+test('orch\'s feed events are found however the hook spelled its folder', () => {
+  assert.equal(inFolder('/Users/lucas/orch/', ['/Users/lucas/orch']), true);
+  assert.equal(inFolder('/private/var/folders/x/orch', ['/var/folders/x/orch']), true);
+  assert.equal(inFolder('/Users/lucas/orch-cockpit', ['/Users/lucas/orch']), false);
+});
+
+test('worker squares: what each worker does now, its stage and topic; parked ones say why', () => {
+  const w = (name: string, pane: string, extra: Partial<Worker> = {}) => ({ name, pane, repo: 'evrloot-next', task: `task of ${name}\nmore`, status: 'running', started: '2026-12-09 10:00', ...extra } as Worker);
+  const log = [
+    '- 04.12. 11:34 Lucas: "stop the artwork stuff now". pin-fist halted mid-gates.',
+    '- 2026-12-08 13:06 ended idle sessions (Lucas asked why so many idle): tiki-strategie, pin-fist, tablet-sf; ids in scratch.',
+    '- 2026-12-09 10:30 gates checker: all passed',
+  ].join('\n');
+  const cards = workerCards([w('builder', 'p1'), w('checker', 'p2'), w('asker', 'p3'), w('pin-fist', 'gone'), w('done', 'p9', { status: 'closed' })],
+    new Map([['p1', 'working'], ['p2', 'idle'], ['p3', 'blocked']]),
+    { log, now: { builder: 'said: tests pass' }, topicOf: { builder: 'ask' }, asks: new Set(['asker']) });
+  assert.deepEqual(cards.map(c => [c.name, c.stage, c.status, c.topic ?? '', c.why ?? '']), [
+    ['builder', 'build', 'working', 'ask', ''], ['checker', 'check', 'idle', '', ''], ['asker', 'you', 'blocked', '', ''],
+    ['pin-fist', 'parked', 'parked', '', '08.12. 13:06: ended idle sessions (Lucas asked why so many idle): tiki-strategie, pin-fist, tablet-sf; ids in scratch.'],
+  ]);
+  assert.equal(cards[0].task, 'task of builder');
+  assert.equal(parkedWhy('pin', log), 'its pane is gone in herdr; the worktree is kept', 'pin is not pin-fist');
+  assert.equal(parkedWhy('x', log, 'D-148'), 'waits on D-148');
+  assert.equal(workerNow([
+    { ts: '1', sid: 's', event: 'UserPromptSubmit', cwd: '', prompt: 'fix the gate', msg: '' },
+    { ts: '2', sid: 's', event: 'Stop', cwd: '', prompt: '', msg: '**Done.** Gates pass.\nmore' },
+  ]), 'said: Done. Gates pass.');
+});
+
+test('a poll that brings nothing new patches nothing: same rows keep their nodes, one change rebuilds one row', () => {
+  const rows = [{ key: 'D-1', sig: 'a' }, { key: 'D-2', sig: 'b' }, { key: 'D-3', sig: 'c' }];
+  assert.deepEqual(planPatch(rows, rows), { keep: ['D-1', 'D-2', 'D-3'], rebuild: [], add: [], remove: [], reorder: false, idle: true });
+  assert.deepEqual(planPatch(rows, [{ key: 'D-1', sig: 'a' }, { key: 'D-2', sig: 'B' }, { key: 'D-3', sig: 'c' }]),
+    { keep: ['D-1', 'D-3'], rebuild: ['D-2'], add: [], remove: [], reorder: false, idle: false });
+  assert.deepEqual(planPatch(rows, [{ key: 'D-1', sig: 'a' }, { key: 'D-3', sig: 'c' }, { key: 'D-4', sig: 'd' }]),
+    { keep: ['D-1', 'D-3'], rebuild: [], add: ['D-4'], remove: ['D-2'], reorder: false, idle: false }, 'a row leaving moves no other');
+  assert.equal(planPatch(rows, [rows[1], rows[0], rows[2]]).reorder, true);
+  assert.equal(cockpitRev({ a: 1, b: [2] }), cockpitRev({ a: 1, b: [2] }));
+  assert.notEqual(cockpitRev({ a: 1 }), cockpitRev({ a: 2 }));
 });

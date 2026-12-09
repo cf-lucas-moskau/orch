@@ -96,6 +96,8 @@ export type Signals = {
   routines: Record<string, RoutineState>;
   // Each routine's result line by name, from notes (routineResult).
   results?: Record<string, string>;
+  // herdr's live panes; a running worker whose pane is gone is parked and moves no topic. Absent: all count.
+  live?: { has(pane: string): boolean } | null;
 };
 
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
@@ -104,13 +106,17 @@ const workerOf = (t: Topic, w: Worker) => w.topic ? w.topic === t.id : names(t).
 // The topic's workers: running ones, and closed ones started since it opened (a repo match would pull in its history).
 const workersOf = (t: Topic, workers: Worker[]) =>
   workers.filter(w => workerOf(t, w) && (w.status === 'running' || (w.started ?? '') >= t.opened.slice(0, 16)));
-// A decision names its topic (`- Topic: <id>`), or its session is one of the topic's workers or routines, or the
-// topic lists it.
+// A decision names its topic (`- Topic: <id>`), or the topic lists it, or its session is one of the topic's workers
+// or routines; by session only while it is open or when it was opened since the topic was, so a repo or routine match
+// doesn't pull in its whole history.
 export function decisionOf(t: Topic, d: { id: string; md: string }, workers: Worker[]): boolean {
   const topic = field(d.md, 'Topic');
   if (topic) return topic === t.id;
+  if (names(t).has(d.id)) return true;
+  const open = (field(d.md, 'Status').split(/\s/)[0] || 'open') === 'open';
+  if (!open && field(d.md, 'Opened').slice(0, 16) < t.opened.slice(0, 16)) return false;
   const session = field(d.md, 'Session').split(/[\s(]/)[0];
-  return names(t).has(d.id) || (!!session && (names(t).has(session) || workers.some(w => w.name === session && workerOf(t, w))));
+  return !!session && (names(t).has(session) || workers.some(w => w.name === session && workerOf(t, w)));
 }
 
 // The topic an ask belongs to: by its decision, its worker, or its idea.
@@ -128,6 +134,23 @@ export function askTopic(topics: Topic[], item: Item, s: Pick<Signals, 'workers'
 const LOG_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) (\S+) (.*)$/gm;
 const short = (s: string, n = 90) => s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s;
 
+// log.md's orch lines, parsed once per log text (every topic reads the same log), with the PR each open-pr line
+// opened and each routine's newest run.
+type LogEntry = { ts: string; verb: string; rest: string; name: string };
+let parsed: { log: string; entries: LogEntry[]; prOf: Map<string, string>; lastRun: Map<string, string> } | null = null;
+function parseLog(log: string) {
+  if (parsed?.log === log) return parsed;
+  const entries: LogEntry[] = [], prOf = new Map<string, string>(), lastRun = new Map<string, string>();
+  for (const [, ts, verb, rest] of log.matchAll(LOG_LINE)) {
+    const name = rest.split(/[\s:(]/)[0];
+    entries.push({ ts, verb, rest, name });
+    const pr = verb === 'open-pr' ? rest.match(/github\.com\/[^/]+\/([^/]+)\/pull\/(\d+)/) : null;
+    if (pr) prOf.set(`${pr[1]}#${pr[2]}`, name);
+    if (verb === 'routine' && ts > (lastRun.get(name) ?? '')) lastRun.set(name, ts);
+  }
+  return (parsed = { log, entries, prOf, lastRun });
+}
+
 // The events log.md holds for a topic: its workers' runs, gates, reviews, PRs, merges and cleanups, its decisions and
 // its routines' runs, from the topic's opening on.
 export function logEvents(t: Topic, s: Signals): TopicEvent[] {
@@ -137,10 +160,10 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
   const branches = new Set(mine.flatMap(w => [w.branch, w.prHead].filter(Boolean).map(b => String(b))));
   const decisions = new Set(s.decisions.filter(d => decisionOf(t, d, s.workers)).map(d => d.id));
   const out: TopicEvent[] = [];
-  for (const m of s.log.matchAll(LOG_LINE)) {
-    const [, ts, verb, rest] = m;
-    if (ts < t.opened.slice(0, 16)) continue;
-    const name = rest.split(/[\s:(]/)[0];
+  const log = parseLog(s.log);
+  const since = t.opened.slice(0, 16);
+  for (const { ts, verb, rest, name } of log.entries) {
+    if (ts < since) continue;
     let e: TopicEvent | null = null;
     if (verb === 'run' && workerNames.has(name)) e = { ts, who: 'orch', text: `started ${name}: ${short(rest.split(/\): /).slice(1).join('): ') || rest, 80)}`, stage: 'build' };
     else if (verb === 'gates' && workerNames.has(name.replace(/:$/, ''))) e = { ts, who: name.replace(/:$/, ''), text: `gates: ${rest.split(': ').slice(1).join(': ')}`, ...(/all passed/.test(rest) ? { stage: 'check' as const } : {}) };
@@ -154,13 +177,16 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
     }
     else if (verb === 'merge') {
       const r = rest.match(/^(\S+) #(\d+) \(([^)]*)\): squash-merged/);
-      if (r && (repos.has(r[1]))) e = { ts, who: 'orch', text: `merged ${r[1]} #${r[2]}`, stage: 'shipped' };
+      // Only a PR one of the topic's own workers opened ships it; another topic's merge in the same repo does not.
+      if (r && workerNames.has(log.prOf.get(`${r[1]}#${r[2]}`) ?? '')) e = { ts, who: 'orch', text: `merged ${r[1]} #${r[2]}`, stage: 'shipped' };
     } else if (verb === 'cleanup' && workerNames.has(name)) e = { ts, who: 'orch', text: `${name} closed` };
     else if (verb === 'decision') {
       const r = rest.match(/^new (D-\d+): (.*)$/);
       if (r && decisions.has(r[1])) e = { ts, who: 'orch', text: `${r[1]} asks you: ${short(r[2])}`, ref: `${s.root}/decisions/${r[1]}.md` };
     } else if (verb === 'routine' && names(t).has(name)) {
-      e = { ts, who: name, text: s.results?.[name] ?? rest.split(': ').slice(1).join(': ') };
+      // The notes' result belongs to the newest run only; older runs keep their own log line.
+      const result = log.lastRun.get(name) === ts ? s.results?.[name] : undefined;
+      e = { ts, who: name, text: result ?? rest.split(': ').slice(1).join(': ') };
     }
     if (e) out.push(e);
   }
@@ -177,7 +203,7 @@ export type TopicView = Topic & {
 export function deriveTopic(t: Topic, s: Signals): TopicView {
   const events = [...t.events, ...logEvents(t, s)].sort((a, b) => a.ts.localeCompare(b.ts));
   const asks = s.items.filter(i => askTopic([t], i, s)?.id === t.id).map(i => i.key);
-  const running = s.workers.filter(w => w.status === 'running' && workerOf(t, w));
+  const running = s.workers.filter(w => w.status === 'running' && (!s.live || s.live.has(w.pane)) && workerOf(t, w));
   const checking = running.some(w => events.some(e => e.stage === 'check' && e.ts >= (w.started ?? '').slice(0, 16)
     && (e.who === w.name || e.text.includes(w.name) || e.text.includes(w.repo))));
   const moved = events.filter(e => e.stage).at(-1);
