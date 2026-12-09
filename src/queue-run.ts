@@ -16,7 +16,7 @@ import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
-import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, workerCards, workerNow, workersBar } from './cockpit.ts';
+import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, topicBoard, topicMessage, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
 import { parseCap } from './dispatch.ts';
@@ -234,12 +234,12 @@ function build() {
   const parkedOn = Object.fromEntries(l.ideas.flatMap(i => i.worker && i.parked && openIds.has(i.parked) ? [[i.worker, i.parked]] : []));
   const nowOf = Object.fromEntries(l.workers.filter(w => w.status === 'running').map(w =>
     [w.name, workerNow(l.feed.filter(e => (w.sid ? e.sid === w.sid : e.cwd === w.worktree)))]));
+  const cards = workerCards(l.workers, livePanes, { log: l.log, now: nowOf, topicOf, asks: askers, parkedOn });
   const shown = {
     asks,
-    topics: views, archive,
+    topics: views, archive, unsorted: unsorted(cards),
     tells: Object.fromEntries(views.flatMap(v => { const o = outboxView(`topic:${v.id}`); return o ? [[v.id, o]] : []; })),
-    workers: { ...workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))),
-      cards: workerCards(l.workers, livePanes, { log: l.log, now: nowOf, topicOf, asks: askers, parkedOn }) },
+    workers: { ...workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))), cards },
     seats: seats(accounts, json<Pick<AccountsState, 'usage'>>('accounts/state.json', { usage: {} }), activeOrg),
     routines: routineRows(rs, state, notesByDay, l.log, open, now),
     quiet: quietEvents(orchEvents, l.log, new Date(now.getTime() - 24 * 36e5).toISOString()),

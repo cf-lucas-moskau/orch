@@ -25,7 +25,8 @@ import { isMerged, mergedHeads } from './merged.ts';
 import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
 import { tempo as tempoCmd } from './tempo-io.ts';
-import { topic as topicCmd } from './topics-io.ts';
+import { changeTopic, loadTopics, topic as topicCmd } from './topics-io.ts';
+import { placeWorker } from './topics.ts';
 import { statusLines } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState as loadSeats } from './accounts-io.ts';
 import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewPrompt, type Finding, type Merged } from './review.ts';
@@ -220,10 +221,11 @@ function waitReadyWatched(name: string) {
 }
 
 function run([repoArg, name, ...args]: string[]) {
-  if (!repoArg || !name) die('usage: orch run <repo> <name> [task] [--kind claude|codex|both] [--from <ref>] [--model <claude model, e.g. sonnet>]');
+  if (!repoArg || !name) die('usage: orch run <repo> <name> [task] [--kind claude|codex|both] [--from <ref>] [--model <claude model, e.g. sonnet>] [--topic <id>]');
   const flag = (f: string) => args.includes(f) ? args[args.indexOf(f) + 1] : undefined;
   const k = args.indexOf('--kind');
-  const rest = args.filter((a, i) => !['--kind', '--from', '--model'].includes(a) && !['--kind', '--from', '--model'].includes(args[i - 1]));
+  const FLAGS = ['--kind', '--from', '--model', '--topic'];
+  const rest = args.filter((a, i) => !FLAGS.includes(a) && !FLAGS.includes(args[i - 1]));
   const p = project(repoArg);
   // Without --from, start from the remote's default branch: a stale local checkout put two audit workers 395 commits behind (2026-10-27).
   // With --from nothing is fetched; the default branch as known locally only tells whether the worker is stacked.
@@ -252,7 +254,8 @@ function run([repoArg, name, ...args]: string[]) {
     && sha(w.branch) === base && git(p.path, 'rev-list', '--count', `${dflt}..${w.branch}`).trim() !== '0')?.name : undefined;
   const model = flag('--model');
   if (model && kind !== 'claude') die('--model is for Claude workers only');
-  const extra = { base, ...(parent ? { parent } : {}), ...(model ? { model } : {}) };
+  const topic = attachTopic({ names: kind === 'both' ? [name, ...names] : names, repo: p.repo, task }, flag('--topic'));
+  const extra = { base, ...(parent ? { parent } : {}), ...(model ? { model } : {}), topic };
   if (kind === 'both') {
     startWorker(p, names[0], 'claude', task, { pair: name, ...extra }, from, stacked);
     startWorker(p, names[1], 'codex', task, { pair: name, ...extra }, from, stacked);
@@ -260,6 +263,19 @@ function run([repoArg, name, ...args]: string[]) {
   if (planned) writeFileSync(join(root, planFile), setTaskState(read(planFile), name, 'running'));
 }
 
+
+// The topic a new worker joins (placeWorker), made when none fits; printed, and logged when new.
+function attachTopic(w: { names: string[]; repo: string; task: string }, given?: string): string {
+  const placed = placeWorker(loadTopics(root), w, given);
+  if (typeof placed === 'string') die(placed);
+  if (placed.how === 'new') {
+    const t = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match }, stamp());
+    if (typeof t === 'string') die(`topic ${placed.id}: ${t}`);
+    log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
+  }
+  console.log(`topic ${placed.id} (${placed.how === 'new' ? `new: ${placed.title}` : placed.how})`);
+  return placed.id;
+}
 
 // The default branch: origin/<default>, or the local one when it is strictly ahead (unpushed commits, as in kurswert on 2026-10-28).
 // fetch: from a fresh fetch; when that fails, the local default branch, with a warning. Every fallback warns; none is silent.
@@ -298,7 +314,7 @@ function cloneInto(p: Project, wt: string): string[] {
   }
 }
 
-function startWorker(p: Project, name: string, kind: Kind, task: string, extra: { pair?: string; base: string; prHead?: string; parent?: string; model?: string }, from?: string, stacked = false) {
+function startWorker(p: Project, name: string, kind: Kind, task: string, extra: { pair?: string; base: string; prHead?: string; parent?: string; model?: string; topic?: string }, from?: string, stacked = false) {
   const branch = `orch/${name}`;
   const wt = herdr('worktree', 'create', '--cwd', p.path, '--branch', branch, ...(from ? ['--base', from] : []), '--label', name, '--no-focus');
   if (wt.error) die(`worktree create failed: ${wt.error.message}`);
@@ -864,8 +880,9 @@ function prs([repoArg]: string[]) {
 }
 
 function address([repoArg, n, ...args]: string[]) {
-  if (!repoArg || !n) die('usage: orch address <repo> <pr> [--kind codex] [--own <review-file>]');
+  if (!repoArg || !n) die('usage: orch address <repo> <pr> [--kind codex] [--own <review-file>] [--topic <id>]');
   const p = project(repoArg);
+  const topicFlag = args.includes('--topic') ? args[args.indexOf('--topic') + 1] : undefined;
   const kind = (args.includes('--kind') ? args[args.indexOf('--kind') + 1] : 'claude') as Kind;
   const { me, prs } = openPrs(p);
   const found = triagePrs(prs, me).find(x => x.pr.number === Number(n.replace('#', ''))) ?? die(`#${n} is not an open PR in ${p.repo}`);
@@ -883,8 +900,9 @@ function address([repoArg, n, ...args]: string[]) {
   if ('error' in target) die(target.error);
   git(p.path, 'fetch', '-q', 'origin', target.ref);
   const from = git(p.path, 'rev-parse', 'FETCH_HEAD').trim();
+  const topic = attachTopic({ names: [`pr${t.pr.number}`], repo: p.repo, task: `PR #${t.pr.number}: ${t.pr.title}` }, topicFlag);
   startWorker(p, `pr${t.pr.number}`, kind, addressTask(t.pr, t.feedback),
-    { base: from, prHead: target.branch, ...(target.remote ? { prRemote: target.remote } : {}) }, from);
+    { base: from, prHead: target.branch, ...(target.remote ? { prRemote: target.remote } : {}), topic }, from);
 }
 
 const OUTWARD = '[--accepted D-NN]';

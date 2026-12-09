@@ -184,6 +184,10 @@ export function workerCards(workers: Worker[], live: Map<string, string> | null,
   });
 }
 
+// The workers no open topic claims, running or finished and not cleaned up: the cockpit lists them under Unsorted, so
+// a worker without a topic is never invisible.
+export const unsorted = (cards: WorkerCard[]) => cards.filter(c => !c.topic);
+
 // What a worker does now, from its newest feed event: its last report's first line, or the last prompt it got.
 export function workerNow(events: FeedEvent[]): string {
   const e = [...events].sort((a, b) => a.ts.localeCompare(b.ts)).filter(x => (x.event === 'Stop' && x.msg) || (x.event === 'UserPromptSubmit' && x.prompt && !x.prompt.startsWith('<'))).at(-1);

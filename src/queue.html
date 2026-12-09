@@ -157,6 +157,9 @@ h1 .nw { white-space: nowrap; }
 .story .s b { font-weight: 600; color: var(--ink); } .story .s b.you { color: var(--amber); }
 .story .s a { color: var(--link); text-decoration: underline dotted; text-underline-offset: 3px; }
 .story .more { border: 0; background: none; color: var(--dim); font-size: 13px; padding: 0 0 0 114px; text-align: left; }
+.unsorted h3 { margin: 18px 4px 2px; font-size: 13px; font-weight: 600; color: var(--amber); }
+.unsorted .arch { grid-template-columns: minmax(0, 1fr) auto; }
+.unsorted .c { color: var(--dim); font-size: 13px; }
 .parked { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 4px 0; color: var(--dim); font-size: 13px; }
 .parked .n { color: var(--body); }
 .arch { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 20px; align-items: center; padding: 14px 4px; border-bottom: 1px solid var(--line); }
@@ -279,7 +282,7 @@ h1 .nw { white-space: nowrap; }
       </section>
       <section aria-labelledby="h-topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
-        <div id="topics"><div id="tnow"><div class="tgrid thead" aria-hidden="true" id="thead"></div><div id="tlist"></div><div id="tparked"></div></div><div id="tarch" hidden style="border-top:1px solid var(--line)"></div></div>
+        <div id="topics"><div id="tnow"><div class="tgrid thead" aria-hidden="true" id="thead"></div><div id="tlist"></div><div id="tunsorted"></div><div id="tparked"></div></div><div id="tarch" hidden style="border-top:1px solid var(--line)"></div></div>
       </section>
     </main>
     <aside id="aside" aria-labelledby="h-routines">
@@ -612,6 +615,9 @@ function renderTopics() {
       ${open ? deep(t) : ''}
     </div>` };
   }) : [{ key: '-empty', sig: 'empty', html: `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>` }]);
+  const loose = d.unsorted ?? [];
+  patchHtml($('tunsorted'), JSON.stringify(loose), loose.length ? `<div class="unsorted"><h3>Unsorted: no topic claims ${loose.length === 1 ? 'this worker' : 'these workers'}</h3>${loose.map(c =>
+    `<div class="arch"><div class="t"><span>${esc(c.name)} <span class="c">${esc(c.repo)}</span></span><span>${esc(c.why ?? (c.now || c.task))}</span></div><span class="c">${esc(STAGE_WORD[c.stage])}</span></div>`).join('')}</div>` : '');
   const parked = d.workers.parked;
   patchHtml($('tparked'), parked.join(','), parked.length ? `<div class="parked"><span>Parked</span><span class="n">${esc(parked.join(', '))}</span><span>kept, not running</span></div>` : '');
   patchList($('tarch'), d.archive.length ? d.archive.map(t => ({ key: t.id, sig: JSON.stringify(t), html:

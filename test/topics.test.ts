@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tryLock } from '../src/topics-io.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyOp, askTopic, deriveTopic, parseTopic, topicBoard, topicMessage, type Signals, type Topic } from '../src/topics.ts';
+import { applyOp, askTopic, deriveTopic, parseTopic, placeWorker, topicBoard, topicMessage, type Signals, type Topic } from '../src/topics.ts';
 import { buildQueue, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
 
@@ -96,6 +96,36 @@ test('a worker joins by its topic field over name and repo; a decision by its To
     worker('pr100', { repo: 'tariffs', status: 'closed', started: '2026-11-01 10:00' }), worker('pr184', { repo: 'tariffs', status: 'closed', started: '2026-12-08 19:41' }),
   ] }));
   assert.deepEqual(history.workers, ['pr184'], 'a repo match leaves out workers that finished before the topic opened');
+});
+
+test('orch run places every worker: the topic given, an open one matching its name before its repo, else a new one', () => {
+  const w = { names: ['bt-durchstich'], repo: 'baker-tilly', task: '\n  Build the Durchstich end to end\nmore detail' };
+  assert.deepEqual(placeWorker([], w), { how: 'new', id: 'baker-tilly', title: 'Build the Durchstich end to end', match: ['bt-durchstich'] });
+  assert.deepEqual(placeWorker([topic('baker-tilly', { closed: '2026-12-01 10:00' })], w),
+    { how: 'new', id: 'bt-durchstich', title: 'Build the Durchstich end to end', match: ['baker-tilly'] }, 'a closed topic keeps its id; the id is never repeated in match');
+  assert.deepEqual(placeWorker([topic('baker-tilly'), topic('bt-durchstich'), topic('baker-tilly-bt-durchstich')].map(t => ({ ...t, closed: 'x' })), w),
+    { how: 'new', id: 'baker-tilly-2', title: 'Build the Durchstich end to end', match: ['bt-durchstich', 'baker-tilly'] });
+  const byRepo = topic('bt', { match: ['baker-tilly'], opened: '2026-12-09 11:00' }), byName = topic('durch', { match: ['bt-durchstich'], opened: '2026-12-01 10:00' });
+  assert.deepEqual(placeWorker([byRepo, byName], w), { how: 'matched', id: 'durch' }, 'its own name wins over the repo');
+  assert.deepEqual(placeWorker([byRepo, topic('bt-old', { match: ['baker-tilly'] })], w), { how: 'matched', id: 'bt' }, 'the newest repo match');
+  assert.deepEqual(placeWorker([{ ...byName, closed: 'x' }], w).how, 'new', 'a closed match takes no new worker');
+  assert.deepEqual(placeWorker([byRepo], { ...w, names: ['pair', 'pair-cl', 'pair-cx'], repo: 'x' }, 'bt'), { how: 'given', id: 'bt' });
+  assert.equal(placeWorker([], w, 'nope'), 'no topic nope (orch topic list)');
+  assert.equal(placeWorker([{ ...byRepo, closed: 'x' }], w, 'bt'), 'topic bt is closed; orch topic reopen bt first');
+  assert.deepEqual(placeWorker([], { names: ['pr42'], repo: 'tariffs', task: 'PR #42: Fix rounding' }),
+    { how: 'new', id: 'tariffs', title: 'PR #42: Fix rounding', match: ['pr42'] }, 'orch address: a new topic titled after the PR');
+  assert.deepEqual(placeWorker([topic('t', { match: ['tariffs'] })], { names: ['pr42'], repo: 'tariffs', task: 'PR #42: Fix rounding' }), { how: 'matched', id: 't' });
+  const made = placeWorker([],{ names: ['Fix_It'], repo: 'Some.Repo', task: 'x'.repeat(200) });
+  assert.ok(typeof made !== 'string' && made.how === 'new' && made.id === 'some-repo' && made.title.length === 80);
+  const t = applyOp(null, { op: 'new', id: 'baker-tilly', title: 'Durchstich', match: ['bt-durchstich'] }, '2026-12-09 12:00') as Topic;
+  assert.deepEqual(deriveTopic(t, signals({ workers: [worker('bt-durchstich', { repo: 'baker-tilly', topic: 'baker-tilly', started: '2026-12-09 12:00' })] })).workers, ['bt-durchstich']);
+});
+
+test('a decision filed without --topic and matching no topic still reaches the queue, with no topic', () => {
+  const d = { id: 'D-200', md: decisionMd('D-200', 'open').replace('- Session: ask-handover (w, w:p1)\n', '') };
+  const items = buildQueue({ root: '/orch', decisions: [d], workers: [], feed: [], ideas: [], ideaFiles: {}, log: '', prStates: {} } as Ledger);
+  assert.deepEqual(items.map(i => [i.key, i.kind]), [['D-200', 'decision']]);
+  assert.equal(askTopic([topic('ask', { match: ['ask-prep'] })], items[0], { workers: [], decisions: [d] }), undefined);
 });
 
 test('a routine run adds its result line to the topic it belongs to', () => {

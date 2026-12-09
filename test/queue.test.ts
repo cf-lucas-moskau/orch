@@ -321,7 +321,7 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'topics', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'topics', 'unsorted', 'workers']);
   // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
   const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
   assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);

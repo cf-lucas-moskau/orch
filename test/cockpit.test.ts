@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cockpitRev, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
+import { cockpitRev, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
@@ -159,6 +159,7 @@ test('worker squares: what each worker does now, its stage and topic; parked one
     ['pin-fist', 'parked', 'parked', '', '08.12. 13:06: ended idle sessions (Lucas asked why so many idle): tiki-strategie, pin-fist, tablet-sf; ids in scratch.'],
   ]);
   assert.equal(cards[0].task, 'task of builder');
+  assert.deepEqual(unsorted(cards).map(c => c.name), ['checker', 'asker', 'pin-fist'], 'running and parked workers no topic claims are listed, never dropped');
   assert.equal(parkedWhy('pin', log), 'its pane is gone in herdr; the worktree is kept', 'pin is not pin-fist');
   assert.equal(parkedWhy('x', log, 'D-148'), 'waits on D-148');
   assert.equal(workerNow([

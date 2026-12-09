@@ -84,6 +84,30 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
   }
 }
 
+// Where `orch run` puts a worker, so no work is invisible: the open topic given, else the newest open topic that
+// matches one of its names (its own name before its repo), else a new topic (id from the repo or the worker's name,
+// title from the task's first line, matching its names and repo). names: the worker's name, and a pair's two names.
+export type Placement = { how: 'given' | 'matched'; id: string } | { how: 'new'; id: string; title: string; match: string[] };
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '');
+export function placeWorker(topics: Topic[], w: { names: string[]; repo: string; task: string }, given?: string): Placement | string {
+  const open = topics.filter(t => !t.closed);
+  if (given) {
+    const t = topics.find(x => x.id === given);
+    if (!t) return `no topic ${given} (orch topic list)`;
+    return t.closed ? `topic ${given} is closed; orch topic reopen ${given} first` : { how: 'given', id: given };
+  }
+  const newest = (ts: Topic[]) => [...ts].sort((a, b) => b.opened.localeCompare(a.opened))[0];
+  const hit = newest(open.filter(t => w.names.some(n => names(t).has(n)))) ?? newest(open.filter(t => names(t).has(w.repo)));
+  if (hit) return { how: 'matched', id: hit.id };
+  const taken = new Set(topics.map(t => t.id));
+  const bases = [slug(w.repo), slug(w.names[0]), slug(`${w.repo}-${w.names[0]}`)].filter(validTopicId);
+  const id = bases.find(b => !taken.has(b))
+    ?? [2, 3, 4, 5, 6, 7, 8, 9].map(n => `${(bases[0] ?? 'work').slice(0, 37)}-${n}`).find(b => !taken.has(b));
+  if (!id) return `no free topic id for ${w.names[0]}; give one with --topic`;
+  const first = w.task.split('\n').map(l => l.trim()).find(Boolean) ?? w.names[0];
+  return { how: 'new', id, title: short(first, 80), match: [...new Set([...w.names, w.repo])].filter(n => n !== id) };
+}
+
 // Everything the ledger says about the topics besides their own files.
 export type Signals = {
   // orch's folder, for the files events point at.
