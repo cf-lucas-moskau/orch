@@ -14,6 +14,8 @@ export type Worker = {
   cloned?: string[];
   // The cockpit topic (topics/<id>.json) it works on; without it a topic finds it by name or repo (src/topics.ts).
   topic?: string;
+  // The routine that started it (orch run --routine); without a topic it shows under routines, not Unsorted.
+  routine?: string;
 };
 export type Live = {
   agent_status: string; focused?: boolean; pane_id: string; name?: string; agent_session?: { value?: string };

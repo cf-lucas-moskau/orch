@@ -17,6 +17,8 @@ export type Topic = {
   opened: string; closed?: string;
   // Worker names, repos, routine names and idea ids that belong to this topic besides its own id.
   match?: string[];
+  // Made by `orch run` or `orch address` for one worker: its id is a worker's name, never a repo match.
+  auto?: true;
 };
 
 export const validTopicId = (id: string) => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -34,6 +36,7 @@ export function parseTopic(raw: string): Topic | null {
       events: events.map((e: TopicEvent) => ({ ts: e.ts, who: String(e.who || 'orch'), text: e.text, ...(e.stage && isStage(e.stage) ? { stage: e.stage } : {}), ...(typeof e.ref === 'string' && e.ref ? { ref: e.ref } : {}) })),
       opened: String(t.opened ?? ''), ...(t.closed ? { closed: String(t.closed) } : {}),
       ...(Array.isArray(t.match) && t.match.length ? { match: t.match.map(String) } : {}),
+      ...(t.auto === true ? { auto: true as const } : {}),
     };
   } catch { return null; }
 }
@@ -41,7 +44,7 @@ export const renderTopic = (t: Topic) => `${JSON.stringify(t, null, 2)}\n`;
 
 // The CLI's changes, each a new topic or the reason it can't be made.
 export type Op =
-  | { op: 'new'; id: string; title: string; match?: string[] }
+  | { op: 'new'; id: string; title: string; match?: string[]; auto?: boolean }
   | { op: 'move'; stage: string; who?: string }
   | { op: 'note'; text: string; who?: string; at?: string; ref?: string }
   | { op: 'link'; label: string; url: string }
@@ -54,7 +57,7 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
     if (t) return `topic ${o.id} exists already`;
     if (!validTopicId(o.id)) return `${o.id}: an id is lowercase letters, digits and dashes, at most 40`;
     if (!o.title.trim()) return 'a topic needs a title';
-    return { id: o.id, title: o.title.trim(), stage: 'new', line: '', summary: '', links: [], events: [{ ts: now, who: 'orch', text: 'opened the topic', stage: 'new' }], opened: now, ...(o.match?.length ? { match: o.match } : {}) };
+    return { id: o.id, title: o.title.trim(), stage: 'new', line: '', summary: '', links: [], events: [{ ts: now, who: 'orch', text: 'opened the topic', stage: 'new' }], opened: now, ...(o.match?.length ? { match: o.match } : {}), ...(o.auto ? { auto: true as const } : {}) };
   }
   if (!t) return 'no such topic';
   switch (o.op) {
@@ -88,13 +91,14 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
 // topic that matches one of its names (its own name before its repo), else a new topic named after the worker alone:
 // id and match from its names, never the bare repo, so it never swallows later unrelated work in that repo. names: the
 // worker's name (a pair's name and both halves; an address worker's repo-pr<n>). taken: ids on disk that did not
-// parse, so a new topic never overwrites one.
-export type Placement = { how: 'given' | 'matched'; id: string } | { how: 'new'; id: string; title: string; match: string[] };
+// parse, so a new topic never overwrites one. routine: a routine's worker joins only a topic that names the routine,
+// else none (how 'none'): the cockpit's routines section shows it, and it never makes a topic.
+export type Placement = { how: 'given' | 'matched'; id: string } | { how: 'new'; id: string; title: string; match: string[] } | { how: 'none' };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '');
 // Text from outside (a task, a PR title) as a topic title: one line, no control or direction characters, at most n.
 export const cleanTitle = (s: string, n = 80) =>
   short(s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim(), n);
-export function placeWorker(topics: Topic[], w: { names: string[]; repo: string; task: string }, given?: string, taken: string[] = []): Placement | string {
+export function placeWorker(topics: Topic[], w: { names: string[]; repo: string; task: string; routine?: string }, given?: string, taken: string[] = []): Placement | string {
   const open = topics.filter(t => !t.closed);
   if (given) {
     const t = topics.find(x => x.id === given);
@@ -102,7 +106,11 @@ export function placeWorker(topics: Topic[], w: { names: string[]; repo: string;
     return t.closed ? `topic ${given} is closed; orch topic reopen ${given} first` : { how: 'given', id: given };
   }
   const newest = (ts: Topic[]) => [...ts].sort((a, b) => b.opened.localeCompare(a.opened))[0];
-  const hit = newest(open.filter(t => w.names.some(n => names(t).has(n)))) ?? newest(open.filter(t => names(t).has(w.repo)));
+  if (w.routine) {
+    const t = newest(open.filter(x => names(x).has(w.routine!)));
+    return t ? { how: 'matched', id: t.id } : { how: 'none' };
+  }
+  const hit = newest(open.filter(t => w.names.some(n => names(t).has(n)))) ?? newest(open.filter(t => repoNames(t).has(w.repo)));
   if (hit) return { how: 'matched', id: hit.id };
   const used = new Set([...topics.map(t => t.id), ...taken]);
   const base = slug(w.names[0]);
@@ -131,7 +139,11 @@ export type Signals = {
 
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
 export const names = (t: Topic) => new Set([t.id, ...(t.match ?? [])]);
-const workerOf = (t: Topic, w: Worker) => w.topic ? w.topic === t.id : names(t).has(w.name) || names(t).has(w.repo);
+// The names that match a repo: an auto topic's id is a worker's name, so only its match list counts.
+const repoNames = (t: Topic) => t.auto ? new Set(t.match ?? []) : names(t);
+// A worker without a topic field: a routine's by the routine name alone, others by name or repo.
+const workerOf = (t: Topic, w: Worker) => w.topic ? w.topic === t.id
+  : w.routine ? names(t).has(w.routine) : names(t).has(w.name) || repoNames(t).has(w.repo);
 // A name's current worker: its running record, else its newest; older records under a reused name are history and
 // never place it.
 export const currentWorker = (workers: Worker[], name: string): Worker | undefined =>
@@ -205,7 +217,7 @@ function parseLog(log: string) {
 export function logEvents(t: Topic, s: Signals): TopicEvent[] {
   const mine = workersOf(t, s.workers);
   const workerNames = new Set(mine.map(w => w.name));
-  const repos = new Set([...mine.map(w => w.repo), ...names(t)]);
+  const repos = new Set([...mine.map(w => w.repo), ...repoNames(t)]);
   const branches = new Set(mine.flatMap(w => [w.branch, w.prHead].filter(Boolean).map(b => String(b))));
   const decisions = new Set(s.decisions.filter(d => decisionOf(t, d, s.workers)).map(d => d.id));
   const out: TopicEvent[] = [];
@@ -218,7 +230,7 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
     else if (verb === 'gates' && workerNames.has(name.replace(/:$/, ''))) e = { ts, who: name.replace(/:$/, ''), text: `gates: ${rest.split(': ').slice(1).join(': ')}`, ...(/all passed/.test(rest) ? { stage: 'check' as const } : {}) };
     else if (verb === 'review') {
       const r = rest.match(/^(\S+) (\S+): (.*) -> reviews\/(\S+)$/);
-      if (r && (repos.has(r[1]) && (branches.has(r[2]) || [...branches].some(b => r[2].startsWith(`${b}-`)) || names(t).has(r[1]))))
+      if (r && (repos.has(r[1]) && (branches.has(r[2]) || [...branches].some(b => r[2].startsWith(`${b}-`)) || repoNames(t).has(r[1]))))
         e = { ts, who: 'orch', text: `review of ${r[1]}: ${r[3]}`, stage: 'check', ref: `${s.root}/reviews/${r[4]}` };
     } else if (verb === 'open-pr' && workerNames.has(name)) {
       const url = rest.match(/https:\S+/)?.[0];

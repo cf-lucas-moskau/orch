@@ -150,7 +150,7 @@ export function workersBar(workers: Worker[], live: { has(pane: string): boolean
 
 export type WorkerCard = {
   name: string; repo: string; task: string; now: string; stage: 'build' | 'check' | 'you' | 'parked';
-  started: string; status: string; topic?: string; why?: string;
+  started: string; status: string; topic?: string; why?: string; routine?: string;
 };
 // Why a worker is parked: the decision its idea waits on, else the newest log line that names it and stops, ends,
 // pauses or parks it.
@@ -179,14 +179,15 @@ export function workerCards(workers: Worker[], live: Map<string, string> | null,
       name: w.name, repo: w.repo, task: cut(w.task.split('\n')[0], 160), now: s.now[w.name] ?? '', stage, started: w.started ?? '',
       status: parked ? 'parked' : live?.get(w.pane) ?? 'unknown',
       ...(Object.hasOwn(s.topicOf, w.name) ? { topic: s.topicOf[w.name] } : {}),
+      ...(w.routine ? { routine: w.routine } : {}),
       ...(parked ? { why: parkedWhy(w.name, s.log, s.parkedOn?.[w.name]) } : {}),
     };
   });
 }
 
 // The workers no open topic claims, running or finished and not cleaned up: the cockpit lists them under Unsorted, so
-// a worker without a topic is never invisible.
-export const unsorted = (cards: WorkerCard[]) => cards.filter(c => !c.topic);
+// a worker without a topic is never invisible. A routine's worker shows in the routines section instead.
+export const unsorted = (cards: WorkerCard[]) => cards.filter(c => !c.topic && !c.routine);
 
 // What a worker does now, from its newest feed event: its last report's first line, or the last prompt it got.
 export function workerNow(events: FeedEvent[]): string {

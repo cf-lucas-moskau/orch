@@ -224,7 +224,7 @@ function run([repoArg, name, ...args]: string[]) {
   if (!repoArg || !name) die('usage: orch run <repo> <name> [task] [--kind claude|codex|both] [--from <ref>] [--model <claude model, e.g. sonnet>] [--topic <id>]');
   const flag = (f: string) => args.includes(f) ? args[args.indexOf(f) + 1] : undefined;
   const k = args.indexOf('--kind');
-  const FLAGS = ['--kind', '--from', '--model', '--topic'];
+  const FLAGS = ['--kind', '--from', '--model', '--topic', '--routine'];
   const rest = args.filter((a, i) => !FLAGS.includes(a) && !FLAGS.includes(args[i - 1]));
   const given = topicArg(args);
   const p = project(repoArg);
@@ -255,8 +255,10 @@ function run([repoArg, name, ...args]: string[]) {
     && sha(w.branch) === base && git(p.path, 'rev-list', '--count', `${dflt}..${w.branch}`).trim() !== '0')?.name : undefined;
   const model = flag('--model');
   if (model && kind !== 'claude') die('--model is for Claude workers only');
-  const topic = placeOnTopic({ names: kind === 'both' ? [name, ...names] : names, repo: p.repo, task }, given);
-  const extra = { base, ...(parent ? { parent } : {}), ...(model ? { model } : {}), topic };
+  // A routine's worker (execRoutine passes --routine) joins only a topic naming the routine, and never makes one.
+  const routine = flag('--routine');
+  const topic = placeOnTopic({ names: kind === 'both' ? [name, ...names] : names, repo: p.repo, task, ...(routine ? { routine } : {}) }, given);
+  const extra = { base, ...(parent ? { parent } : {}), ...(model ? { model } : {}), ...(topic ? { topic } : {}), ...(routine ? { routine } : {}) };
   if (kind === 'both') {
     startWorker(p, names[0], 'claude', task, { pair: name, ...extra }, from, stacked);
     startWorker(p, names[1], 'codex', task, { pair: name, ...extra }, from, stacked);
@@ -272,9 +274,10 @@ function topicArg(args: string[]): string | undefined {
   if (at >= 0 && (!given || given.startsWith('--'))) die('--topic needs a topic id');
   return given;
 }
-function placeOnTopic(w: { names: string[]; repo: string; task: string }, given: string | undefined): string {
+function placeOnTopic(w: { names: string[]; repo: string; task: string; routine?: string }, given: string | undefined): string | undefined {
   const placed = attachTopic(root, w, given, stamp());
   if (typeof placed === 'string') die(placed);
+  if (placed.how === 'none') { console.log(`no topic (routine ${w.routine})`); return undefined; }
   if (placed.how === 'new') log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
   console.log(`topic ${placed.id} (${placed.how === 'new' ? `new: ${placed.title}` : placed.how})`);
   return placed.id;
@@ -317,7 +320,7 @@ function cloneInto(p: Project, wt: string): string[] {
   }
 }
 
-function startWorker(p: Project, name: string, kind: Kind, task: string, extra: { pair?: string; base: string; prHead?: string; parent?: string; model?: string; topic?: string }, from?: string, stacked = false) {
+function startWorker(p: Project, name: string, kind: Kind, task: string, extra: { pair?: string; base: string; prHead?: string; parent?: string; model?: string; topic?: string; routine?: string }, from?: string, stacked = false) {
   const branch = `orch/${name}`;
   const wt = herdr('worktree', 'create', '--cwd', p.path, '--branch', branch, ...(from ? ['--base', from] : []), '--label', name, '--no-focus');
   if (wt.error) die(`worktree create failed: ${wt.error.message}`);
@@ -1050,7 +1053,7 @@ function execRoutine(r: Routine, slot: Date): { ok: boolean; retry?: boolean; ms
   if (r.repo && !p) return { ok: false, msg: `${r.repo} is not a registered repo or a repo under the code dir` };
   if (r.mode === 'worker') {
     const name = runName(r, slot);
-    const w = self('run', r.repo, name, r.prompt);
+    const w = self('run', r.repo, name, r.prompt, '--routine', r.name);
     if (w.status === 0) return { ok: true, msg: `worker ${name}: ${w.stdout.trim()}` };
     return { ok: false, retry: /cap reached/.test(w.stderr), msg: w.stderr.trim().split('\n')[0] };
   }

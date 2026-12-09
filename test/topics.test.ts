@@ -108,6 +108,16 @@ test('orch run places every worker: the topic given, an open one matching its na
   assert.deepEqual(pair, { how: 'new', id: 'duo', title: 't', match: ['duo-cl', 'duo-cx'] });
   const auto = applyOp(null, { op: 'new', id: 'bt-durchstich', title: 'x', match: [] }, '2026-12-09 12:00') as Topic;
   assert.equal(placeWorker([auto], { names: ['bt-other'], repo: 'baker-tilly', task: 'other work' }).how, 'new', 'an auto topic never takes later work in its repo');
+  const autoRepoNamed = applyOp(null, { op: 'new', id: 'orch', title: 'a worker named orch', match: ['orch-cl'], auto: true }, '2026-12-09 12:00') as Topic;
+  assert.equal(parseTopic(JSON.stringify(autoRepoNamed))?.auto, true, 'auto survives a read');
+  assert.equal(placeWorker([autoRepoNamed], { names: ['fix'], repo: 'orch', task: 'x' }).how, 'new', 'an auto topic\'s id alone is no repo match');
+  assert.deepEqual(placeWorker([{ ...autoRepoNamed, auto: undefined }], { names: ['fix'], repo: 'orch', task: 'x' }), { how: 'matched', id: 'orch' }, 'a hand-made topic named after the repo is');
+  assert.deepEqual(deriveTopic(autoRepoNamed, signals({ workers: [worker('fix', { repo: 'orch' })] })).workers, []);
+  const routine = { names: ['disk-hygiene-1209-0300'], repo: 'orch', task: 'Nightly cleanup', routine: 'disk-hygiene' };
+  assert.deepEqual(placeWorker([topic('disk', { match: ['disk-hygiene'] })], routine), { how: 'matched', id: 'disk' }, 'a routine worker joins its routine\'s topic');
+  assert.deepEqual(placeWorker([topic('o', { match: ['orch'] }), topic('d', { match: ['disk-hygiene-1209-0300'] })], routine), { how: 'none' },
+    'and nothing else: no repo or run-name match, never a new topic');
+  assert.deepEqual(deriveTopic(topic('o', { match: ['orch'] }), signals({ workers: [worker('disk-hygiene-1209-0300', { repo: 'orch', routine: 'disk-hygiene' })] })).workers, []);
   const byRepo = topic('bt', { match: ['baker-tilly'], opened: '2026-12-09 11:00' }), byName = topic('durch', { match: ['bt-durchstich'], opened: '2026-12-01 10:00' });
   assert.deepEqual(placeWorker([byRepo, byName], w), { how: 'matched', id: 'durch' }, 'its own name wins over the repo');
   assert.deepEqual(placeWorker([byRepo, topic('bt-old', { match: ['baker-tilly'] })], w), { how: 'matched', id: 'bt' }, 'the newest repo match');
@@ -166,6 +176,12 @@ echo '{"error":{"code":"stub","message":"stub"}}'
     assert.deepEqual([w.name, w.topic, w.task], ['bt-durchstich', 'bt-durchstich', 'Build the Durchstich\nmore']);
     assert.ok(existsSync(join(orch, 'topics', 'bt-durchstich.json')));
     assert.match(readFileSync(join(orch, 'log.md'), 'utf8'), /topic new bt-durchstich: Build the Durchstich \(for bt-durchstich\)/);
+    assert.equal(parseTopic(readFileSync(join(orch, 'topics', 'bt-durchstich.json'), 'utf8'))?.auto, true);
+    const r2 = run('disk-hygiene-1209-0300', 'Nightly cleanup', '--kind', 'codex', '--from', 'main', '--routine', 'disk-hygiene');
+    assert.match(r2.stdout, /^no topic \(routine disk-hygiene\)$/m, r2.stderr);
+    const rw = JSON.parse(readFileSync(join(orch, 'workers.json'), 'utf8')).find((x: { name: string }) => x.name === 'disk-hygiene-1209-0300');
+    assert.deepEqual([rw.routine, rw.topic, rw.task], ['disk-hygiene', undefined, 'Nightly cleanup']);
+    assert.deepEqual(readdirSync(join(orch, 'topics')).filter(f => f.endsWith('.json')), ['bt-durchstich.json'], 'a routine run makes no topic');
     const bare = run('other', 'x', '--kind', 'codex', '--from', 'main', '--topic');
     assert.deepEqual([bare.status, bare.stderr.trim()], [1, '--topic needs a topic id']);
   } finally { rmSync(dir, { recursive: true, force: true }); }

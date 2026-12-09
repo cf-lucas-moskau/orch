@@ -160,6 +160,8 @@ test('worker squares: what each worker does now, its stage and topic; parked one
   ]);
   assert.equal(cards[0].task, 'task of builder');
   assert.deepEqual(unsorted(cards).map(c => c.name), ['checker', 'asker', 'pin-fist'], 'running and parked workers no topic claims are listed, never dropped');
+  const nightly = workerCards([w('disk-hygiene-1209-0300', 'p1', { routine: 'disk-hygiene' })], new Map([['p1', 'working']]), { log: '', now: {}, topicOf: {}, asks: new Set() });
+  assert.deepEqual([nightly[0].routine, unsorted(nightly)], ['disk-hygiene', []], 'a routine worker shows under routines, not Unsorted');
   assert.equal(parkedWhy('pin', log), 'its pane is gone in herdr; the worktree is kept', 'pin is not pin-fist');
   assert.equal(parkedWhy('x', log, 'D-148'), 'waits on D-148');
   assert.equal(workerNow([

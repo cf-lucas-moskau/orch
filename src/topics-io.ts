@@ -105,13 +105,13 @@ const snapshot = (root: string) => ({
   topics: loadTopics(root),
   ids: existsSync(topicsDir(root)) ? readdirSync(topicsDir(root)).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [],
 });
-export function attachTopic(root: string, w: { names: string[]; repo: string; task: string }, given: string | undefined, now: string,
+export function attachTopic(root: string, w: { names: string[]; repo: string; task: string; routine?: string }, given: string | undefined, now: string,
   seen: { topics: Topic[]; ids: string[] } = snapshot(root)): Attached | string {
   let last = '';
   for (let i = 0; i < 3; i++, seen = snapshot(root)) {
     const placed = placeWorker(seen.topics, w, given, seen.ids);
     if (typeof placed === 'string' || placed.how !== 'new') return placed;
-    const made = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match }, now);
+    const made = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match, auto: true }, now);
     if (typeof made !== 'string') return placed;
     if (!/exists already/.test(made)) return `topic ${placed.id}: ${made}`;
     last = made;
