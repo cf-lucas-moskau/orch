@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>orch cockpit</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#131210}
+a{color:#8DB7FF}a:hover{color:#B9D2FF}
+button{font-family:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
+button:focus-visible,a:focus-visible{outline:2px solid #8DB7FF;outline-offset:2px}
+@keyframes glow{0%{box-shadow:0 0 0 0 rgba(240,162,75,.55)}70%{box-shadow:0 0 0 7px rgba(240,162,75,0)}100%{box-shadow:0 0 0 0 rgba(240,162,75,0)}}
+@keyframes rise{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes flow{from{background-position:0 0}to{background-position:24px 0}}
+.you{animation:glow 2.2s infinite}
+.rise{animation:rise .35s ease-out both}
+.moving{background-image:repeating-linear-gradient(90deg,#6EA8FE 0 6px,transparent 6px 12px);animation:flow 1.2s linear infinite}
+.row:hover{background:#1F1E1A}
+.ghost:hover{background:#26251F;color:#EDEBE6}
+</style>
+</helmet>
+<div style="box-sizing: border-box; min-height: 100vh; background: #131210; color: #EDEBE6; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.45; padding: 36px 40px 64px">
+<div style="max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px">
+
+<header style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 10px; max-width: 760px">
+<div style="display: flex; align-items: center; gap: 10px; color: #A29E94; font-size: 13px">
+<span style="font-family: 'Space Grotesk', sans-serif; font-weight: 600; color: #EDEBE6; font-size: 15px; letter-spacing: 0.02em">orch</span>
+<span aria-hidden="true">/</span>
+<span>Wednesday 9 December, 11:40</span>
+</div>
+<h1 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 500; font-size: 40px; line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance"><span style="color: #F0A24B">{{waitingWord}}</span> <span style="color: #A29E94">·</span> {{movingWord}} <span style="color: #A29E94">·</span> <span style="color: #A29E94">nothing running</span></h1>
+</div>
+<div style="display: flex; gap: 28px; align-items: flex-end">
+<div style="display: flex; flex-direction: column; gap: 6px; min-width: 130px">
+<span style="color: #A29E94; font-size: 12px">Workers</span>
+<div style="display: flex; gap: 3px" aria-label="0 of 8 workers running, 3 parked">
+<span style="width: 12px; height: 18px; border-radius: 3px; background: #3A3832"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; background: #3A3832"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; background: #3A3832"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; border: 1px solid #3A3832; box-sizing: border-box"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; border: 1px solid #3A3832; box-sizing: border-box"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; border: 1px solid #3A3832; box-sizing: border-box"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; border: 1px solid #3A3832; box-sizing: border-box"></span>
+<span style="width: 12px; height: 18px; border-radius: 3px; border: 1px solid #3A3832; box-sizing: border-box"></span>
+</div>
+<span style="font-size: 12px; color: #A29E94">0 running · 3 parked</span>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px; min-width: 150px">
+<span style="color: #A29E94; font-size: 12px">Claude week</span>
+<div style="height: 6px; border-radius: 3px; background: #2A2925; overflow: hidden"><div style="width: 26%; height: 100%; background: #EDEBE6"></div></div>
+<span style="font-size: 12px; color: #A29E94"><span style="color: #EDEBE6">26 %</span> · 5h window 1 %</span>
+</div>
+</div>
+</header>
+
+<div style="display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start">
+
+<main style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 44px">
+
+<section aria-labelledby="h-you" style="display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: baseline; gap: 12px">
+<h2 id="h-you" style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #F0A24B">Your call</h2>
+<span style="color: #A29E94; font-size: 13px">One answer each. orch takes it to the session.</span>
+</div>
+<div style="display: flex; flex-direction: column; border-top: 1px solid #2A2925">
+<sc-for list="{{asks}}" as="ask" hint-placeholder-count="4">
+<div style="border-bottom: 1px solid #2A2925">
+<sc-if value="{{ask.isOpen}}" hint-placeholder-val="{{ true }}">
+<div class="rise" style="display: flex; flex-direction: column; gap: 16px; padding: 22px 0 24px">
+<div style="display: flex; align-items: center; gap: 10px; color: #A29E94; font-size: 13px">
+<span class="you" style="width: 8px; height: 8px; border-radius: 50%; background: #F0A24B"></span>
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">{{ask.tag}}</span>
+<span>{{ask.topic}}</span>
+<span aria-hidden="true">·</span>
+<span>{{ask.age}}</span>
+</div>
+<div style="font-family: 'Space Grotesk', sans-serif; font-size: 24px; font-weight: 500; line-height: 1.25; letter-spacing: -0.01em; max-width: 680px; text-wrap: pretty">{{ask.q}}</div>
+<div style="display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 16px; max-width: 680px; font-size: 14px">
+<span style="color: #A29E94">orch says</span>
+<span style="color: #D7D3CA">{{ask.rec}}</span>
+<span style="color: #A29E94">Why</span>
+<span style="color: #D7D3CA">{{ask.why}}</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+<sc-for list="{{ask.options}}" as="opt" hint-placeholder-count="2">
+<button onClick="{{opt.pick}}" style="{{opt.style}}">{{opt.label}}</button>
+</sc-for>
+<button onClick="{{ask.later}}" class="ghost" style="min-height: 44px; padding: 0 14px; border: 0; background: transparent; color: #A29E94; border-radius: 10px; font-size: 14px">Later</button>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ask.isClosed}}" hint-placeholder-val="{{ false }}">
+<button onClick="{{ask.focus}}" class="row" style="width: 100%; display: grid; grid-template-columns: 10px 64px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 16px 8px 16px 0; border: 0; background: transparent; color: #EDEBE6; text-align: left; font-size: 15px">
+<span style="width: 8px; height: 8px; border-radius: 50%; background: #F0A24B"></span>
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">{{ask.tag}}</span>
+<span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{ask.q}}</span>
+<span style="color: #A29E94; font-size: 13px">{{ask.age}}</span>
+</button>
+</sc-if>
+<sc-if value="{{ask.isSent}}" hint-placeholder-val="{{ false }}">
+<div class="rise" style="display: grid; grid-template-columns: 10px 64px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 16px 0; color: #A29E94; font-size: 15px">
+<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="#5CC48A" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 12px">{{ask.tag}}</span>
+<span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis"><span style="color: #EDEBE6">{{ask.chosen}}</span> sent. {{ask.q}}</span>
+<button onClick="{{ask.undo}}" class="ghost" style="min-height: 36px; padding: 0 10px; border: 0; background: transparent; color: #A29E94; border-radius: 8px; font-size: 13px">Undo</button>
+</div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+</section>
+
+<section aria-labelledby="h-topics" style="display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px">
+<h2 id="h-topics" style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #A29E94">Topics</h2>
+<div role="group" aria-label="Topic view" style="display: flex; gap: 2px; background: #1C1B18; border-radius: 10px; padding: 3px">
+<sc-for list="{{views}}" as="v" hint-placeholder-count="2">
+<button onClick="{{v.pick}}" style="{{v.style}}">{{v.label}}</button>
+</sc-for>
+</div>
+</div>
+
+<sc-if value="{{isNow}}" hint-placeholder-val="{{ true }}">
+<div style="overflow-x: auto">
+<div style="min-width: 760px">
+<div aria-hidden="true" style="display: grid; grid-template-columns: minmax(0, 1fr) 300px 84px 40px; gap: 20px; padding: 0 0 8px; border-bottom: 1px solid #2A2925; color: #A29E94; font-size: 11px; letter-spacing: 0.04em">
+<span></span>
+<div style="display: grid; grid-template-columns: repeat(6, minmax(0, 1fr))">
+<sc-for list="{{stageNames}}" as="sn" hint-placeholder-count="6">
+<span style="{{sn.style}}">{{sn.label}}</span>
+</sc-for>
+</div>
+<span style="text-align: right">Moved</span>
+<span></span>
+</div>
+<sc-for list="{{topics}}" as="t" hint-placeholder-count="5">
+<div style="border-bottom: 1px solid #2A2925">
+<div class="row" style="display: grid; grid-template-columns: minmax(0, 1fr) 300px 84px 40px; gap: 20px; align-items: center; padding: 14px 0; border-radius: 6px">
+<button onClick="{{t.toggle}}" aria-expanded="{{t.expanded}}" style="display: flex; flex-direction: column; gap: 3px; min-width: 0; border: 0; background: transparent; color: #EDEBE6; text-align: left; padding: 0 0 0 4px">
+<span style="font-weight: 600; font-size: 15px">{{t.title}}</span>
+<span style="color: #A29E94; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%">{{t.line}}</span>
+</button>
+<div style="display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: center">
+<sc-for list="{{t.track}}" as="n" hint-placeholder-count="6">
+<div style="display: flex; align-items: center; height: 18px">
+<span class="{{n.lineClass}}" style="{{n.lineStyle}}"></span>
+<span class="{{n.dotClass}}" style="{{n.dotStyle}}"></span>
+</div>
+</sc-for>
+</div>
+<span style="text-align: right; color: #A29E94; font-size: 13px; font-family: 'JetBrains Mono', monospace">{{t.moved}}</span>
+<button onClick="{{t.close}}" aria-label="Close topic" class="ghost" style="width: 36px; height: 36px; border: 0; background: transparent; border-radius: 8px; color: #A29E94; display: flex; align-items: center; justify-content: center">
+<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>
+</button>
+</div>
+<sc-if value="{{t.expanded}}" hint-placeholder-val="{{ false }}">
+<div class="rise" style="display: flex; flex-wrap: wrap; gap: 32px; padding: 4px 4px 24px">
+<div style="flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<p style="margin: 0; color: #D7D3CA; max-width: 420px">{{t.summary}}</p>
+<div style="display: flex; flex-wrap: wrap; gap: 6px">
+<sc-for list="{{t.links}}" as="l" hint-placeholder-count="2">
+<a href="#" style="font-size: 13px; text-decoration: none; padding: 6px 10px; border-radius: 8px; background: #1C1B18">{{l.label}}</a>
+</sc-for>
+</div>
+</div>
+<ol style="flex: 2 1 380px; min-width: 0; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px">
+<sc-for list="{{t.story}}" as="e" hint-placeholder-count="4">
+<li style="display: grid; grid-template-columns: 92px 10px minmax(0, 1fr); gap: 12px; align-items: baseline">
+<span style="color: #A29E94; font-size: 12px; font-family: 'JetBrains Mono', monospace; text-align: right">{{e.when}}</span>
+<span style="{{e.dotStyle}}"></span>
+<span style="color: #D7D3CA"><span style="{{e.whoStyle}}">{{e.who}}</span> {{e.what}}</span>
+</li>
+</sc-for>
+</ol>
+</div>
+</sc-if>
+</div>
+</sc-for>
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 4px 0; color: #A29E94; font-size: 13px">
+<span>Parked</span>
+<span style="color: #D7D3CA">Evrloot art</span><span>3 workers kept, 5.5 GB, resumes when you say so</span>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isArchive}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; border-top: 1px solid #2A2925">
+<sc-for list="{{archive}}" as="a" hint-placeholder-count="3">
+<div class="row rise" style="display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 20px; align-items: center; padding: 14px 4px; border-bottom: 1px solid #2A2925">
+<div style="min-width: 0; display: flex; flex-direction: column; gap: 2px"><span style="font-weight: 600">{{a.title}}</span><span style="color: #A29E94; font-size: 13px">{{a.line}}</span></div>
+<span style="color: #A29E94; font-size: 13px">{{a.closed}}</span>
+<button onClick="{{a.reopen}}" class="ghost" style="min-height: 36px; padding: 0 12px; border: 1px solid #3A3832; background: transparent; color: #EDEBE6; border-radius: 8px; font-size: 13px">Reopen</button>
+</div>
+</sc-for>
+</div>
+</sc-if>
+</section>
+</main>
+
+<aside aria-labelledby="h-night" style="flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 12px">
+<h2 id="h-night" style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 13px; letter-spacing: 0.12em; text-transform: uppercase; color: #A29E94">Routines</h2>
+<span style="color: #A29E94; font-size: 13px">next <span style="color: #EDEBE6">pipeline-ki 15:00</span></span>
+</div>
+<ol style="margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border-top: 1px solid #2A2925">
+<sc-for list="{{routines}}" as="r" hint-placeholder-count="6">
+<li style="display: grid; grid-template-columns: 44px 14px minmax(0, 1fr); gap: 12px; align-items: start; padding: 14px 0; border-bottom: 1px solid #2A2925">
+<span style="color: #A29E94; font-size: 12px; font-family: 'JetBrains Mono', monospace; padding-top: 2px">{{r.time}}</span>
+<span style="{{r.dotStyle}}"></span>
+<div style="min-width: 0; display: flex; flex-direction: column; gap: 2px">
+<div style="display: flex; align-items: baseline; justify-content: space-between; gap: 8px"><span style="font-weight: 600; font-size: 14px">{{r.name}}</span><span style="{{r.tagStyle}}">{{r.tag}}</span></div>
+<span style="color: #A29E94; font-size: 13px">{{r.result}}</span>
+</div>
+</li>
+</sc-for>
+</ol>
+<button onClick="{{toggleQuiet}}" class="ghost" aria-expanded="{{quiet}}" style="display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 0 10px; border: 0; background: transparent; color: #A29E94; border-radius: 8px; font-size: 13px; text-align: left">
+<span>38 quiet events since 22:00 kept out of your way</span>
+<span style="color: #EDEBE6">{{quietLabel}}</span>
+</button>
+<sc-if value="{{quiet}}" hint-placeholder-val="{{ false }}">
+<div class="rise" style="display: flex; flex-direction: column; gap: 6px; padding: 0 10px; color: #A29E94; font-size: 12px; font-family: 'JetBrains Mono', monospace">
+<span>11:21 watcher re-armed, nothing new</span>
+<span>10:51 watcher re-armed, nothing new</span>
+<span>03:07 kurswert sync, droplet 200</span>
+<span>02:31 kurswert dashboard 200</span>
+<span>+ 34 more</span>
+</div>
+</sc-if>
+</aside>
+</div>
+
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1180}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { view: 'now', closed: { agentkit: 'today 10:12', workshop: '08.12.', kurswert: '02.12.' }, answered: {}, later: {}, focus: 'admins', open: 'ask', quiet: false };
+  }
+  renderVals() {
+    const s = this.state;
+    const set = (p) => this.setState(p);
+    const STAGES = ['New', 'Plan', 'Build', 'Check', 'You', 'Shipped'];
+    const AMBER = '#F0A24B', BLUE = '#6EA8FE', GREEN = '#5CC48A', MUTED = '#3A3832';
+    const story = (rows) => rows.map((r) => ({ when: r[0], who: r[1], what: r[2],
+      whoStyle: 'font-weight: 600; color: ' + (r[1] === 'You' ? AMBER : '#EDEBE6'),
+      dotStyle: 'width: 7px; height: 7px; border-radius: 50%; align-self: center; background: ' + (r[1] === 'You' ? AMBER : r[3] === 'ok' ? GREEN : BLUE) }));
+    const T = [
+      { id: 'hub', title: 'TIKI Hub without login', stage: 4, line: 'Hub #4, Place #7, Pulse #46 merged. Test env passes 25 of 25.', moved: '13 h',
+        summary: 'The Hub opens Place and Pulse publicly for the wall monitor. Signed in, all three share one login and one logout. Running on spare-mbp for you to test.',
+        links: ['Open test env', 'Hub PR #4', 'Screenshots'],
+        story: story([['08.12. 16:02', 'You', 'the monitor must open Place and Pulse without a login.'], ['21:05', 'orch', 'Hub #4 merged after two review rounds.', 'ok'], ['21:50', 'orch', 'Place #7, Pulse #46 merged: no own login inside the Hub.', 'ok'], ['22:30', 'orch', 'test env redeployed, 25 of 25 checks.', 'ok'], ['now', 'orch', 'waiting on you: Pulse admins through the Hub?']]) },
+      { id: 'tempo', title: 'Tempo 01.–08.12.', stage: 4, line: '37 h over 6 days, from calendar, mail, commits and transcripts.', moved: '20 h',
+        summary: 'orch never books on its own. On your OK it books exactly the D-156 table, day by day, never past 8 h.', links: ['D-156 table', 'Why per row'],
+        story: story([['08.12. 14:50', 'You', 'book last Tuesday until today, suggest what.'], ['15:05', 'orch', 'D-156 with a reason per row and three unsure points.'], ['19:01', 'orch', 'tempo-book: D-156 already covers today.'], ['now', 'orch', 'waiting on you.']]) },
+      { id: 'ask', title: 'ASK handover', stage: 3, live: true, line: '5 Bitbucket repos, handover docs, READMEs with screenshots, review round.', moved: '4 min',
+        summary: 'Everything ASK in five private repos for the developers and the tech lead, with the full mail and meeting history in German.', links: ['ask-prototype', 'ask-agentkit', 'Handover README'],
+        story: story([['10:40', 'You', 'hand ASK over; push everything to Bitbucket; long handover doc.'], ['10:58', 'orch', 'three repos pushed, handover worker started.', 'ok'], ['11:20', 'You', 'v0.5 is current, PDFs in scope, AgentKit belongs to ASK.'], ['11:24', 'orch', 'forks pushed, READMEs with screenshots in progress.', 'ok'], ['11:36', 'orch', 'bimodel review of agentkit, runtime and platform running.']]) },
+      { id: 'disk', title: 'Mac disk at 26 GB', stage: 4, line: 'Cleanup found nothing to free. Swap 12.6 GB, Docker 21 GB.', moved: '8 h',
+        summary: 'Above the 20 GB worker floor, under the 30 GB warning. A reboot frees the swap.', links: ['D-157'],
+        story: story([['03:00', 'orch', 'disk-hygiene: 25.7 to 26.0 GB.'], ['03:01', 'orch', 'D-157: leave it, reboot when it suits you.']]) },
+      { id: 'cockpit', title: 'orch cockpit', stage: 1, line: 'This prototype. Second round after your feedback.', moved: 'now',
+        summary: 'Topics, your calls, sessions and routines on one page; the chat stays quiet.', links: ['This canvas'],
+        story: story([['10:05', 'You', 'make the queue the main interface; nothing goes there to die.'], ['10:24', 'orch', 'first prototype.'], ['11:38', 'You', 'functionality yes, UI no. Do much better.']]) },
+      { id: 'tariffs', title: 'Tariffs PRs #182–188', stage: 5, line: 'All 7 approved, fixes pushed onto 5. Merging is Korbinian’s.', moved: '12 h',
+        summary: 'Reviewed with Claude and Codex, fixed on the PR branches, approved.', links: ['#184', '#185', '#186', '#187', '#188'],
+        story: story([['08.12. 13:40', 'You', 'review PRs 182–188.'], ['16:30', 'You', 'fix them yourself, push, approve.'], ['23:20', 'orch', 'all seven approved.', 'ok']]) },
+      { id: 'workshop', title: 'Projektprozess workshop doc', stage: 5, line: 'Synthesis plus full raw transcripts.', moved: '1 d', summary: '', links: [], story: [] },
+      { id: 'agentkit', title: 'AgentKit console login', stage: 5, line: 'Password found and checked live.', moved: '1 h', summary: '', links: [], story: [] },
+      { id: 'kurswert', title: 'kurswert dashboard', stage: 5, line: 'Now a nightly routine.', moved: '7 d', summary: '', links: [], story: [] }
+    ];
+    const order = (t) => (t.stage === 4 ? 0 : t.stage < 4 ? 1 : 2);
+    const live = T.filter((t) => !s.closed[t.id]).sort((a, b) => order(a) - order(b));
+    const track = (t) => STAGES.map((_, i) => {
+      const done = i < t.stage, here = i === t.stage;
+      const col = t.stage === 4 ? AMBER : t.stage === 5 ? GREEN : BLUE;
+      const lineOn = i <= t.stage;
+      return {
+        lineClass: here && t.live ? 'moving' : '',
+        lineStyle: 'flex: 1; height: 2px; ' + (i === 0 ? 'visibility: hidden' : 'background: ' + (lineOn && !(here && t.live) ? (done || here ? col : MUTED) : MUTED)),
+        dotClass: here && t.stage === 4 ? 'you' : '',
+        dotStyle: here ? 'width: 12px; height: 12px; flex-shrink: 0; border-radius: 50%; background: ' + col + '; box-shadow: 0 0 0 3px #131210' : done ? 'width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: ' + col : 'width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: ' + MUTED
+      };
+    });
+    const topics = live.map((t) => ({ ...t, track: track(t), expanded: s.open === t.id,
+      toggle: () => set({ open: s.open === t.id ? null : t.id }),
+      close: () => { const c = { ...s.closed }; c[t.id] = 'just now'; set({ closed: c }); },
+      links: t.links.map((l) => ({ label: l })) }));
+    const ASK = [
+      { id: 'admins', tag: 'HUB', topic: 'TIKI Hub', age: '19 h', q: 'Let Pulse admins sign in through the Hub?', rec: 'Allow.', why: 'Hub sessions are revocable, and promoting someone to admin already ends their hub sessions.', options: ['Allow', 'Keep Pulse login'] },
+      { id: 'd156', tag: 'D-156', topic: 'Tempo', age: '20 h', q: 'Book 01.–08.12. as proposed, 37 hours?', rec: 'Book.', why: 'Three rows are guesses: Baudrexel, the 6 h Prozessdefinition block, Friday 04.12.', options: ['Book', 'Open the table'] },
+      { id: 'd157', tag: 'D-157', topic: 'Mac disk', age: '8 h', q: '26 GB free after cleanup. Free swap or Docker?', rec: 'Leave it, reboot tonight or later.', why: 'Nothing is building. The swap goes with a reboot.', options: ['Leave it', 'Reboot tonight', 'Clean Evrloot workers'] },
+      { id: 'commit', tag: 'ORCH', topic: 'orch', age: '1 d', q: 'Commit the Tempo decision flow and address --own?', rec: 'One commit.', why: '472 tests pass. Uncommitted since yesterday.', options: ['Commit', 'Show diff'] }
+    ];
+    const pending = ASK.filter((a) => !s.answered[a.id]);
+    const focusId = pending.find((a) => a.id === s.focus) ? s.focus : (pending[0] || {}).id;
+    const sorted = [...pending.filter((a) => !s.later[a.id]), ...pending.filter((a) => s.later[a.id]), ...ASK.filter((a) => s.answered[a.id])];
+    const asks = sorted.map((a) => {
+      const chosen = s.answered[a.id];
+      return { ...a, chosen, isSent: !!chosen, isOpen: !chosen && a.id === focusId, isClosed: !chosen && a.id !== focusId,
+        focus: () => set({ focus: a.id }),
+        later: () => { const l = { ...s.later }; l[a.id] = true; const next = pending.find((p) => p.id !== a.id && !l[p.id]); set({ later: l, focus: next ? next.id : a.id }); },
+        undo: () => { const n = { ...s.answered }; delete n[a.id]; set({ answered: n, focus: a.id }); },
+        options: a.options.map((o, i) => ({ label: o,
+          style: 'min-height: 44px; padding: 0 18px; border-radius: 10px; font-size: 14px; font-weight: 600; ' + (i === 0 ? 'background: #EDEBE6; color: #131210; border: 0' : 'background: transparent; color: #EDEBE6; border: 1px solid #3A3832'),
+          pick: () => { const n = { ...s.answered }; n[a.id] = o; const next = pending.find((p) => p.id !== a.id && !s.later[p.id]); set({ answered: n, focus: next ? next.id : null }); } })) };
+    });
+    const tag = (k) => 'font-size: 11px; font-weight: 600; letter-spacing: 0.04em; white-space: nowrap; color: ' + (k === 'ok' ? '#A29E94' : k === 'look' ? '#E9C46A' : AMBER);
+    const dot = (k) => 'width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; ' + (k === 'ok' ? 'border: 1.5px solid ' + GREEN + '; box-sizing: border-box' : 'background: ' + (k === 'look' ? '#E9C46A' : AMBER));
+    const routines = [
+      ['08:02', 'morning-brief', 'Brief sent: 4 calls, tariffs done.', 'ok', 'OK'],
+      ['07:30', 'pipeline-ki', '7 new contacts, 29 possible leads, no errors.', 'ok', 'OK'],
+      ['05:30', 'evr-perf-nightly', 'Opening the market got 88 % slower in a week.', 'look', 'LOOK'],
+      ['03:00', 'disk-hygiene', '26 GB free, nothing left to clean.', 'ask', 'D-157'],
+      ['02:30', 'kurswert-nightly', '57 + 74 new cars, 64 deals, synced.', 'ok', 'OK'],
+      ['19:00', 'tempo-book', 'Yesterday. D-156 already covers it.', 'ask', 'D-156']
+    ].map((r) => ({ time: r[0], name: r[1], result: r[2], tag: r[4], tagStyle: tag(r[3]), dotStyle: dot(r[3]) }));
+    const archived = T.filter((t) => s.closed[t.id]);
+    const seg = (on) => 'min-height: 36px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; background: ' + (on ? '#2E2C27' : 'transparent') + '; color: ' + (on ? '#EDEBE6' : '#A29E94');
+    const nWait = pending.length;
+    const nMoving = live.filter((t) => t.stage < 4).length;
+    return {
+      waitingWord: nWait === 0 ? 'Nothing needs you' : nWait === 1 ? '1 call is yours' : nWait + ' calls are yours',
+      movingWord: nMoving === 1 ? '1 topic moving' : nMoving + ' topics moving',
+      asks, topics, routines,
+      stageNames: STAGES.map((n, i) => ({ label: n, style: 'text-align: right; padding-right: ' + (i === 0 ? '0' : '0') + '; color: ' + (i === 4 ? AMBER : '#A29E94') })),
+      views: [{ label: 'In motion', pick: () => set({ view: 'now' }), style: seg(s.view === 'now') }, { label: 'Archive ' + archived.length, pick: () => set({ view: 'archive' }), style: seg(s.view === 'archive') }],
+      isNow: s.view === 'now', isArchive: s.view === 'archive',
+      archive: archived.map((t) => ({ title: t.title, line: t.line, closed: 'closed ' + s.closed[t.id], reopen: () => { const c = { ...s.closed }; delete c[t.id]; set({ closed: c }); } })),
+      quiet: s.quiet, toggleQuiet: () => set({ quiet: !s.quiet }), quietLabel: s.quiet ? 'Hide' : 'Show'
+    };
+  }
+}
+</script>
+</body>
+</html>

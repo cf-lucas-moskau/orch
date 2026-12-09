@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { get } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildQueue, checkAnswer, mediaPaths, reviewFor, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
+import { buildQueue, checkAnswer, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
 import type { Idea } from '../src/ideas.ts';
 
@@ -52,7 +52,10 @@ test('open decisions only, with the deck answers, recommendation, links and medi
     detail: 'Stakes: pushes to main\n\nGates: npm test passed\n\nFacts\n- The fix is in /tmp/q/shot.png and clips/run.mp4. See https://github.com/o/game/pull/7.\n\nOptions\n1. Push now\n2. Wait',
     links: [{ label: 'game #7', url: 'https://github.com/o/game/pull/7' }],
     media: ['/tmp/q/shot.png', '/orch/clips/run.mp4'], docs: ['/orch/decisions/D-3.md'],
-    answers: { accept: 'D-3: yes, go with your recommendation.', reject: 'D-3: no, ', edit: 'D-3: ' },
+    answers: { accept: 'D-3: yes, go with your recommendation.', reject: 'D-3: no, ', edit: 'D-3: ', options: [
+      { label: 'As orch says', text: 'D-3: yes, go with your recommendation.' },
+      { label: 'Push now', text: 'D-3: option 1 (Push now).' }, { label: 'Wait', text: 'D-3: option 2 (Wait).' },
+    ] },
   });
 });
 
@@ -70,7 +73,9 @@ test('a worker question or permission prompt is queued, keyed by its occurrence,
     ['worker:blocked@2026-11-09T09:00:00Z', 'blocked', 'blocked is blocked: Claude needs your permission to use Bash'],
     ['worker:asker@2026-11-09T10:00:00Z', 'question', 'asker asks'],
   ]);
-  assert.deepEqual(q[1].answers, { accept: 'Steer asker: yes, go with your recommendation.', reject: 'Steer asker: no, ', edit: 'Steer asker: ' });
+  assert.deepEqual(q[1].answers, { accept: 'Steer asker: yes, go with your recommendation.', reject: 'Steer asker: no, ', edit: 'Steer asker: ',
+    options: [{ label: 'Yes, its pick', text: 'Steer asker: yes, go with your recommendation.' }] });
+  assert.deepEqual(q[0].answers.options, [{ label: 'Allow', text: 'blocked waits on a permission prompt: allow it.' }, { label: 'Deny', text: 'blocked waits on a permission prompt: deny it.' }]);
   assert.equal(q[1].detail, 'Tests pass. Should I add the e2e test too?');
 });
 
@@ -99,8 +104,10 @@ test('idea asks are open questions keyed by when they were asked; deploys are id
     ['deploy:I-4@2', 'Deploy I-4 · I-4 text', 'idea-4', ''],
   ]);
   assert.deepEqual(q[0].media, ['/orch/ideas/inbox/I-1/a.png', '/orch/ideas/progress/I-1/b.mp4']);
-  assert.deepEqual(q[0].answers, { accept: 'I-1: answer the open question with your recommendation.', reject: 'I-1: not your recommendation, ', edit: 'I-1: ' });
+  assert.deepEqual(q[0].answers, { accept: 'I-1: answer the open question with your recommendation.', reject: 'I-1: not your recommendation, ', edit: 'I-1: ',
+    options: [{ label: "orch's pick", text: 'I-1: answer the open question with your recommendation.' }] });
   assert.equal(q[1].answers.accept, 'Deploy I-4 now.');
+  assert.deepEqual(q[1].answers.options.map(o => o.text), ['Deploy I-4 now.', 'Hold the deploy of I-4.']);
 });
 
 test('a PR is queued for merge until a merge line or GitHub says it is done, with its review from the log', () => {
@@ -152,6 +159,21 @@ test('an answer must be the accept text or a finished reject or edit', () => {
   assert.equal(validAnswer(d, 'D-1: '), false);
   assert.equal(validAnswer(d, 'D-2: yes, go with your recommendation.'), false);
   assert.equal(validAnswer(d, 'Steer x: rm -rf'), false);
+  const [m] = buildQueue(ledger({ workers: [worker('a', 'sa')], log: '- 2026-11-09 09:00 open-pr a (autonomous): https://github.com/o/game/pull/5' }));
+  assert.equal(validAnswer(m, "Don't merge https://github.com/o/game/pull/5 yet."), true, 'a button of the item, no prefix of its own');
+});
+
+test('free text goes out as the user\'s own words, quoted, for that item; empty text is refused', () => {
+  const [d] = buildQueue(ledger({ decisions: [decision('D-1', 'open', '2026-11-09 09:00')] }));
+  const busy = { sending: new Set<string>(), sent: new Map<string, unknown>() };
+  assert.deepEqual(checkAnswer([d], { key: 'D-1', rev: d.rev, say: '  reboot tonight,\nthen clean up  ' }, busy),
+    { item: d, text: 'D-1: Lucas wrote: "reboot tonight,\nthen clean up"' });
+  assert.deepEqual(checkAnswer([d], { key: 'D-1', rev: d.rev, say: '   ' }, busy), { status: 400, error: 'write something first' });
+  assert.deepEqual(checkAnswer([d], { key: 'D-1', rev: 'old', say: 'x' }, busy), { status: 409, error: 'D-1 changed since you opened it; look again' });
+  const [w] = buildQueue(ledger({ workers: [worker('asker', 's1')], feed: [ev('s1', '2026-11-09T10:00:00Z', 'Stop', 'Should I push?')] }));
+  assert.equal(sayText(w, 'only after the e2e test'), 'Steer asker: Lucas wrote: "only after the e2e test"');
+  assert.equal(shortLabel('Reboot spare-mbp when convenient (frees the 12.6 GB swap; then `orch here`).'), 'Reboot spare-mbp when convenient');
+  assert.equal(shortLabel('Clean up the three paused evrloot workers and their compose stacks today'), 'Clean up the three paused evrloot…');
 });
 
 test('a stale answer is refused: a newer prompt, a changed item, a reused idea, one already sent or sending', () => {
@@ -262,7 +284,6 @@ test('the page answers through orch steer into orch\'s pane, logged in log.md, o
   const p = await page(t);
   const [d7] = await p.items();
   assert.deepEqual((await p.items()).map(i => i.key), ['D-7', 'D-8']);
-  assert.match(await (await fetch(p.base)).text(), /<title>orch queue<\/title>/);
   assert.equal((await fetch(`${p.base}/doc?p=${encodeURIComponent(join(p.dir, 'decisions', 'D-7.md'))}`)).status, 200);
   assert.equal((await fetch(`${p.base}/doc?p=/etc/passwd`)).status, 404, 'only files the queue names');
 
@@ -288,6 +309,44 @@ test('the page answers through orch steer into orch\'s pane, logged in log.md, o
   const again = await p.post({ key: 'D-7', rev: d7.rev, text: yes });
   assert.deepEqual([again.status, (await again.json()).error], [409, 'D-7 was already answered']);
   assert.equal(p.prompts(), 'w1:p1 D-7: no, wait for the review\n', 'nothing more reached orch');
+});
+
+test('the cockpit: free text reaches orch quoted, a topic is told, closed into the archive and reopened, all logged', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship the fix', stage: 'build', line: 'one line', summary: '', links: [{ label: 'shot', url: '/tmp/none.png' }], events: [], opened: '2026-11-01 00:00', match: ['fixer'] }));
+  const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.match(await (await fetch(p.base)).text(), /<title>orch cockpit<\/title>/);
+  assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
+  assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
+  assert.equal(c.local, true);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'routines', 'seats', 'topics', 'workers']);
+
+  const [d7] = c.asks;
+  const say = await p.post({ key: 'D-7', rev: d7.rev, say: 'wait for CI,\nthen push' });
+  assert.equal(say.status, 200, JSON.stringify(await say.clone().json()));
+  assert.equal(p.prompts(), 'w1:p1 D-7: Lucas wrote: "wait for CI, then push"\n', 'one line in orch\'s pane, the words quoted');
+
+  const topic = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }) =>
+    fetch(`${p.base}/api/topic`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  assert.equal((await topic({ id: 'ship', op: 'close' }, {})).status, 403, 'no custom header, no change');
+  assert.equal((await topic({ id: 'nope', op: 'close' })).status, 404);
+  assert.equal((await topic({ id: 'ship', op: 'tell', text: '  ' })).status, 400);
+  assert.equal((await topic({ id: 'ship', op: 'tell', text: 'push after the e2e test' })).status, 200);
+  assert.match(p.prompts(), /^w1:p1 Topic ship \(Ship the fix\): Lucas wrote: "push after the e2e test"$/m);
+  assert.equal((await topic({ id: 'ship', op: 'close' })).status, 200);
+  assert.equal((await topic({ id: 'ship', op: 'close' })).status, 409, 'closing twice is refused');
+  const closed = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.deepEqual([closed.topics.length, closed.archive.map((x: { id: string }) => x.id)], [0, ['ship']]);
+  assert.equal((await topic({ id: 'ship', op: 'reopen' })).status, 200);
+  const back = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.deepEqual(back.topics[0].events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`),
+    ['you: push after the e2e test', 'you: closed the topic', 'you: reopened the topic']);
+  const log = readFileSync(join(p.dir, 'log.md'), 'utf8');
+  assert.match(log, /steer orch: D-7: Lucas wrote: "wait for CI, then push"$/m);
+  assert.match(log, /topic close ship$/m);
+  assert.match(log, /topic reopen ship$/m);
+  assert.equal((await fetch(`${p.base}/api/frame?u=${encodeURIComponent('http://example.com/')}`)).status, 404, 'only a topic\'s own links are probed');
 });
 
 test('an item that leaves or changes while its confirmation is open sends nothing', async t => {

@@ -87,7 +87,7 @@ Was mit einer Idee passiert (prüfen, Plan, Go, bauen, Review, Deploy, Live-Chec
 ### 6. Entscheidungen und Nutzeroberflächen
 
 - `decisions/D-NN.md`: eine Datei pro Frage an den Nutzer, Nummer wird durch Anlegen der Datei beansprucht (orch und Leads schreiben parallel).
-- `src/queue.ts` + `src/queue-run.ts`: die Entscheidungsseite (lokal und im Tailnet, Token-Cookie). Sie liest nur; eine Antwort geht per `orch steer` in orchs Pane.
+- `src/queue.ts` + `src/queue-run.ts`: das Cockpit, die Entscheidungsseite (lokal und im Tailnet, Token-Cookie). Sie liest nur; eine Antwort, auch Freitext, geht per `orch steer` in orchs Pane. Themen liegen in `topics/<id>.json` (`src/topics.ts`, `orch topic`), Routinen, ruhige Ereignisse, Worker und Seats in `src/cockpit.ts`. Siehe `docs/cockpit.md`.
 - `src/board.ts` + `src/cli.ts`: `board.md` und `sessions.json` aus `herdr api snapshot` und Feed. `sessions.json` ist zugleich die Liste für `orch restore` nach einem Neustart.
 - `mod/` (orch deck): ein Claude-Code-Mod, der in orchs Session ein Live-Panel zeigt (Sessions, Worker, Entscheidungen, Maschinenlast). Logik in `mod/hooks/core.ts`, rein und mitgetestet.
 - `src/state.ts` + `src/state-run.ts`: ein Schnappschuss für die orch-companion-App auf dem zweiten Mac, ohne Prompts und mit maskierten Credentials.

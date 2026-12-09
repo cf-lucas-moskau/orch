@@ -12,8 +12,10 @@ export type Kind = 'decision' | 'blocked' | 'question' | 'idea' | 'merge' | 'dep
 // Lower ranks first; inside a kind the older item first.
 export const RANK: Record<Kind, number> = { decision: 0, blocked: 1, question: 2, idea: 3, merge: 4, deploy: 5 };
 export type Link = { label: string; url: string };
-// accept goes out as is; reject and edit are prefills the user finishes typing.
-export type Answers = { accept: string; reject: string; edit: string };
+// accept goes out as is; reject and edit are prefills the user finishes typing. options: the buttons, each a full
+// answer that goes out as is, the first one orch's pick. edit is also the prefix of a free-text answer (sayText).
+export type Option = { label: string; text: string };
+export type Answers = { accept: string; reject: string; edit: string; options: Option[] };
 // key: one occurrence (a decision, a worker's prompt at its feed ts, an idea's question at its askedAt).
 // rev: a hash of everything else, so a changed item is a new version of the same occurrence.
 export type Item = {
@@ -65,6 +67,20 @@ export function urls(text: string): Link[] {
 const section = (md: string, name: string) => md.match(new RegExp(`^## ${name}\\s*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, 'm'))?.[1]?.trim() ?? '';
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
 
+// A button label: the option's first clause, cut at a word under 36 characters.
+export function shortLabel(s: string): string {
+  const first = s.replace(/\*\*|`/g, '').split(/(?<=\w)[.:;]\s|\s\(|\s[-–]\s/)[0].replace(/[.:;]$/, '').trim();
+  if (first.length <= 36) return first;
+  return `${first.slice(0, 35).replace(/\s+\S*$/, '')}…`;
+}
+
+// A decision's numbered options, each a full answer: "D-7: option 2 (Wait)."
+export function decisionOptions(id: string, md: string): Option[] {
+  return [...section(md, 'Options').matchAll(/^\s*(\d+)\.\s+(.+)$/gm)].map(m => ({
+    label: shortLabel(m[2]), text: `${id}: option ${m[1]} (${shortLabel(m[2])}).`,
+  }));
+}
+
 function decisions(l: Ledger): Draft[] {
   return l.decisions.flatMap(({ id, md }) => {
     if ((field(md, 'Status').split(/\s/)[0] || 'open') !== 'open') return [];
@@ -78,7 +94,8 @@ function decisions(l: Ledger): Draft[] {
       key: id, kind: 'decision' as const, title: `${id}: ${d.question}`, who: d.session, since: d.opened,
       recommendation: section(md, 'Recommendation'), detail, links: urls(md), media: mediaPaths(md, l.root),
       docs: [join(l.root, 'decisions', `${id}.md`)],
-      answers: { accept: actions.accept(d), reject: actions.reject(d), edit: `${id}: ` },
+      answers: { accept: actions.accept(d), reject: actions.reject(d), edit: `${id}: `,
+        options: [{ label: 'As orch says', text: actions.accept(d) }, ...decisionOptions(id, md)] },
     }];
   });
 }
@@ -100,8 +117,10 @@ function workerAsks(l: Ledger): Draft[] {
       who: `${w.name} (${w.repo}, ${w.pane})`, since: last.ts, recommendation: '', detail: said,
       links: urls(said), media: mediaPaths(said, l.root),
       docs: [], answers: k === 'blocked'
-        ? { accept: `${w.name} waits on a permission prompt: allow it.`, reject: `${w.name} waits on a permission prompt: deny it, `, edit: `${w.name} waits on a permission prompt: ` }
-        : { accept: steer('yes, go with your recommendation.'), reject: steer('no, '), edit: steer('') },
+        ? { accept: `${w.name} waits on a permission prompt: allow it.`, reject: `${w.name} waits on a permission prompt: deny it, `, edit: `${w.name} waits on a permission prompt: `,
+          options: [{ label: 'Allow', text: `${w.name} waits on a permission prompt: allow it.` }, { label: 'Deny', text: `${w.name} waits on a permission prompt: deny it.` }] }
+        : { accept: steer('yes, go with your recommendation.'), reject: steer('no, '), edit: steer(''),
+          options: [{ label: 'Yes, its pick', text: steer('yes, go with your recommendation.') }] },
     }];
   });
 }
@@ -118,7 +137,8 @@ function ideaAsks(l: Ledger): Draft[] {
       key: `idea:${i.id}@${q.askedAt}`, kind: 'idea' as const, title: `${i.id} · ${name}`, who: `asks ${i.author.name}${q.wait ? ', no timeout' : ''}`,
       since: q.askedAt, recommendation: q.recommend ?? '', detail: q.text, links: urls(q.text),
       media: files.slice(-4), docs: [join(l.root, 'ideas', i.id, 'dossier.md')],
-      answers: { accept: `${i.id}: answer the open question with your recommendation.`, reject: `${i.id}: not your recommendation, `, edit: `${i.id}: ` },
+      answers: { accept: `${i.id}: answer the open question with your recommendation.`, reject: `${i.id}: not your recommendation, `, edit: `${i.id}: `,
+        options: [{ label: "orch's pick", text: `${i.id}: answer the open question with your recommendation.` }] },
     }];
   });
 }
@@ -155,7 +175,8 @@ function merges(l: Ledger): Draft[] {
       key: `merge:${o.repo}#${o.pr}`, kind: 'merge' as const, title: `Merge ${o.repo} #${o.pr} (${w.name})`, who: `${w.name} (${w.branch})`,
       since: o.ts, recommendation: '', detail: w.task, links: [{ label: `${o.repo} #${o.pr}`, url: o.url }],
       media: [], docs: review ? [join(l.root, 'reviews', review)] : [],
-      answers: { accept: `Merge ${o.url} (${w.name}).`, reject: `Don't merge ${o.url} yet: `, edit: `${o.url}: ` },
+      answers: { accept: `Merge ${o.url} (${w.name}).`, reject: `Don't merge ${o.url} yet: `, edit: `${o.url}: `,
+        options: [{ label: 'Merge', text: `Merge ${o.url} (${w.name}).` }, { label: 'Not yet', text: `Don't merge ${o.url} yet.` }] },
     }];
   });
 }
@@ -165,7 +186,8 @@ function deploys(l: Ledger): Draft[] {
     key: `deploy:${i.id}@${i.round ?? 1}`, kind: 'deploy' as const, title: `Deploy ${i.id} · ${i.title?.title ?? i.text.split('\n')[0]}`,
     who: i.worker ?? '', since: i.updated, recommendation: '', detail: i.plan ?? '', links: [],
     media: (l.ideaFiles[i.id] ?? []).slice(-4), docs: [join(l.root, 'ideas', i.id, 'dossier.md')],
-    answers: { accept: `Deploy ${i.id} now.`, reject: `Hold the deploy of ${i.id}: `, edit: `${i.id} deploy: ` },
+    answers: { accept: `Deploy ${i.id} now.`, reject: `Hold the deploy of ${i.id}: `, edit: `${i.id} deploy: `,
+      options: [{ label: 'Deploy now', text: `Deploy ${i.id} now.` }, { label: 'Hold', text: `Hold the deploy of ${i.id}.` }] },
   }));
 }
 
@@ -183,11 +205,15 @@ export function buildQueue(l: Ledger): Item[] {
 export function validAnswer(item: Item, text: string): boolean {
   const t = text.trim();
   if (!t) return false;
-  if (t === item.answers.accept.trim()) return true;
+  if (t === item.answers.accept.trim() || item.answers.options.some(o => o.text === t)) return true;
   return [item.answers.reject, item.answers.edit].some(p => t.startsWith(p.trim()) && t.length > p.trim().length);
 }
 
-export type Answer = { key?: unknown; rev?: unknown; text?: unknown };
+// A free-text answer: the user's own words, quoted, for this item, through the same path as a button.
+export const sayText = (item: Item, words: string) => `${item.answers.edit}Lucas wrote: "${words.trim()}"`;
+
+// text: a button's or prefill's answer. say: the user's own words instead, which the server quotes (sayText).
+export type Answer = { key?: unknown; rev?: unknown; text?: unknown; say?: unknown };
 // What the server checks before anything goes to orch: the item opened is still there unchanged, nobody answered it
 // already or is answering it now, and the text is one of its answers. The item to answer, or why not.
 export function checkAnswer(items: Item[], a: Answer, busy: { sending: Set<string>; sent: Map<string, unknown> }):
@@ -197,6 +223,10 @@ export function checkAnswer(items: Item[], a: Answer, busy: { sending: Set<strin
   if (item.rev !== a.rev) return { status: 409, error: `${item.key} changed since you opened it; look again` };
   if (busy.sending.has(item.key)) return { status: 409, error: `${item.key} is being answered right now` };
   if (busy.sent.has(item.key)) return { status: 409, error: `${item.key} was already answered` };
+  if (typeof a.say === 'string') {
+    if (!a.say.trim()) return { status: 400, error: 'write something first' };
+    return { item, text: sayText(item, a.say) };
+  }
   const text = String(a.text ?? '').trim();
   if (!validAnswer(item, text)) return { status: 400, error: 'that answer does not match the item' };
   return { item, text };

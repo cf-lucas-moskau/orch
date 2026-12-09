@@ -25,6 +25,7 @@ import { isMerged, mergedHeads } from './merged.ts';
 import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
 import { tempo as tempoCmd } from './tempo-io.ts';
+import { topic as topicCmd } from './topics-io.ts';
 import { statusLines } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState as loadSeats } from './accounts-io.ts';
 import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewPrompt, type Finding, type Merged } from './review.ts';
@@ -675,16 +676,16 @@ function lead([sub, name]: string[]) {
 
 // decision new "<question>" [--session "<name (workspace, pane)>"]: claims the next D-NN by creating its file, so orch and
 // the leads never write the same number. Prints the path; fill in the rest with an edit.
-function decision([sub, ...args]: string[]) {
-  const i = args.indexOf('--session');
-  const session = i >= 0 ? args[i + 1] ?? '' : '';
-  const question = (i >= 0 ? [...args.slice(0, i), ...args.slice(i + 2)] : args).join(' ').trim();
-  if (sub !== 'new' || !question) die('usage: orch decision new "<question>" [--session "<name> (<workspace>, <pane>)"]');
+function decision([sub, ...all]: string[]) {
+  const flag = (name: string) => { const i = all.indexOf(name); if (i < 0) return ''; const v = all[i + 1] ?? ''; all.splice(i, 2); return v; };
+  const session = flag('--session'), topic = flag('--topic');
+  const question = all.join(' ').trim();
+  if (sub !== 'new' || !question) die('usage: orch decision new "<question>" [--session "<name> (<workspace>, <pane>)"] [--topic <topic id>]');
   const dir = join(root, 'decisions');
   for (;;) {
     const n = nextDecisionNumber(readdirSync(dir));
     const file = join(dir, `D-${String(n).padStart(2, '0')}.md`);
-    try { writeFileSync(file, decisionSkeleton(n, question, session, stamp()), { flag: 'wx' }); }
+    try { writeFileSync(file, decisionSkeleton(n, question, session, stamp(), topic), { flag: 'wx' }); }
     catch (e: any) { if (e.code === 'EEXIST') continue; throw e; }
     log(`decision new D-${String(n).padStart(2, '0')}: ${question.slice(0, 120)}`);
     return console.log(file);
@@ -1163,5 +1164,5 @@ async function diskReport() {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }) };
+const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }) };
 (cmds[cmd] ?? (() => die(`commands: ${Object.keys(cmds).join(', ')}`)))(args);

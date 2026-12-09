@@ -2,237 +2,785 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>orch queue</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23b4540a'/%3E%3C/svg%3E">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>orch cockpit</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23F0A24B'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
 :root {
-  --bg: #f6f5f2; --panel: #ffffff; --ink: #1d1d1b; --dim: #6b6a66; --line: #e2e0da; --sel: #fff4d6; --accent: #b4540a;
-  --decision: #b4540a; --blocked: #c0262d; --question: #7a4fc4; --idea: #1f7a6d; --merge: #2a62c9; --deploy: #8a6d00;
-  --ok: #1f7a3a; --err: #c0262d;
-}
-@media (prefers-color-scheme: dark) {
-  :root { --bg: #151514; --panel: #1e1e1c; --ink: #ecebe6; --dim: #9a9890; --line: #2f2e2b; --sel: #33291a; --accent: #f0a050;
-    --decision: #f0a050; --blocked: #ff6b6b; --question: #b79cf2; --idea: #5cc8b5; --merge: #7ea6ff; --deploy: #e0c050; --ok: #6fd08a; --err: #ff6b6b; }
+  --bg: #131210; --ink: #EDEBE6; --body: #D7D3CA; --dim: #A29E94; --line: #2A2925; --muted: #3A3832; --well: #1C1B18; --hover: #1F1E1A;
+  --amber: #F0A24B; --blue: #6EA8FE; --green: #5CC48A; --yellow: #E9C46A; --link: #8DB7FF; --err: #FF7B72;
+  --display: 'Space Grotesk', system-ui, sans-serif; --mono: 'JetBrains Mono', ui-monospace, Menlo, monospace;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
-header { display: flex; align-items: baseline; gap: 12px; padding: 14px 16px 10px; border-bottom: 1px solid var(--line); }
-header h1 { font-size: 17px; margin: 0; }
-header .meta { color: var(--dim); font-size: 13px; }
-header .tab { font-size: 13px; color: var(--merge); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 1px 10px; background: var(--panel); }
-header .keys { margin-left: auto; color: var(--dim); font-size: 12px; }
-kbd { font: 11px ui-monospace, Menlo, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; background: var(--panel); }
-main { display: grid; grid-template-columns: minmax(260px, 380px) 1fr; height: calc(100vh - 50px); }
-#list { overflow-y: auto; border-right: 1px solid var(--line); padding-bottom: 70px; }
-.row { display: block; width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: inherit; font: inherit; padding: 10px 16px; cursor: pointer; }
-.row.sel { background: var(--sel); }
-.row.sent { opacity: .55; }
-.row .t { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.row .s { display: block; color: var(--dim); font-size: 12px; margin-top: 2px; }
-.tag { display: inline-block; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; margin-right: 6px; }
-#detail { overflow-y: auto; padding: 18px 24px 120px; }
-#detail h2 { font-size: 19px; margin: 4px 0 4px; line-height: 1.3; }
-#detail .who { color: var(--dim); font-size: 13px; margin-bottom: 14px; }
-.rec { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 0 0 16px; border-radius: 0 6px 6px 0; }
-.rec b { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); margin-bottom: 2px; }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; }
-.links { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-.links a { color: var(--merge); text-decoration: none; border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 13px; background: var(--panel); overflow-wrap: anywhere; }
-.media { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 16px; }
-.media img, .media video { width: 100%; border-radius: 6px; border: 1px solid var(--line); background: #000; display: block; }
-.media a { display: block; }
-.media .cap { font-size: 11px; color: var(--dim); overflow-wrap: anywhere; margin-top: 2px; }
-#bar { position: fixed; left: 0; right: 0; bottom: 0; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px; display: flex; flex-direction: column; gap: 8px; }
-#bar .btns { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-#bar button { font: inherit; font-size: 14px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); border-radius: 6px; padding: 6px 12px; cursor: pointer; }
-#bar button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-#bar button:disabled { opacity: .4; cursor: not-allowed; }
-#bar button.primary kbd { background: transparent; color: inherit; border-color: rgba(255,255,255,.6); }
-#bar textarea { width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); resize: vertical; min-height: 60px; }
-#bar .confirm { font-size: 14px; }
-#bar .status { font-size: 13px; color: var(--dim); }
-#bar .status.ok { color: var(--ok); } #bar .status.err { color: var(--err); }
-.empty { padding: 40px 24px; color: var(--dim); }
-@media (max-width: 760px) {
-  header .keys, #bar kbd, #bar [data-act="up"], #bar [data-act="down"] { display: none; }
-  main { display: block; height: auto; }
-  #list { border-right: 0; max-height: 40vh; }
-  #detail { padding: 14px 16px 160px; border-top: 1px solid var(--line); }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.45 Inter, system-ui, -apple-system, sans-serif; }
+a { color: var(--link); } a:hover { color: #B9D2FF; }
+button { font-family: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; color: inherit; }
+button:focus-visible, a:focus-visible, textarea:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
+@keyframes glow { 0% { box-shadow: 0 0 0 0 rgba(240,162,75,.55) } 70% { box-shadow: 0 0 0 7px rgba(240,162,75,0) } 100% { box-shadow: 0 0 0 0 rgba(240,162,75,0) } }
+@keyframes rise { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: none } }
+@keyframes flow { from { background-position: 0 0 } to { background-position: 24px 0 } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; } }
+.you { animation: glow 2.2s infinite; }
+.rise { animation: rise .35s ease-out both; }
+.moving { background-image: repeating-linear-gradient(90deg, var(--blue) 0 6px, transparent 6px 12px) !important; animation: flow 1.2s linear infinite; }
+.ghost { border: 0; background: transparent; color: var(--dim); border-radius: 8px; }
+.ghost:hover { background: #26251F; color: var(--ink); }
+.mono { font-family: var(--mono); }
+.dim { color: var(--dim); }
+.page { min-height: 100vh; padding: 36px 40px 64px; }
+.wrap { max-width: 1320px; margin: 0 auto; display: flex; flex-direction: column; gap: 40px; }
+
+header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.crumb { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 13px; }
+.crumb b { font-family: var(--display); font-weight: 600; color: var(--ink); font-size: 15px; letter-spacing: .02em; }
+.crumb a { color: var(--dim); text-decoration: none; border-bottom: 1px dotted var(--muted); } .crumb a:hover { color: var(--ink); }
+.crumb .err { color: var(--err); }
+h1 { margin: 10px 0 0; font-family: var(--display); font-weight: 500; font-size: 40px; line-height: 1.1; letter-spacing: -.02em; text-wrap: balance; max-width: 820px; }
+h1 .sep { color: var(--dim); }
+.gauges { display: flex; gap: 28px; align-items: flex-end; }
+.gauge { display: flex; flex-direction: column; gap: 6px; min-width: 130px; font-size: 12px; color: var(--dim); }
+.cells { display: flex; gap: 3px; }
+.cell { width: 12px; height: 18px; border-radius: 3px; border: 1px solid var(--muted); }
+.cell.run { background: var(--ink); border-color: var(--ink); }
+.cell.park { background: var(--muted); }
+.cell.over { background: var(--amber); border-color: var(--amber); }
+.meter { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; width: 150px; }
+.meter i { display: block; height: 100%; background: var(--ink); }
+.meter i.hot { background: var(--amber); }
+.gauge .v { color: var(--ink); }
+
+.cols { display: flex; flex-wrap: wrap; gap: 40px; align-items: flex-start; }
+main { flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 44px; }
+aside { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.sec-h { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 12px; }
+h2 { margin: 0; font-family: var(--display); font-weight: 600; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; color: var(--dim); }
+h2.amber { color: var(--amber); }
+.sec-h .note { color: var(--dim); font-size: 13px; }
+
+/* Your call */
+.asks { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.ask { border-bottom: 1px solid var(--line); }
+.card { display: flex; flex-direction: column; gap: 16px; padding: 22px 0 24px; }
+.meta { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; color: var(--dim); font-size: 13px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); flex-shrink: 0; }
+.tag { font-family: var(--mono); font-size: 12px; color: var(--amber); }
+.q { font-family: var(--display); font-size: 24px; font-weight: 500; line-height: 1.25; letter-spacing: -.01em; max-width: 720px; text-wrap: pretty; overflow-wrap: anywhere; }
+.says { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 6px 16px; max-width: 720px; font-size: 14px; }
+.says > span:nth-child(odd) { color: var(--dim); }
+.says > span:nth-child(even) { color: var(--body); white-space: pre-wrap; overflow-wrap: anywhere; }
+.opts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.opt { min-height: 44px; padding: 0 18px; border-radius: 10px; font-size: 14px; font-weight: 600; background: transparent; color: var(--ink); border: 1px solid var(--muted); max-width: 100%; }
+.opt:hover { border-color: var(--dim); }
+.opt.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.opt.primary:hover { background: #fff; }
+.opt kbd, .say kbd { font: 11px var(--mono); opacity: .6; margin-left: 6px; }
+.later { min-height: 44px; padding: 0 14px; font-size: 14px; }
+.say { display: flex; gap: 8px; align-items: flex-end; max-width: 720px; }
+.say textarea { flex: 1; min-height: 44px; max-height: 220px; resize: none; font: 14px/1.45 Inter, system-ui, sans-serif; padding: 11px 12px; border-radius: 10px; border: 1px solid var(--muted); background: var(--well); color: var(--ink); }
+.say textarea::placeholder { color: var(--dim); }
+.say textarea:focus { border-color: var(--dim); outline: none; }
+.say button { min-height: 44px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--muted); background: transparent; color: var(--ink); font-weight: 600; font-size: 14px; }
+.say button:disabled { opacity: .35; cursor: default; }
+.hint { color: var(--dim); font-size: 12px; margin-top: -8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { font-size: 13px; padding: 6px 10px; border-radius: 8px; background: var(--well); color: var(--link); border: 0; text-align: left; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip:hover { background: #26251F; color: #B9D2FF; }
+.chip .k { color: var(--dim); font-size: 11px; margin-right: 6px; font-family: var(--mono); }
+.thumbs { display: flex; gap: 8px; flex-wrap: wrap; }
+.thumb { width: 120px; height: 76px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); background: #000; padding: 0; position: relative; }
+.thumb img, .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb .play { position: absolute; inset: auto 6px 6px auto; font: 10px var(--mono); background: rgba(0,0,0,.7); color: #fff; padding: 1px 5px; border-radius: 4px; }
+details.full summary { cursor: pointer; color: var(--dim); font-size: 13px; list-style: none; }
+details.full summary::before { content: '+ '; }
+details.full[open] summary::before { content: '− '; }
+details.full pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 Inter, system-ui, sans-serif; color: var(--body); background: var(--well); border-radius: 8px; padding: 12px 14px; margin: 8px 0 0; max-width: 720px; }
+.row { width: 100%; display: grid; grid-template-columns: 10px 76px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 16px 8px 16px 0; border: 0; background: transparent; color: var(--ink); text-align: left; font-size: 15px; border-radius: 6px; }
+.row:hover { background: var(--hover); }
+.row .t, .done .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .age { color: var(--dim); font-size: 13px; }
+.row.laterd .t { color: var(--dim); }
+.done { display: grid; grid-template-columns: 10px 76px minmax(0, 1fr) auto; gap: 14px; align-items: center; padding: 16px 0; color: var(--dim); font-size: 15px; }
+.done .tag { color: var(--dim); }
+.done b { color: var(--ink); font-weight: 500; }
+.done .err { color: var(--err); }
+.done button { min-height: 36px; padding: 0 10px; font-size: 13px; }
+.empty { padding: 22px 0; color: var(--dim); font-size: 15px; border-bottom: 1px solid var(--line); }
+
+/* Topics */
+.seg { display: flex; gap: 2px; background: var(--well); border-radius: 10px; padding: 3px; }
+.seg button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; background: transparent; color: var(--dim); }
+.seg button.on { background: #2E2C27; color: var(--ink); }
+.tgrid { display: grid; grid-template-columns: minmax(0, 1fr) 300px 84px 40px; gap: 20px; align-items: center; }
+.thead { padding: 0 0 8px; border-bottom: 1px solid var(--line); color: var(--dim); font-size: 11px; letter-spacing: .04em; }
+.stages { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.stages span { display: flex; justify-content: flex-end; }
+.stages span i { font-style: normal; transform: translateX(calc(50% - 6px)); white-space: nowrap; }
+h1 .nw { white-space: nowrap; }
+.stages span.y { color: var(--amber); }
+.topic { border-bottom: 1px solid var(--line); }
+.topic > .tgrid { padding: 14px 0; border-radius: 6px; }
+.topic > .tgrid:hover { background: var(--hover); }
+.topic.open > .tgrid { background: transparent; }
+.tbtn { display: flex; flex-direction: column; gap: 3px; min-width: 0; border: 0; background: transparent; color: var(--ink); text-align: left; padding: 0 0 0 4px; }
+.tbtn .tt { font-weight: 600; font-size: 15px; }
+.tbtn .tl { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.track { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); align-items: center; }
+.track > div { display: flex; align-items: center; height: 18px; }
+.track .ln { flex: 1; height: 2px; background: var(--muted); }
+.track .nd { width: 6px; height: 6px; flex-shrink: 0; border-radius: 50%; background: var(--muted); }
+.track .nd.here { width: 12px; height: 12px; box-shadow: 0 0 0 3px var(--bg); }
+.moved { text-align: right; color: var(--dim); font-size: 13px; font-family: var(--mono); }
+.x { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; }
+.deep { display: flex; flex-wrap: wrap; gap: 32px; padding: 4px 4px 26px; }
+.deep .l { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.deep .l p { margin: 0; color: var(--body); max-width: 460px; }
+.deep .r { flex: 2 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 14px; }
+.who-line { color: var(--dim); font-size: 12px; }
+.story { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.story li { display: grid; grid-template-columns: 92px 10px minmax(0, 1fr); gap: 12px; align-items: baseline; }
+.story .w { color: var(--dim); font-size: 12px; font-family: var(--mono); text-align: right; }
+.story li { align-items: start; }
+.story .w { padding-top: 1px; }
+.story .d { width: 7px; height: 7px; border-radius: 50%; margin-top: 7px; background: var(--blue); }
+.story .d.you { background: var(--amber); } .story .d.ok { background: var(--green); }
+.story .s { color: var(--body); overflow-wrap: anywhere; }
+.story .s b { font-weight: 600; color: var(--ink); } .story .s b.you { color: var(--amber); }
+.story .s a { color: var(--link); text-decoration: underline dotted; text-underline-offset: 3px; }
+.story .more { border: 0; background: none; color: var(--dim); font-size: 13px; padding: 0 0 0 114px; text-align: left; }
+.parked { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 4px 0; color: var(--dim); font-size: 13px; }
+.parked .n { color: var(--body); }
+.arch { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 20px; align-items: center; padding: 14px 4px; border-bottom: 1px solid var(--line); }
+.arch .t { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.arch .t span:first-child { font-weight: 600; }
+.arch .t span:last-child { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arch .c { color: var(--dim); font-size: 13px; }
+.arch button { min-height: 36px; padding: 0 12px; border: 1px solid var(--muted); background: transparent; color: var(--ink); border-radius: 8px; font-size: 13px; }
+.status { font-size: 13px; color: var(--dim); } .status.err { color: var(--err); } .status.ok { color: var(--green); }
+
+/* Routines */
+.routines { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.routines li { display: grid; grid-template-columns: 44px 14px minmax(0, 1fr); gap: 12px; align-items: start; padding: 14px 0; border-bottom: 1px solid var(--line); }
+.routines .tm { color: var(--dim); font-size: 12px; font-family: var(--mono); padding-top: 2px; line-height: 1.3; }
+.rdot { width: 8px; height: 8px; margin-top: 6px; border-radius: 50%; background: var(--amber); }
+.rdot.ok { background: transparent; border: 1.5px solid var(--green); } .rdot.look { background: var(--yellow); } .rdot.paused { background: var(--muted); }
+.rn { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.rn span:first-child { font-weight: 600; font-size: 14px; }
+.rtag { font-size: 11px; font-weight: 600; letter-spacing: .04em; white-space: nowrap; color: var(--amber); }
+.rtag.ok, .rtag.paused { color: var(--dim); } .rtag.look { color: var(--yellow); }
+.rres { color: var(--dim); font-size: 13px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; cursor: pointer; }
+.rres.all { -webkit-line-clamp: unset; }
+.quiet-t { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 10px; font-size: 13px; text-align: left; }
+.quiet-t span:last-child { color: var(--ink); }
+.quiet { display: flex; flex-direction: column; gap: 6px; padding: 0 10px; color: var(--dim); font-size: 12px; font-family: var(--mono); max-height: 360px; overflow-y: auto; }
+.rsum { display: none; }
+
+/* Side panel */
+.scrim { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 20; }
+.panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(760px, 56vw); background: #171614; border-left: 1px solid var(--line); z-index: 21; display: flex; flex-direction: column; animation: rise .25s ease-out both; }
+.ph { display: flex; align-items: center; gap: 12px; padding: 14px 16px 14px 22px; border-bottom: 1px solid var(--line); }
+.ph .pt { flex: 1; min-width: 0; font-family: var(--display); font-weight: 500; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ph a { font-size: 13px; white-space: nowrap; }
+.pb { flex: 1; overflow: auto; padding: 20px 22px 40px; }
+.pb.flush { padding: 0; overflow: hidden; }
+.pb iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.gal-main { display: flex; flex-direction: column; gap: 10px; }
+.gal-main img, .gal-main video { width: 100%; max-height: 68vh; object-fit: contain; background: #000; border-radius: 8px; }
+.gal-cap { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); font-size: 12px; font-family: var(--mono); overflow-wrap: anywhere; }
+.gal-nav { display: flex; gap: 8px; }
+.gal-nav button { min-height: 36px; padding: 0 12px; border: 1px solid var(--muted); background: transparent; border-radius: 8px; font-size: 13px; }
+.gal-strip { display: flex; gap: 8px; overflow-x: auto; padding: 12px 0 4px; }
+.gal-strip .thumb.on { outline: 2px solid var(--amber); outline-offset: 1px; }
+.md { color: var(--body); font-size: 14px; line-height: 1.6; max-width: 72ch; overflow-wrap: anywhere; }
+.md h1, .md h2, .md h3, .md h4 { color: var(--ink); font-family: var(--display); font-weight: 600; letter-spacing: -.01em; text-transform: none; margin: 1.4em 0 .5em; line-height: 1.25; }
+.md h1 { font-size: 24px; margin-top: 0; } .md h2 { font-size: 19px; } .md h3 { font-size: 16px; } .md h4 { font-size: 14px; }
+.md code { font-family: var(--mono); font-size: 12.5px; background: var(--well); padding: 1px 5px; border-radius: 4px; }
+.md pre { background: var(--well); border-radius: 8px; padding: 12px 14px; overflow-x: auto; }
+.md pre code { background: none; padding: 0; }
+.md blockquote { margin: 0; padding: 2px 14px; border-left: 3px solid var(--muted); color: var(--dim); }
+.md table { border-collapse: collapse; font-size: 13px; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; vertical-align: top; }
+.md th { color: var(--ink); background: var(--well); }
+.md td, .md th { overflow-wrap: normal; }
+.md table code { white-space: nowrap; }
+.md hr { border: 0; border-top: 1px solid var(--line); margin: 1.5em 0; }
+.md ul, .md ol { padding-left: 1.4em; }
+.ext { display: flex; flex-direction: column; gap: 14px; align-items: flex-start; color: var(--body); }
+.ext .u { font-family: var(--mono); font-size: 13px; color: var(--dim); overflow-wrap: anywhere; }
+.ext a.btn { display: inline-flex; align-items: center; min-height: 44px; padding: 0 18px; border-radius: 10px; background: var(--ink); color: var(--bg); font-weight: 600; text-decoration: none; }
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); background: #26251F; color: var(--ink); border: 1px solid var(--muted); border-radius: 10px; padding: 10px 14px; display: flex; gap: 14px; align-items: center; z-index: 30; font-size: 14px; max-width: calc(100vw - 32px); }
+.toast button { border: 0; background: none; color: var(--amber); font-weight: 600; font-size: 14px; }
+.keys { color: var(--dim); font-size: 12px; }
+.keys kbd { font: 11px var(--mono); border: 1px solid var(--muted); border-radius: 4px; padding: 0 4px; }
+
+@media (max-width: 1100px) { .tgrid { grid-template-columns: minmax(0, 1fr) 220px 64px 40px; gap: 14px; } }
+@media (max-width: 640px) {
+  .page { padding: 24px 18px 56px; }
+  .wrap { gap: 28px; }
+  header { flex-direction: column; align-items: stretch; gap: 16px; }
+  h1 { font-size: 28px; line-height: 1.15; margin-top: 8px; }
+  h1 .sep.first { display: none; }
+  h1 .rest { display: block; color: var(--dim); }
+  .crumb .day { display: none; }
+  .gauges { gap: 20px; justify-content: space-between; }
+  .gauge { min-width: 0; }
+  .meter { width: 120px; }
+  .cols { gap: 28px; }
+  main { gap: 30px; flex-basis: 100%; }
+  .q { font-size: 22px; }
+  .says { grid-template-columns: 1fr; gap: 2px; }
+  .says > span:nth-child(odd) { margin-top: 6px; font-size: 12px; }
+  .opts .opt { flex: 1 1 140px; min-height: 48px; font-size: 15px; }
+  .later { flex: 0 0 auto; }
+  .row, .done { grid-template-columns: 8px 56px minmax(0, 1fr) auto; gap: 10px; padding: 14px 0; }
+  .tag { font-size: 11px; }
+  .thead { display: none; }
+  .tgrid { grid-template-columns: minmax(0, 1fr) 84px 36px; gap: 12px; }
+  .tgrid .moved { display: none; }
+  .track .nd { width: 5px; height: 5px; } .track .nd.here { width: 10px; height: 10px; }
+  .tbtn .tl { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .story li { grid-template-columns: 64px 8px minmax(0, 1fr); gap: 8px; }
+  .story .w { font-size: 11px; }
+  .story .more { padding-left: 80px; }
+  .deep { gap: 20px; }
+  .say { flex-direction: column; align-items: stretch; }
+  .panel { width: 100vw; border-left: 0; }
+  .keys { display: none; }
+  aside .routines, aside .rhead { display: none; }
+  aside.showall .routines, aside.showall .rhead { display: flex; }
+  .rsum { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); font-size: 12px; border: 0; border-top: 1px solid var(--line); background: none; padding: 12px 0 0; text-align: left; }
+  .rsum span:last-child { color: var(--ink); }
 }
 </style>
 </head>
 <body>
-<header><h1>orch queue</h1><a class="tab" href="/art">Art progress</a><span class="meta" id="meta">loading…</span>
-<span class="keys"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> accept · <kbd>r</kbd> reject · <kbd>e</kbd> edit · <kbd>Esc</kbd> cancel</span></header>
-<main><nav id="list"></nav><section id="detail"></section></main>
-<div id="bar"></div>
+<div class="page"><div class="wrap">
+  <header>
+    <div>
+      <div class="crumb"><b>orch</b><span aria-hidden="true">/</span><span id="now"></span><a href="/art">Art progress</a><span id="conn"></span></div>
+      <h1 id="headline">Loading…</h1>
+    </div>
+    <div class="gauges" id="gauges"></div>
+  </header>
+  <div class="cols">
+    <main>
+      <section aria-labelledby="h-you">
+        <div class="sec-h" style="margin-bottom:14px"><h2 id="h-you" class="amber">Your call</h2><span class="note">One answer each. orch takes it to the session. <span class="keys"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> orch's pick · <kbd>r</kbd> reply · <kbd>l</kbd> later</span></span></div>
+        <div class="asks" id="asks"></div>
+      </section>
+      <section aria-labelledby="h-topics">
+        <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
+        <div id="topics"></div>
+      </section>
+    </main>
+    <aside id="aside" aria-labelledby="h-routines">
+      <button class="rsum" id="rsum"></button>
+      <div class="sec-h rhead"><h2 id="h-routines">Routines</h2><span class="note" id="next"></span></div>
+      <ol class="routines" id="routines"></ol>
+      <button class="ghost quiet-t" id="quietT" aria-expanded="false"></button>
+      <div class="quiet" id="quiet" hidden></div>
+    </aside>
+  </div>
+</div></div>
+<div id="overlay"></div>
+<div id="toast"></div>
 <script>
-const LABEL = { decision: 'decision', blocked: 'blocked', question: 'worker asks', idea: 'idea ask', merge: 'merge', deploy: 'deploy' };
-let pinned = null, items = [], sel = 0, mode = null, draft = '', status = { text: '', cls: '' }, busy = false, selKey = null;
+const STAGES = ['new', 'plan', 'build', 'check', 'you', 'shipped'];
+const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
+const UNDO_MS = 6000;
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const base = p => p.split('/').pop();
-const cur = () => items[sel];
-// Ledger times come as local "YYYY-MM-DD HH:MM" (decisions, log) or ISO UTC (feed, ideas); show both as local.
+const base = p => String(p).split('/').pop();
+const isMedia = u => /\.(png|jpe?g|gif|webp|mp4|webm|mov)$/i.test(u);
+const isVideo = u => /\.(mp4|webm|mov)$/i.test(u);
+const isDoc = u => /^\//.test(u) && /\.(md|markdown|txt)$/i.test(u);
 const pad = n => String(n).padStart(2, '0');
-const local = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const when = s => !s ? '' : /T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? local(new Date(s)) : s.slice(0, 16);
+// Ledger times are local "YYYY-MM-DD HH:MM" (log, decisions, topics) or ISO UTC (feed, ideas).
+const toDate = s => !s ? null : /T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? new Date(s) : new Date(s.replace(' ', 'T'));
+function age(s) {
+  const d = toDate(s); if (!d || isNaN(d)) return '';
+  const m = Math.max(0, Math.round((Date.now() - d) / 60000));
+  return m < 2 ? 'now' : m < 60 ? `${m} min` : m < 36 * 60 ? `${Math.round(m / 60)} h` : `${Math.round(m / 1440)} d`;
+}
+function shortWhen(s, prev) {
+  const d = toDate(s); if (!d || isNaN(d)) return s;
+  const day = `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`, time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  const today = new Date().toDateString() === d.toDateString();
+  const sameAsPrev = prev && toDate(prev)?.toDateString() === d.toDateString();
+  return today || sameAsPrev ? time : `${day} ${time}`;
+}
+
+const S = {
+  data: null, focus: null, view: 'now', open: null, quiet: false, routinesAll: false,
+  drafts: {}, later: new Set(JSON.parse(localStorage.getItem('orch.later') || '[]')),
+  pending: {}, // key -> { label, until, timer, error }
+  storyAll: {}, sentLocal: {},
+  panel: null, toast: null,
+};
+const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
 async function load() {
   try {
-    const r = await fetch('/api/queue', { cache: 'no-store' });
-    const d = await r.json();
-    items = d.items;
-    const i = items.findIndex(x => x.key === selKey);
-    // While an answer is open the selection stays on the pinned item, even when it moved or left; nothing reselects.
-    if (pinned) sel = i;
-    else { sel = i >= 0 ? i : Math.min(sel, Math.max(0, items.length - 1)); selKey = cur()?.key ?? null; }
-    const open = items.filter(x => !x.sent).length;
-    $('meta').textContent = `${open} waiting${items.length > open ? `, ${items.length - open} sent` : ''} · updated ${when(d.at).slice(11)}`;
-    renderList(); if (!mode) renderDetail(); renderBar();
-  } catch (e) { $('meta').textContent = `cannot reach the queue server: ${e.message}`; }
+    const r = await fetch('/api/cockpit', { cache: 'no-store' });
+    if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+    S.data = await r.json();
+    $('conn').textContent = '';
+    for (const k of [...S.later]) if (!S.data.asks.some(a => a.key === k)) S.later.delete(k);
+    saveLater();
+    render();
+  } catch (e) { $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(e.message)}</span>`; }
 }
 
-function renderList() {
-  $('list').innerHTML = items.length ? items.map((x, i) => `
-    <button class="row${i === sel ? ' sel' : ''}${x.sent ? ' sent' : ''}" data-i="${i}">
-      <span class="t"><span class="tag" style="color:var(--${x.kind})">${LABEL[x.kind]}</span>${esc(x.title)}</span>
-      <span class="s">${esc(x.who)}${x.since ? ` · ${esc(when(x.since))}` : ''}${x.sent ? ` · sent ${esc(x.sent.at)}` : ''}</span>
-    </button>`).join('') : '<div class="empty">Nothing waits on you.</div>';
+// The asks as the page shows them: open ones (Later at the end), then those on their way or sent.
+function askState() {
+  const asks = S.data.asks;
+  const done = a => a.sent || S.pending[a.key] || S.sentLocal[a.key];
+  const open = asks.filter(a => !done(a));
+  const ordered = [...open.filter(a => !S.later.has(a.key)), ...open.filter(a => S.later.has(a.key))];
+  if (!ordered.some(a => a.key === S.focus)) S.focus = ordered[0]?.key ?? null;
+  return { ordered, done: asks.filter(done) };
 }
 
-let shown = '';
-// The poll calls this every 5 s; rewriting the same item would reload its images, restart clips and lose the scroll.
-function renderDetail() {
-  const x = cur();
-  const sig = JSON.stringify(x ?? null);
-  if (sig === shown) return;
-  shown = sig;
-  if (!x) { $('detail').innerHTML = ''; return; }
-  const media = x.media.map(p => {
-    const u = `/media?p=${encodeURIComponent(p)}`;
-    return /\.(mp4|webm|mov)$/i.test(p)
-      ? `<div><video src="${u}" controls muted playsinline preload="metadata"></video><div class="cap">${esc(base(p))}</div></div>`
-      : `<div><a href="${u}" target="_blank"><img src="${u}" alt="${esc(base(p))}"></a><div class="cap">${esc(base(p))}</div></div>`;
-  }).join('');
-  const links = [...x.links.map(l => `<a href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)}</a>`),
-    ...x.docs.map(p => `<a href="/doc?p=${encodeURIComponent(p)}" target="_blank">${esc(base(p))}</a>`)].join('');
-  $('detail').innerHTML = `
-    <span class="tag" style="color:var(--${x.kind})">${LABEL[x.kind]}</span>
-    <h2>${esc(x.title)}</h2>
-    <div class="who">${esc(x.who)}${x.since ? ` · ${esc(when(x.since))}` : ''}</div>
-    ${x.recommendation ? `<div class="rec"><b>Recommendation</b>${esc(x.recommendation)}</div>` : ''}
-    ${links ? `<div class="links">${links}</div>` : ''}
-    ${x.detail && x.detail.length < 400 ? `<div class="text">${esc(x.detail)}</div>` : ''}
-    ${media ? `<div class="media">${media}</div>` : ''}
-    ${x.detail && x.detail.length >= 400 ? `<div class="text">${esc(x.detail)}</div>` : ''}`;
-  $('detail').scrollTop = 0;
+function render() {
+  if (!S.data) return;
+  const typing = document.activeElement?.tagName === 'TEXTAREA' ? { id: document.activeElement.id, s: document.activeElement.selectionStart, e: document.activeElement.selectionEnd } : null;
+  renderHeader(); renderAsks(); renderTopics(); renderAside();
+  if (typing) { const t = $(typing.id); if (t) { t.focus(); t.setSelectionRange(typing.s, typing.e); } }
+  document.querySelectorAll('textarea').forEach(grow);
 }
 
-// What became of the pinned item since its answer was opened; the server refuses the send in both cases.
-function staleNote() {
-  if (!pinned) return '';
-  const live = items.find(y => y.key === pinned.key);
-  return !live ? 'This item left the queue since you opened it. Nothing will be sent; press Esc.'
-    : live.rev !== pinned.rev ? 'This item changed since you opened it. Press Esc and look again.' : '';
+function renderHeader() {
+  const d = S.data, now = new Date();
+  $('now').innerHTML = `<span class="day">${now.toLocaleDateString('en-GB', { weekday: 'long' })} </span>${now.getDate()} ${now.toLocaleDateString('en-GB', { month: 'long' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+  const n = askState().ordered.length;
+  const moving = d.topics.filter(t => ['new', 'plan', 'build', 'check'].includes(t.stage)).length;
+  const run = d.workers.running.length;
+  const calls = n === 0 ? 'Nothing needs you' : n === 1 ? '1 call is yours' : `${n} calls are yours`;
+  const topics = moving === 1 ? '1 topic moving' : `${moving} topics moving`;
+  const runs = run === 0 ? '<span class="dim">nothing running</span>' : `${run} running`;
+  $('headline').innerHTML = `<span class="nw" style="color:${n ? 'var(--amber)' : 'var(--ink)'}">${calls}</span> <span class="sep first">·</span><span class="rest"> <span class="nw">${topics}</span> <span class="sep">·</span> <span class="nw">${runs}</span></span>`;
+  const w = d.workers, cells = [];
+  for (let i = 0; i < Math.max(w.cap, w.running.length + w.parked.length); i++)
+    cells.push(`<span class="cell ${i < w.running.length ? (i >= w.cap ? 'over' : 'run') : i < w.running.length + w.parked.length ? 'park' : ''}"></span>`);
+  const seat = d.seats.find(s => s.active) ?? [...d.seats].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
+  const week = seat?.week ?? null;
+  $('gauges').innerHTML = `
+    <div class="gauge"><span>Workers</span><div class="cells" aria-label="${w.running.length} of ${w.cap} workers running, ${w.parked.length} parked" title="${esc([...w.running.map(x => `${x} running`), ...w.parked.map(x => `${x} parked`)].join('\n'))}">${cells.join('')}</div>
+      <span><span class="v">${w.running.length}</span> running · ${w.parked.length} parked</span></div>
+    ${seat ? `<div class="gauge"><span>Claude week${d.seats.length > 1 ? ` · ${esc(seat.name)}` : ''}</span><div class="meter"><i class="${week >= 80 ? 'hot' : ''}" style="width:${Math.min(100, week ?? 0)}%"></i></div>
+      <span><span class="v">${week ?? '?'} %</span> · 5h window ${seat.fiveHour ?? '?'} %</span></div>` : ''}`;
 }
 
-function renderBar() {
-  paintBar();
-  $('bar').querySelector('[data-act="send"]')?.toggleAttribute('disabled', !!staleNote());
+function why(a) {
+  if (a.kind === 'decision') { const m = a.detail.match(/^Stakes: (.*)$/m); return m ? m[1] : ''; }
+  return a.kind === 'merge' ? a.detail.split('\n')[0].slice(0, 220) : '';
 }
-function paintBar() {
-  const x = pinned ?? cur();
-  const stale = staleNote();
-  const st = stale ? `<span class="status err">${esc(stale)}</span>` : status.text ? `<span class="status ${status.cls}">${esc(status.text)}</span>` : '';
-  if (!x) { $('bar').innerHTML = `<div class="btns">${st}</div>`; return; }
-  if (mode === 'accept') {
-    $('bar').innerHTML = `<div class="confirm">Send to orch: <b>${esc(x.answers.accept)}</b></div>
-      <div class="btns"><button class="primary" data-act="send">Send <kbd>a</kbd>/<kbd>Enter</kbd></button><button data-act="cancel">Cancel <kbd>Esc</kbd></button>${st}</div>`;
-    return;
-  }
-  if (mode === 'reject' || mode === 'edit') {
-    if (!$('answer')) {
-      $('bar').innerHTML = `<textarea id="answer" rows="2"></textarea>
-        <div class="btns"><button class="primary" data-act="send">Send <kbd>Enter</kbd></button><button data-act="cancel">Cancel <kbd>Esc</kbd></button><span id="st"></span></div>`;
-      const t = $('answer'); t.value = draft; t.focus(); t.setSelectionRange(t.value.length, t.value.length);
-      t.addEventListener('input', () => { draft = t.value; });
+function tagOf(a) { return a.kind === 'decision' ? a.key : ({ blocked: 'BLOCKED', question: 'ASKS', idea: 'IDEA', merge: 'MERGE', deploy: 'DEPLOY' })[a.kind]; }
+function question(a) {
+  if (a.kind === 'decision') return a.title.replace(/^D-\d+: /, '');
+  if (a.kind === 'question') return (a.detail.split('\n').filter(Boolean).find(l => /\?\s*$/.test(l)) || a.detail.split('\n')[0] || a.title).slice(0, 240);
+  return a.title;
+}
+
+function docLabel(p) {
+  const f = base(p).replace(/\.md$/, '');
+  return p.includes('/briefs/') ? `brief ${f}` : p.includes('/reviews/') ? `review ${f.replace(/^\d{4}-\d\d-\d\d-/, '')}` : p.includes('/ideas/') ? `dossier ${p.split('/').at(-2)}` : f;
+}
+function linkChips(links, docs, ctx) {
+  return [...links.map(l => ({ label: l.label, url: l.url })), ...docs.map(p => ({ label: docLabel(p), url: p }))]
+    .map(l => `<button class="chip" data-open="${esc(l.url)}" data-label="${esc(l.label)}" data-ctx="${esc(ctx)}"><span class="k">${kindOf(l.url)}</span>${esc(l.label)}</button>`).join('');
+}
+function kindOf(u) {
+  if (/github\.com\/[^/]+\/[^/]+\/pull\/\d+/.test(u)) return 'PR';
+  if (isMedia(u)) return isVideo(u) ? 'CLIP' : 'IMG';
+  if (isDoc(u)) return 'DOC';
+  if (/^https?:\/\/(localhost|127\.|100\.|[^/]*\.ts\.net)/.test(u)) return 'LIVE';
+  return 'LINK';
+}
+function thumbs(media, ctx) {
+  return media.map((p, i) => `<button class="thumb" data-gal="${esc(ctx)}" data-i="${i}" aria-label="${esc(base(p))}">${isVideo(p)
+    ? `<video src="/media?p=${encodeURIComponent(p)}#t=0.5" muted preload="metadata" playsinline></video><span class="play">CLIP</span>`
+    : `<img src="/media?p=${encodeURIComponent(p)}" alt="" loading="lazy">`}</button>`).join('');
+}
+
+let asksSig = '';
+function renderAsks() {
+  const { ordered, done } = askState();
+  const sig = JSON.stringify([ordered.map(a => [a.key, a.rev, a.topic?.id]), done.map(a => [a.key, a.sent, S.pending[a.key] && [S.pending[a.key].error, Math.ceil((S.pending[a.key].until - Date.now()) / 1000)], S.sentLocal[a.key]]), S.focus, [...S.later], Math.floor(Date.now() / 60000)]);
+  if (sig === asksSig) return;
+  asksSig = sig;
+  const html = [];
+  if (!ordered.length) html.push(`<div class="empty">Nothing waits on you.</div>`);
+  for (const a of ordered) {
+    const tag = tagOf(a), topic = a.topic?.title ?? a.who;
+    if (a.key !== S.focus) {
+      html.push(`<div class="ask"><button class="row${S.later.has(a.key) ? ' laterd' : ''}" data-focus="${esc(a.key)}"><span class="dot"></span><span class="tag">${esc(tag)}</span><span class="t">${esc(question(a))}</span><span class="age">${S.later.has(a.key) ? 'later · ' : ''}${esc(age(a.since))}</span></button></div>`);
+      continue;
     }
-    $('st').innerHTML = st;
+    const w = why(a);
+    const id = `say-${btoa(unescape(encodeURIComponent(a.key))).replace(/[^a-z0-9]/gi, '')}`;
+    html.push(`<div class="ask"><div class="card rise">
+      <div class="meta"><span class="dot you"></span><span class="tag">${esc(tag)}</span><span>${esc(topic)}</span><span aria-hidden="true">·</span><span>${esc(age(a.since))}</span></div>
+      <div class="q">${esc(question(a))}</div>
+      ${a.recommendation || w ? `<div class="says">${a.recommendation ? `<span>orch says</span><span>${esc(a.recommendation)}</span>` : ''}${w ? `<span>Why</span><span>${esc(w)}</span>` : ''}</div>` : ''}
+      ${a.links.length || a.docs.length ? `<div class="chips">${linkChips(a.links, a.docs, 'ask:' + a.key)}</div>` : ''}
+      ${a.media.length ? `<div class="thumbs">${thumbs(a.media, 'ask:' + a.key)}</div>` : ''}
+      ${a.detail ? `<details class="full"><summary>Everything ${a.kind === 'decision' ? 'in ' + esc(a.key) : 'it said'}</summary><pre>${esc(a.detail)}</pre></details>` : ''}
+      <div class="opts">${a.answers.options.map((o, i) => `<button class="opt${i === 0 ? ' primary' : ''}" data-pick="${i}" title="${esc(o.text)}">${esc(o.label)}${i === 0 ? '<kbd>a</kbd>' : ''}</button>`).join('')}
+        <button class="ghost later" data-later="${esc(a.key)}">Later</button></div>
+      <div class="say"><textarea id="${id}" data-say="${esc(a.key)}" rows="1" placeholder="Reply in your words">${esc(S.drafts[a.key] ?? '')}</textarea><button data-send="${esc(a.key)}" ${S.drafts[a.key]?.trim() ? '' : 'disabled'}>Send</button></div>
+      <div class="hint">Enter sends, Shift+Enter is a new line. Goes to orch as your words for ${esc(tag)}.</div>
+    </div></div>`);
+  }
+  for (const a of done) {
+    const p = S.pending[a.key], sent = a.sent || S.sentLocal[a.key];
+    const what = p ? p.label : sent ? labelFor(a, sent.text) : '';
+    html.push(`<div class="ask"><div class="done rise">
+      <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="${p?.error ? 'var(--err)' : '#5CC48A'}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      <span class="tag">${esc(tagOf(a))}</span>
+      <span class="t">${p?.error ? `<span class="err">Not sent: ${esc(p.error)}</span> ` : ''}<b>${esc(what)}</b> ${p && !p.error ? `sending in ${Math.max(1, Math.ceil((p.until - Date.now()) / 1000))} s.` : p?.error ? '' : `sent${sent?.at ? ' ' + esc(sent.at) : ''}.`} ${esc(question(a))}</span>
+      ${p ? `<button class="ghost" data-undo="${esc(a.key)}">${p.error ? 'Back' : 'Undo'}</button>` : '<span></span>'}
+    </div></div>`);
+  }
+  $('asks').innerHTML = html.join('');
+}
+function labelFor(a, text) {
+  const o = a.answers.options.find(o => o.text === text);
+  if (o) return o.label;
+  const m = String(text).match(/Lucas wrote: "([\s\S]*)"$/);
+  return m ? `“${m[1].length > 60 ? m[1].slice(0, 59) + '…' : m[1]}”` : String(text).slice(0, 60);
+}
+
+// An answer waits UNDO_MS before it goes out, so Undo can take it back; the server still refuses a stale or double one.
+function answer(a, body, label) {
+  if (S.pending[a.key]) return;
+  const key = a.key;
+  const p = S.pending[key] = { label, until: Date.now() + UNDO_MS };
+  p.timer = setTimeout(async () => {
+    try {
+      const r = await fetch('/api/answer', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key, rev: a.rev, ...body }) });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.statusText);
+      S.sentLocal[key] = { text: body.text ?? `Lucas wrote: "${body.say}"`, at: new Date().toTimeString().slice(0, 5) };
+      delete S.pending[key]; delete S.drafts[key];
+    } catch (e) { p.error = e.message; }
+    asksSig = ''; render(); load();
+  }, UNDO_MS);
+  const next = askState().ordered.find(x => x.key !== key && !S.later.has(x.key));
+  S.focus = next?.key ?? null;
+  asksSig = ''; render();
+}
+function undo(key) {
+  const p = S.pending[key]; if (!p) return;
+  clearTimeout(p.timer); delete S.pending[key];
+  S.focus = key; asksSig = ''; render();
+  document.querySelector(`[data-say="${CSS.escape(key)}"]`)?.focus();
+}
+function later(key) {
+  S.later.add(key); saveLater();
+  const next = askState().ordered.find(x => x.key !== key && !S.later.has(x.key));
+  S.focus = next?.key ?? key; asksSig = ''; render();
+}
+
+let topicsSig = '';
+function renderTopics() {
+  const d = S.data;
+  $('views').innerHTML = `<button class="${S.view === 'now' ? 'on' : ''}" data-view="now">In motion</button><button class="${S.view === 'archive' ? 'on' : ''}" data-view="archive">Archive ${d.archive.length}</button>`;
+  const sig = JSON.stringify([S.view, S.open, d.topics, d.archive.map(t => [t.id, t.closed]), d.workers.parked, S.storyAll, S.tellStatus, Math.floor(Date.now() / 60000)]);
+  if (sig === topicsSig) return;
+  topicsSig = sig;
+  if (S.view === 'archive') {
+    $('topics').innerHTML = d.archive.length ? `<div style="border-top:1px solid var(--line)">${d.archive.map(t => `
+      <div class="arch rise"><div class="t"><span>${esc(t.title)}</span><span>${esc(t.line)}</span></div><span class="c">closed ${esc(age(t.closed) === 'now' ? 'just now' : age(t.closed) + ' ago')}</span><button data-reopen="${esc(t.id)}">Reopen</button></div>`).join('')}</div>`
+      : `<div class="empty" style="border-top:1px solid var(--line)">Nothing closed yet. × on a topic puts it here.</div>`;
     return;
   }
-  $('bar').innerHTML = `<div class="btns">
-    <button data-act="accept" class="primary">Accept <kbd>a</kbd></button>
-    <button data-act="reject">Reject <kbd>r</kbd></button>
-    <button data-act="edit">Edit <kbd>e</kbd></button>
-    <button data-act="up">↑ <kbd>k</kbd></button><button data-act="down">↓ <kbd>j</kbd></button>
-    ${x.sent ? `<span class="status">sent ${esc(x.sent.at)}: ${esc(x.sent.text)}</span>` : st}</div>`;
+  const rows = d.topics.map(t => {
+    const open = S.open === t.id;
+    return `<div class="topic${open ? ' open' : ''}">
+      <div class="tgrid">
+        <button class="tbtn" data-topic="${esc(t.id)}" aria-expanded="${open}"><span class="tt">${esc(t.title)}</span><span class="tl">${esc(t.line || lastWords(t))}</span></button>
+        ${track(t)}
+        <span class="moved">${esc(age(t.moved))}</span>
+        <button class="ghost x" data-close="${esc(t.id)}" aria-label="Close topic ${esc(t.title)}" title="Close: to the archive"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button>
+      </div>
+      ${open ? deep(t) : ''}
+    </div>`;
+  }).join('');
+  $('topics').innerHTML = `<div class="tgrid thead" aria-hidden="true"><span></span><div class="stages">${STAGES.map(s => `<span class="${s === 'you' ? 'y' : ''}"><i>${STAGE_LABEL[s]}</i></span>`).join('')}</div><span style="text-align:right">Moved</span><span></span></div>
+    ${rows || `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>`}
+    ${d.workers.parked.length ? `<div class="parked"><span>Parked</span><span class="n">${esc(d.workers.parked.join(', '))}</span><span>kept, not running</span></div>` : ''}`;
+}
+function lastWords(t) { const e = t.events.at(-1); return e ? `${e.who === 'you' ? 'You' : e.who}: ${e.text}` : ''; }
+function track(t) {
+  const at = STAGES.indexOf(t.stage);
+  const col = t.stage === 'you' ? 'var(--amber)' : t.stage === 'shipped' ? 'var(--green)' : 'var(--blue)';
+  return `<div class="track" aria-label="Stage: ${STAGE_LABEL[t.stage]}">${STAGES.map((_, i) => {
+    const here = i === at, done = i < at, moving = here && t.live && (t.stage === 'build' || t.stage === 'check');
+    const ln = i === 0 ? 'visibility:hidden' : (i <= at && !moving) ? `background:${col}` : '';
+    const nd = here || done ? `background:${col}` : '';
+    return `<div><span class="ln${moving ? ' moving' : ''}" style="${ln}"></span><span class="nd${here ? ' here' : ''}${here && t.stage === 'you' ? ' you' : ''}" style="${nd}"></span></div>`;
+  }).join('')}</div>`;
+}
+function deep(t) {
+  const all = S.storyAll[t.id];
+  const evs = t.events;
+  const shown = all ? evs : evs.slice(-8);
+  let prev = null;
+  const story = shown.map(e => {
+    const w = shortWhen(e.ts, prev); prev = e.ts;
+    const cls = e.who === 'you' ? 'you' : e.stage === 'shipped' || /all passed|merged/.test(e.text) ? 'ok' : '';
+    const text = e.ref ? `<a href="${esc(e.ref)}" data-open="${esc(e.ref)}" data-label="${esc(e.text.slice(0, 60))}" data-ctx="topic:${esc(t.id)}">${esc(e.text)}</a>` : esc(e.text);
+    return `<li><span class="w">${esc(w)}</span><span class="d ${cls}"></span><span class="s"><b class="${e.who === 'you' ? 'you' : ''}">${esc(e.who === 'you' ? 'You' : e.who)}</b> ${text}</span></li>`;
+  }).join('');
+  const workers = t.workers.length ? `<div class="who-line">Workers: ${esc(t.workers.join(', '))}${t.decisions.length ? ` · Decisions: ${esc(t.decisions.join(', '))}` : ''}</div>` : t.decisions.length ? `<div class="who-line">Decisions: ${esc(t.decisions.join(', '))}</div>` : '';
+  // Reviews open from their timeline entry; the chips carry links, decisions and briefs.
+  const docs = t.docs.filter(p => !t.links.some(l => l.url === p) && !p.includes('/reviews/'));
+  const st = S.tellStatus?.[t.id];
+  return `<div class="deep rise">
+    <div class="l">
+      ${t.summary ? `<p>${esc(t.summary)}</p>` : ''}
+      ${t.links.length || docs.length ? `<div class="chips">${linkChips(t.links.filter(l => !isMedia(l.url)), docs, 'topic:' + t.id)}</div>` : ''}
+      ${t.media.length ? `<div class="thumbs">${thumbs(t.media.slice(0, 8), 'topic:' + t.id)}${t.media.length > 8 ? `<button class="chip" data-gal="topic:${esc(t.id)}" data-i="8">+${t.media.length - 8} more</button>` : ''}</div>` : ''}
+      ${workers}
+      <div class="say"><textarea id="tell-${esc(t.id)}" data-tell="${esc(t.id)}" rows="1" placeholder="Tell orch about this topic">${esc(S.drafts['tell:' + t.id] ?? '')}</textarea><button data-tellsend="${esc(t.id)}" ${S.drafts['tell:' + t.id]?.trim() ? '' : 'disabled'}>Send</button></div>
+      ${st ? `<span class="status ${st.cls}">${esc(st.text)}</span>` : ''}
+    </div>
+    <div class="r">
+      ${evs.length ? `<ol class="story">${shown.length < evs.length ? `<li style="display:block"><button class="more" data-storyall="${esc(t.id)}">${evs.length - shown.length} earlier</button></li>` : ''}${story}</ol>` : '<span class="dim">No events yet.</span>'}
+    </div>
+  </div>`;
 }
 
-function move(d) {
-  if (mode || !items.length) return;
-  sel = Math.max(0, Math.min(items.length - 1, sel + d)); selKey = cur().key; status = { text: '', cls: '' };
-  renderList(); renderDetail(); renderBar();
-  $('list').querySelector('.sel')?.scrollIntoView({ block: 'nearest' });
-}
-function start(m) {
-  const x = cur(); if (!x || busy || x.sent) return;
-  // The answer is bound to this item as it was when opened: its key and its revision.
-  pinned = x; selKey = x.key;
-  mode = m; status = { text: '', cls: '' };
-  draft = m === 'reject' ? x.answers.reject : m === 'edit' ? x.answers.edit : '';
-  renderBar();
-}
-function cancel() {
-  mode = null; draft = ''; pinned = null;
-  const i = items.findIndex(x => x.key === selKey);
-  sel = i >= 0 ? i : Math.min(Math.max(sel, 0), Math.max(0, items.length - 1)); selKey = cur()?.key ?? null;
-  renderList(); renderBar(); renderDetail();
+function renderAside() {
+  const d = S.data, r = d.routines;
+  $('next').innerHTML = r.next ? `next <span style="color:var(--ink)">${esc(r.next.name)} ${esc(shortWhen(r.next.at))}</span>` : '';
+  $('routines').innerHTML = r.rows.map(x => `<li><span class="tm">${esc(shortWhen(x.at)).replace(' ', '<br>')}</span><span class="rdot ${x.kind}"></span>
+    <div style="min-width:0;display:flex;flex-direction:column;gap:2px"><div class="rn"><span>${esc(x.name)}</span><span class="rtag ${x.kind}">${esc(x.label)}</span></div><span class="rres${S.routinesAll ? ' all' : ''}" data-rall="1">${esc(x.result)}</span></div></li>`).join('')
+    || '<li style="display:block;color:var(--dim)">No routine has run yet.</li>';
+  const ok = r.rows.filter(x => x.kind === 'ok').length, look = r.rows.filter(x => x.kind !== 'ok' && x.kind !== 'paused').length;
+  $('rsum').innerHTML = `<span>Routines: ${ok} ok${look ? `, ${look} to look at` : ''}</span><span>${r.next ? esc(`${r.next.name} ${shortWhen(r.next.at)}`) : ''}</span>`;
+  const q = d.quiet;
+  $('quietT').innerHTML = `<span>${q.length} quiet event${q.length === 1 ? '' : 's'} in 24 h kept out of your way</span><span>${S.quiet ? 'Hide' : 'Show'}</span>`;
+  $('quietT').setAttribute('aria-expanded', S.quiet);
+  $('quiet').hidden = !S.quiet;
+  if (S.quiet) $('quiet').innerHTML = q.map(e => `<span>${esc(e.ts.slice(11))} ${esc(e.text)}</span>`).join('') || '<span>none</span>';
 }
 
-async function send() {
-  const x = pinned; if (!x || busy || staleNote()) return;
-  const text = mode === 'accept' ? x.answers.accept : draft.trim();
-  busy = true; status = { text: 'sending to orch…', cls: '' }; renderBar();
-  let ok = false;
-  try {
-    const r = await fetch('/api/answer', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key: x.key, rev: x.rev, text }) });
-    const d = await r.json();
-    if (!r.ok) throw new Error(d.error || r.statusText);
-    ok = true; status = { text: `sent: ${text}`, cls: 'ok' };
-  } catch (e) { status = { text: `not sent: ${e.message}`, cls: 'err' }; }
-  busy = false;
-  if (ok) {
-    cancel();
-    const next = items.findIndex((y, i) => i > sel && !y.sent && y.key !== x.key);
-    if (next >= 0) { sel = next; selKey = items[next].key; }
+// The side panel: a gallery, a markdown file, a live page in an iframe, or a plain link.
+function gallery(ctx) {
+  if (ctx.startsWith('ask:')) return S.data.asks.find(a => 'ask:' + a.key === ctx)?.media ?? [];
+  return S.data.topics.concat(S.data.archive).find(t => 'topic:' + t.id === ctx)?.media ?? [];
+}
+function openPanel(p) { S.panel = p; paintPanel(); }
+function closePanel() { S.panel = null; $('overlay').innerHTML = ''; }
+async function paintPanel() {
+  const p = S.panel; if (!p) return;
+  const shell = (title, href, body, flush) => {
+    $('overlay').innerHTML = `<div class="scrim" data-closepanel="1"></div><div class="panel" role="dialog" aria-label="${esc(title)}"><div class="ph"><span class="pt">${esc(title)}</span>${href ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">Open in a new tab</a>` : ''}<button class="ghost x" data-closepanel="1" aria-label="Close panel"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button></div><div class="pb${flush ? ' flush' : ''}" id="pb">${body}</div></div>`;
+  };
+  if (p.kind === 'gallery') {
+    const media = gallery(p.ctx), i = Math.max(0, Math.min(p.i, media.length - 1)), m = media[i];
+    if (!m) return closePanel();
+    const u = `/media?p=${encodeURIComponent(m)}`;
+    shell(`${base(m)}`, u, `<div class="gal-main">${isVideo(m) ? `<video src="${u}" controls autoplay muted playsinline></video>` : `<img src="${u}" alt="${esc(base(m))}">`}
+      <div class="gal-cap"><span>${i + 1} of ${media.length} · ${esc(m)}</span><span class="gal-nav"><button data-gstep="-1" ${i ? '' : 'disabled'}>← Prev</button><button data-gstep="1" ${i < media.length - 1 ? '' : 'disabled'}>Next →</button></span></div></div>
+      <div class="gal-strip">${media.map((x, j) => `<button class="thumb${j === i ? ' on' : ''}" data-gjump="${j}">${isVideo(x) ? `<video src="/media?p=${encodeURIComponent(x)}#t=0.5" muted preload="metadata"></video><span class="play">CLIP</span>` : `<img src="/media?p=${encodeURIComponent(x)}" alt="" loading="lazy">`}</button>`).join('')}</div>`);
+    $('pb').querySelector('.gal-strip .on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+    return;
   }
-  await load(); renderList(); renderDetail(); renderBar();
+  if (p.kind === 'doc') {
+    const u = `/doc?p=${encodeURIComponent(p.url)}`;
+    shell(p.label || base(p.url), u, '<span class="dim">Loading…</span>');
+    try {
+      const r = await fetch(u); if (!r.ok) throw new Error(r.status === 404 ? 'this file is gone or not part of the cockpit any more' : r.statusText);
+      const text = await r.text();
+      if (S.panel !== p) return;
+      $('pb').innerHTML = /\.txt$/i.test(p.url) ? `<pre class="md">${esc(text)}</pre>` : `<div class="md">${markdown(text)}</div><p class="dim mono" style="font-size:12px;margin-top:28px">${esc(p.url)}</p>`;
+    } catch (e) { $('pb').innerHTML = `<span class="status err">${esc(e.message)}</span>`; }
+    return;
+  }
+  // A link: GitHub PRs and other sites as a link; a live page (test env) inline when it lets itself be framed.
+  const pr = p.url.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
+  const plain = why => shell(p.label || p.url, p.url, `<div class="ext">${pr ? `<span style="font-size:17px;color:var(--ink)">${esc(pr[1])} #${esc(pr[2])}</span>` : ''}<span class="u">${esc(p.url)}</span>${why ? `<span class="dim">${esc(why)}</span>` : ''}<a class="btn" href="${esc(p.url)}" target="_blank" rel="noreferrer">Open ${pr ? 'the PR' : 'it'}</a></div>`);
+  if (pr || !/^https?:/.test(p.url)) return plain(pr ? 'GitHub pages cannot be shown inside another page.' : '');
+  const loopback = /^https?:\/\/(localhost|127\.)/.test(p.url);
+  if (loopback && !S.data.local) return plain('This runs on the Mac itself; open it there.');
+  shell(p.label || p.url, p.url, '<span class="dim" style="display:block;padding:20px 22px">Checking whether it can be shown here…</span>', true);
+  try {
+    const r = await fetch(`/api/frame?u=${encodeURIComponent(p.url)}`);
+    const ok = r.ok && (await r.json()).frameable;
+    if (S.panel !== p) return;
+    if (ok) $('pb').innerHTML = `<iframe src="${esc(p.url)}" title="${esc(p.label || p.url)}" referrerpolicy="no-referrer"></iframe>`;
+    else plain('It does not allow being shown inside another page, or did not answer.');
+  } catch { plain(''); }
+}
+function openUrl(url, label, ctx) {
+  if (isMedia(url)) {
+    const media = gallery(ctx);
+    const i = media.indexOf(url);
+    return openPanel(i >= 0 ? { kind: 'gallery', ctx, i } : { kind: 'link', url, label });
+  }
+  if (isDoc(url)) return openPanel({ kind: 'doc', url, label });
+  openPanel({ kind: 'link', url, label });
 }
 
-$('list').addEventListener('click', e => { const b = e.target.closest('.row'); if (b && !mode) { sel = +b.dataset.i; selKey = cur().key; status = { text: '', cls: '' }; renderList(); renderDetail(); renderBar(); if (matchMedia('(max-width: 760px)').matches) $('detail').scrollIntoView({ behavior: 'smooth' }); } });
-$('bar').addEventListener('click', e => {
-  const a = e.target.closest('button')?.dataset.act;
-  ({ accept: () => start('accept'), reject: () => start('reject'), edit: () => start('edit'), send, cancel, up: () => move(-1), down: () => move(1) })[a]?.();
+// Enough markdown for decisions, briefs, reviews and handover docs: headings, lists, code, quotes, tables, links.
+function inline(s) {
+  const codes = [];
+  s = esc(s).replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(c) - 1}\u0000`);
+  s = s.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, (_, alt) => `<span class="dim">[image${alt ? ': ' + alt : ''}]</span>`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>')
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/(^|\W)\*([^*\s][^*]*)\*(?=\W|$)/g, '$1<em>$2</em>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+function markdown(md) {
+  const lines = md.replace(/\r/g, '').split('\n'), out = [];
+  let i = 0;
+  const para = [];
+  const flush = () => { if (para.length) { out.push(`<p>${inline(para.join(' '))}</p>`); para.length = 0; } };
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) { flush(); const buf = []; i++; while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]); i++; out.push(`<pre><code>${esc(buf.join('\n'))}</code></pre>`); continue; }
+    const h = l.match(/^(#{1,6})\s+(.*)$/);
+    if (h) { flush(); const n = Math.min(4, h[1].length); out.push(`<h${n}>${inline(h[2])}</h${n}>`); i++; continue; }
+    if (/^\s*(---|\*\*\*)\s*$/.test(l)) { flush(); out.push('<hr>'); i++; continue; }
+    if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1] ?? '')) {
+      flush();
+      const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const head = cells(l); i += 2; const body = [];
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) body.push(cells(lines[i++]));
+      out.push(`<table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${body.map(r => `<tr>${r.map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      continue;
+    }
+    if (/^\s*>/.test(l)) { flush(); const buf = []; while (i < lines.length && /^\s*>/.test(lines[i])) buf.push(lines[i++].replace(/^\s*>\s?/, '')); out.push(`<blockquote>${markdown(buf.join('\n'))}</blockquote>`); continue; }
+    const li = l.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (li) {
+      flush();
+      const ordered = /\d/.test(li[2]), items = [];
+      while (i < lines.length) {
+        const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+        if (m) { items.push(m[3].replace(/^\[ \]\s/, '☐ ').replace(/^\[x\]\s/i, '☑ ')); i++; }
+        else if (/^\s{2,}\S/.test(lines[i]) && items.length) { items[items.length - 1] += ' ' + lines[i].trim(); i++; }
+        else break;
+      }
+      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${inline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
+      continue;
+    }
+    if (!l.trim()) { flush(); i++; continue; }
+    para.push(l.trim()); i++;
+  }
+  flush();
+  return out.join('\n');
+}
+
+function toast(text, action) {
+  clearTimeout(S.toastTimer);
+  $('toast').innerHTML = `<div class="toast rise"><span>${esc(text)}</span>${action ? `<button id="toastAct">${esc(action.label)}</button>` : ''}</div>`;
+  if (action) $('toastAct').onclick = () => { $('toast').innerHTML = ''; action.run(); };
+  S.toastTimer = setTimeout(() => { $('toast').innerHTML = ''; }, 7000);
+}
+async function topicOp(id, op, text) {
+  const r = await fetch('/api/topic', { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ id, op, text }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+}
+async function closeTopic(id) {
+  const t = S.data.topics.find(x => x.id === id);
+  try {
+    await topicOp(id, 'close');
+    if (S.open === id) S.open = null;
+    toast(`Closed ${t?.title ?? id}. It is in the archive.`, { label: 'Undo', run: () => reopen(id) });
+  } catch (e) { toast(`Not closed: ${e.message}`); }
+  await load();
+}
+async function reopen(id) {
+  try { await topicOp(id, 'reopen'); toast('Reopened.'); } catch (e) { toast(`Not reopened: ${e.message}`); }
+  await load();
+}
+S.tellStatus = {};
+function tell(id) {
+  const words = (S.drafts['tell:' + id] ?? '').trim(); if (!words) return;
+  const st = S.tellStatus;
+  st[id] = { text: `Sending in ${UNDO_MS / 1000} s…`, cls: '' };
+  const timer = setTimeout(async () => {
+    try { await topicOp(id, 'tell', words); st[id] = { text: `Sent to orch ${new Date().toTimeString().slice(0, 5)}.`, cls: 'ok' }; delete S.drafts['tell:' + id]; }
+    catch (e) { st[id] = { text: `Not sent: ${e.message}`, cls: 'err' }; }
+    topicsSig = ''; render(); load();
+  }, UNDO_MS);
+  toast('Telling orch about this topic.', { label: 'Undo', run: () => { clearTimeout(timer); delete st[id]; topicsSig = ''; render(); } });
+  topicsSig = ''; render();
+}
+
+function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scrollHeight + 2) + 'px'; }
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.say !== undefined) { S.drafts[t.dataset.say] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t.tagName === 'TEXTAREA') grow(t);
+});
+function sendSay(key) {
+  const a = S.data.asks.find(x => x.key === key), words = (S.drafts[key] ?? '').trim();
+  if (a && words) answer(a, { say: words }, `“${words.length > 60 ? words.slice(0, 59) + '…' : words}”`);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('button, a[data-open], [data-rall], [data-closepanel]'); if (!b) return;
+  if (b.tagName === 'A') e.preventDefault();
+  const d = b.dataset;
+  if (d.focus) { S.focus = d.focus; asksSig = ''; render(); return; }
+  if (d.pick !== undefined) { const a = S.data.asks.find(x => x.key === S.focus); const o = a?.answers.options[+d.pick]; if (o) answer(a, { text: o.text }, o.label); return; }
+  if (d.later) return later(d.later);
+  if (d.send) return sendSay(d.send);
+  if (d.undo) return undo(d.undo);
+  if (d.view) { S.view = d.view; topicsSig = ''; render(); return; }
+  if (d.topic) { S.open = S.open === d.topic ? null : d.topic; topicsSig = ''; render(); return; }
+  if (d.close) return void closeTopic(d.close);
+  if (d.reopen) return void reopen(d.reopen);
+  if (d.storyall) { S.storyAll[d.storyall] = true; topicsSig = ''; render(); return; }
+  if (d.tellsend) return tell(d.tellsend);
+  if (d.open) return openUrl(d.open, d.label, d.ctx);
+  if (d.gal) return openPanel({ kind: 'gallery', ctx: d.gal, i: +d.i });
+  if (d.gstep) { S.panel.i += +d.gstep; return void paintPanel(); }
+  if (d.gjump) { S.panel.i = +d.gjump; return void paintPanel(); }
+  if (d.closepanel) return closePanel();
+  if (d.rall) { S.routinesAll = !S.routinesAll; render(); return; }
+  if (b.id === 'quietT') { S.quiet = !S.quiet; render(); return; }
+  if (b.id === 'rsum') { $('aside').classList.toggle('showall'); return; }
 });
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (mode === 'reject' || mode === 'edit') {
-    if (e.key === 'Escape') { e.preventDefault(); cancel(); }
-    else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  const t = e.target;
+  if (t.tagName === 'TEXTAREA') {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (t.dataset.say !== undefined) sendSay(t.dataset.say);
+      if (t.dataset.tell !== undefined) tell(t.dataset.tell);
+    } else if (e.key === 'Escape') t.blur();
     return;
   }
-  if (mode === 'accept') {
-    if (e.key === 'Escape') cancel();
-    else if (e.key === 'Enter' || e.key === 'a') { e.preventDefault(); send(); }
+  if (S.panel) {
+    if (e.key === 'Escape') closePanel();
+    if (S.panel?.kind === 'gallery' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { const n = gallery(S.panel.ctx).length; S.panel.i = Math.max(0, Math.min(n - 1, S.panel.i + (e.key === 'ArrowRight' ? 1 : -1))); paintPanel(); }
     return;
   }
-  const k = { j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1), a: () => start('accept'), r: () => start('reject'), e: () => start('edit') }[e.key];
+  const { ordered } = S.data ? askState() : { ordered: [] };
+  const i = ordered.findIndex(a => a.key === S.focus);
+  const move = d => { if (!ordered.length) return; S.focus = ordered[Math.max(0, Math.min(ordered.length - 1, i + d))].key; asksSig = ''; render(); };
+  const k = {
+    j: () => move(1), k: () => move(-1),
+    a: () => { const a = ordered[i]; const o = a?.answers.options[0]; if (o) answer(a, { text: o.text }, o.label); },
+    r: () => document.querySelector('[data-say]')?.focus(), e: () => document.querySelector('[data-say]')?.focus(),
+    l: () => S.focus && later(S.focus),
+  }[e.key];
   if (k) { e.preventDefault(); k(); }
 });
+// Pending answers count down in their rows.
+setInterval(() => { if (Object.keys(S.pending).length) renderAsks(); }, 1000);
 load();
-setInterval(() => { if (!busy) load(); }, 5000);
+setInterval(load, 5000);
 </script>
 </body>
 </html>

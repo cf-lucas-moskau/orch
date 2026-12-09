@@ -16,8 +16,9 @@ export function parseDecision(md: string): Decision {
 export const nextDecisionNumber = (files: string[]) =>
   Math.max(0, ...files.map(f => Number(f.match(/^D-(\d+)\.md$/)?.[1] ?? 0))) + 1;
 
-export const decisionSkeleton = (n: number, question: string, session: string, opened: string) =>
-  `# D-${String(n).padStart(2, '0')}: ${question}\n\n- Session: ${session}\n- Opened: ${opened}\n- Status: open\n- Stakes: \n- Gates: \n\n## Options\n1. \n\n## Recommendation\n\n\n## Outcome\n\n`;
+// topic: the cockpit topic (topics/<id>.json) the decision belongs to.
+export const decisionSkeleton = (n: number, question: string, session: string, opened: string, topic = '') =>
+  `# D-${String(n).padStart(2, '0')}: ${question}\n\n- Session: ${session}\n${topic ? `- Topic: ${topic}\n` : ''}- Opened: ${opened}\n- Status: open\n- Stakes: \n- Gates: \n\n## Options\n1. \n\n## Recommendation\n\n\n## Outcome\n\n`;
 
 export function parseLearned(md: string): Learned[] {
   return md.split(/^(?=## L-\d+:)/m).slice(1).map(s => ({

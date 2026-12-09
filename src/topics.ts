@@ -1,0 +1,204 @@
+// Topics: what orch is working on, one file each in topics/<id>.json, and where each one stands. Pure; the CLI is
+// src/topics-io.ts (`orch topic`), the cockpit page reads them through src/queue-run.ts.
+import type { Worker } from './dispatch.ts';
+import type { Item } from './queue.ts';
+import type { RoutineState } from './routines.ts';
+
+export const STAGES = ['new', 'plan', 'build', 'check', 'you', 'shipped'] as const;
+export type Stage = typeof STAGES[number];
+export const isStage = (s: string): s is Stage => (STAGES as readonly string[]).includes(s);
+// who: 'you' (Lucas), 'orch', or a worker's name. stage: the event moved the topic there. ref: what the event is
+// about, a url or a local file (a review, a decision), opened from the timeline.
+export type TopicEvent = { ts: string; who: string; text: string; stage?: Stage; ref?: string };
+// url: an http(s) link or an absolute local path (a markdown file, a screenshot, a clip).
+export type TopicLink = { label: string; url: string };
+export type Topic = {
+  id: string; title: string; stage: Stage; line: string; summary: string; links: TopicLink[]; events: TopicEvent[];
+  opened: string; closed?: string;
+  // Worker names, repos, routine names and idea ids that belong to this topic besides its own id.
+  match?: string[];
+};
+
+export const validTopicId = (id: string) => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
+
+// A topic file as read from disk; anything malformed is null, so one broken file never hides the others.
+export function parseTopic(raw: string): Topic | null {
+  try {
+    const t = JSON.parse(raw);
+    if (!t || !validTopicId(String(t.id)) || typeof t.title !== 'string' || !isStage(String(t.stage))) return null;
+    const events = Array.isArray(t.events) ? t.events.filter((e: TopicEvent) => e && typeof e.ts === 'string' && typeof e.text === 'string') : [];
+    const links = Array.isArray(t.links) ? t.links.filter((l: TopicLink) => l && typeof l.url === 'string') : [];
+    return {
+      id: t.id, title: t.title, stage: t.stage, line: String(t.line ?? ''), summary: String(t.summary ?? ''),
+      links: links.map((l: TopicLink) => ({ label: String(l.label || l.url), url: l.url })),
+      events: events.map((e: TopicEvent) => ({ ts: e.ts, who: String(e.who || 'orch'), text: e.text, ...(e.stage && isStage(e.stage) ? { stage: e.stage } : {}), ...(typeof e.ref === 'string' && e.ref ? { ref: e.ref } : {}) })),
+      opened: String(t.opened ?? ''), ...(t.closed ? { closed: String(t.closed) } : {}),
+      ...(Array.isArray(t.match) && t.match.length ? { match: t.match.map(String) } : {}),
+    };
+  } catch { return null; }
+}
+export const renderTopic = (t: Topic) => `${JSON.stringify(t, null, 2)}\n`;
+
+// The CLI's changes, each a new topic or the reason it can't be made.
+export type Op =
+  | { op: 'new'; id: string; title: string; match?: string[] }
+  | { op: 'move'; stage: string; who?: string }
+  | { op: 'note'; text: string; who?: string; at?: string; ref?: string }
+  | { op: 'link'; label: string; url: string }
+  | { op: 'set'; field: string; text: string }
+  | { op: 'match'; names: string[] }
+  | { op: 'close' } | { op: 'reopen' };
+
+export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
+  if (o.op === 'new') {
+    if (t) return `topic ${o.id} exists already`;
+    if (!validTopicId(o.id)) return `${o.id}: an id is lowercase letters, digits and dashes, at most 40`;
+    if (!o.title.trim()) return 'a topic needs a title';
+    return { id: o.id, title: o.title.trim(), stage: 'new', line: '', summary: '', links: [], events: [{ ts: now, who: 'orch', text: 'opened the topic', stage: 'new' }], opened: now, ...(o.match?.length ? { match: o.match } : {}) };
+  }
+  if (!t) return 'no such topic';
+  switch (o.op) {
+    case 'move':
+      if (!isStage(o.stage)) return `${o.stage} is not a stage (${STAGES.join(', ')})`;
+      return { ...t, stage: o.stage, events: [...t.events, { ts: now, who: o.who || 'orch', text: `moved to ${o.stage}`, stage: o.stage }] };
+    case 'note':
+      if (!o.text.trim()) return 'a note needs text';
+      return { ...t, events: [...t.events, { ts: o.at || now, who: o.who || 'orch', text: o.text.trim(), ...(o.ref ? { ref: o.ref } : {}) }].sort((a, b) => a.ts.localeCompare(b.ts)) };
+    case 'link': {
+      if (!o.url.trim()) return 'a link needs a url or a path';
+      const links = t.links.filter(l => l.url !== o.url);
+      return { ...t, links: [...links, { label: o.label.trim() || o.url, url: o.url.trim() }] };
+    }
+    case 'set':
+      if (!['title', 'line', 'summary'].includes(o.field)) return `${o.field}: set title, line or summary`;
+      return { ...t, [o.field]: o.text.trim() };
+    case 'match':
+      return { ...t, match: [...new Set([...(t.match ?? []), ...o.names.filter(Boolean)])] };
+    case 'close':
+      return t.closed ? 'already closed' : { ...t, closed: now, events: [...t.events, { ts: now, who: 'you', text: 'closed the topic' }] };
+    case 'reopen': {
+      if (!t.closed) return 'not closed';
+      const { closed: _, ...open } = t;
+      return { ...open, events: [...t.events, { ts: now, who: 'you', text: 'reopened the topic' }] };
+    }
+  }
+}
+
+// Everything the ledger says about the topics besides their own files.
+export type Signals = {
+  // orch's folder, for the files events point at.
+  root: string;
+  workers: Worker[];
+  // Open asks (src/queue.ts), the decision files (open or not), and log.md.
+  items: Item[];
+  decisions: { id: string; md: string }[];
+  log: string;
+  routines: Record<string, RoutineState>;
+  // Each routine's result line by name, from notes (routineResult).
+  results?: Record<string, string>;
+};
+
+const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
+export const names = (t: Topic) => new Set([t.id, ...(t.match ?? [])]);
+const workerOf = (t: Topic, w: Worker) => w.topic ? w.topic === t.id : names(t).has(w.name) || names(t).has(w.repo);
+// The topic's workers: running ones, and closed ones started since it opened (a repo match would pull in its history).
+const workersOf = (t: Topic, workers: Worker[]) =>
+  workers.filter(w => workerOf(t, w) && (w.status === 'running' || (w.started ?? '') >= t.opened.slice(0, 16)));
+// A decision names its topic (`- Topic: <id>`), or its session is one of the topic's workers or routines, or the
+// topic lists it.
+export function decisionOf(t: Topic, d: { id: string; md: string }, workers: Worker[]): boolean {
+  const topic = field(d.md, 'Topic');
+  if (topic) return topic === t.id;
+  const session = field(d.md, 'Session').split(/[\s(]/)[0];
+  return names(t).has(d.id) || (!!session && (names(t).has(session) || workers.some(w => w.name === session && workerOf(t, w))));
+}
+
+// The topic an ask belongs to: by its decision, its worker, or its idea.
+export function askTopic(topics: Topic[], item: Item, s: Pick<Signals, 'workers' | 'decisions'>): Topic | undefined {
+  const open = topics.filter(t => !t.closed);
+  if (item.kind === 'decision') {
+    const d = s.decisions.find(x => x.id === item.key);
+    return d && open.find(t => decisionOf(t, d, s.workers));
+  }
+  const name = item.key.match(/^(?:worker:|idea:|deploy:)([^@]+)@/)?.[1] ?? item.who.split(/[\s(]/)[0];
+  const w = s.workers.find(x => x.name === name);
+  return open.find(t => (w ? workerOf(t, w) : names(t).has(name)));
+}
+
+const LOG_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) (\S+) (.*)$/gm;
+const short = (s: string, n = 90) => s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s;
+
+// The events log.md holds for a topic: its workers' runs, gates, reviews, PRs, merges and cleanups, its decisions and
+// its routines' runs, from the topic's opening on.
+export function logEvents(t: Topic, s: Signals): TopicEvent[] {
+  const mine = workersOf(t, s.workers);
+  const workerNames = new Set(mine.map(w => w.name));
+  const repos = new Set([...mine.map(w => w.repo), ...names(t)]);
+  const branches = new Set(mine.flatMap(w => [w.branch, w.prHead].filter(Boolean).map(b => String(b))));
+  const decisions = new Set(s.decisions.filter(d => decisionOf(t, d, s.workers)).map(d => d.id));
+  const out: TopicEvent[] = [];
+  for (const m of s.log.matchAll(LOG_LINE)) {
+    const [, ts, verb, rest] = m;
+    if (ts < t.opened.slice(0, 16)) continue;
+    const name = rest.split(/[\s:(]/)[0];
+    let e: TopicEvent | null = null;
+    if (verb === 'run' && workerNames.has(name)) e = { ts, who: 'orch', text: `started ${name}: ${short(rest.split(/\): /).slice(1).join('): ') || rest, 80)}`, stage: 'build' };
+    else if (verb === 'gates' && workerNames.has(name.replace(/:$/, ''))) e = { ts, who: name.replace(/:$/, ''), text: `gates: ${rest.split(': ').slice(1).join(': ')}`, ...(/all passed/.test(rest) ? { stage: 'check' as const } : {}) };
+    else if (verb === 'review') {
+      const r = rest.match(/^(\S+) (\S+): (.*) -> reviews\/(\S+)$/);
+      if (r && (repos.has(r[1]) && (branches.has(r[2]) || [...branches].some(b => r[2].startsWith(`${b}-`)) || names(t).has(r[1]))))
+        e = { ts, who: 'orch', text: `review of ${r[1]}: ${r[3]}`, stage: 'check', ref: `${s.root}/reviews/${r[4]}` };
+    } else if (verb === 'open-pr' && workerNames.has(name)) {
+      const url = rest.match(/https:\S+/)?.[0];
+      e = { ts, who: 'orch', text: `opened ${url?.match(/\/([^/]+)\/pull\/(\d+)/)?.slice(1).join(' #') ?? 'a PR'}`, stage: 'check', ...(url ? { ref: url } : {}) };
+    }
+    else if (verb === 'merge') {
+      const r = rest.match(/^(\S+) #(\d+) \(([^)]*)\): squash-merged/);
+      if (r && (repos.has(r[1]))) e = { ts, who: 'orch', text: `merged ${r[1]} #${r[2]}`, stage: 'shipped' };
+    } else if (verb === 'cleanup' && workerNames.has(name)) e = { ts, who: 'orch', text: `${name} closed` };
+    else if (verb === 'decision') {
+      const r = rest.match(/^new (D-\d+): (.*)$/);
+      if (r && decisions.has(r[1])) e = { ts, who: 'orch', text: `${r[1]} asks you: ${short(r[2])}`, ref: `${s.root}/decisions/${r[1]}.md` };
+    } else if (verb === 'routine' && names(t).has(name)) {
+      e = { ts, who: name, text: s.results?.[name] ?? rest.split(': ').slice(1).join(': ') };
+    }
+    if (e) out.push(e);
+  }
+  return out;
+}
+
+export type TopicView = Topic & {
+  // The stage derived from what runs and waits now, else the latest move.
+  stage: Stage; live: boolean; moved: string; asks: string[]; workers: string[]; decisions: string[];
+};
+
+// Live signals first: an open ask makes it yours, a running worker builds or is in check (its gates passed, a review
+// ran or a PR opened since it started). Without one, the newest event that moved the topic, stored or from the log.
+export function deriveTopic(t: Topic, s: Signals): TopicView {
+  const events = [...t.events, ...logEvents(t, s)].sort((a, b) => a.ts.localeCompare(b.ts));
+  const asks = s.items.filter(i => askTopic([t], i, s)?.id === t.id).map(i => i.key);
+  const running = s.workers.filter(w => w.status === 'running' && workerOf(t, w));
+  const checking = running.some(w => events.some(e => e.stage === 'check' && e.ts >= (w.started ?? '').slice(0, 16)
+    && (e.who === w.name || e.text.includes(w.name) || e.text.includes(w.repo))));
+  const moved = events.filter(e => e.stage).at(-1);
+  const stage: Stage = asks.length ? 'you' : running.length ? (checking ? 'check' : 'build') : moved?.stage ?? t.stage;
+  return {
+    ...t, stage, events, live: running.length > 0, moved: events.at(-1)?.ts ?? t.opened, asks,
+    workers: [...new Set(workersOf(t, s.workers).map(w => w.name))],
+    decisions: s.decisions.filter(d => decisionOf(t, d, s.workers)).map(d => d.id),
+  };
+}
+
+// The order the cockpit lists them: waiting on you, then moving, then shipped; inside each, most recently moved first.
+const ORDER: Record<Stage, number> = { you: 0, new: 1, plan: 1, build: 1, check: 1, shipped: 2 };
+export function topicBoard(topics: Topic[], s: Signals): { open: TopicView[]; closed: TopicView[] } {
+  const all = topics.map(t => deriveTopic(t, s));
+  const byMove = (a: TopicView, b: TopicView) => ORDER[a.stage] - ORDER[b.stage] || b.moved.localeCompare(a.moved);
+  return {
+    open: all.filter(t => !t.closed).sort(byMove),
+    closed: all.filter(t => t.closed).sort((a, b) => String(b.closed).localeCompare(String(a.closed))),
+  };
+}
+
+// What the cockpit's "Tell orch about this topic" box sends: the topic named, the user's words quoted.
+export const topicMessage = (t: Pick<Topic, 'id' | 'title'>, words: string) => `Topic ${t.id} (${t.title}): Lucas wrote: "${words.trim()}"`;

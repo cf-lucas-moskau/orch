@@ -1,0 +1,20 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-09T11:07:20.165Z",
+        "reason": "approved design spec: docs/cockpit/design-desktop.dc.html sets Inter, approved by Lucas 09.12. per the cockpit brief"
+      },
+      {
+        "rule": "overused-font",
+        "value": "space grotesk",
+        "createdAt": "2026-12-09T11:07:20.181Z",
+        "reason": "approved design spec: docs/cockpit/design-desktop.dc.html sets Space Grotesk, approved by Lucas 09.12. per the cockpit brief"
+      }
+    ]
+  }
+}

@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>orch cockpit, phone</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=Space+Grotesk:wght@500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#8DB7FF}a:hover{color:#B9D2FF}
+@keyframes glow{0%{box-shadow:0 0 0 0 rgba(240,162,75,.55)}70%{box-shadow:0 0 0 7px rgba(240,162,75,0)}100%{box-shadow:0 0 0 0 rgba(240,162,75,0)}}
+.you{animation:glow 2.2s infinite}
+</style>
+</helmet>
+<div style="width: 390px; height: 844px; box-sizing: border-box; overflow: hidden; background: #131210; color: #EDEBE6; font-family: Inter, system-ui, sans-serif; font-size: 14px; line-height: 1.45; padding: 28px 20px; display: flex; flex-direction: column; gap: 26px">
+
+<header style="display: flex; flex-direction: column; gap: 8px">
+<div style="display: flex; justify-content: space-between; color: #A29E94; font-size: 12px"><span style="font-family: 'Space Grotesk', sans-serif; font-weight: 600; color: #EDEBE6; font-size: 14px">orch</span><span>Wed 9 Dec, 11:40</span></div>
+<h1 style="margin: 0; font-family: 'Space Grotesk', sans-serif; font-weight: 500; font-size: 28px; line-height: 1.15; letter-spacing: -0.02em"><span style="color: #F0A24B">4 calls are yours</span><br><span style="color: #A29E94">2 topics moving · nothing running</span></h1>
+</header>
+
+<section style="display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; align-items: center; gap: 10px; color: #A29E94; font-size: 13px">
+<span class="you" style="width: 8px; height: 8px; border-radius: 50%; background: #F0A24B"></span>
+<span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">HUB</span>
+<span>TIKI Hub · 19 h</span>
+</div>
+<div style="font-family: 'Space Grotesk', sans-serif; font-size: 22px; font-weight: 500; line-height: 1.25">Let Pulse admins sign in through the Hub?</div>
+<div style="color: #D7D3CA; font-size: 14px"><span style="color: #A29E94">orch says</span> Allow. Hub sessions are revocable.</div>
+<div style="display: flex; gap: 8px">
+<button style="flex: 1; min-height: 48px; border-radius: 10px; background: #EDEBE6; color: #131210; border: 0; font-weight: 600; font-size: 15px; font-family: inherit">Allow</button>
+<button style="flex: 1; min-height: 48px; border-radius: 10px; background: transparent; color: #EDEBE6; border: 1px solid #3A3832; font-weight: 600; font-size: 15px; font-family: inherit">Keep Pulse login</button>
+</div>
+</section>
+
+<div style="display: flex; flex-direction: column; border-top: 1px solid #2A2925">
+<a href="#" style="display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 52px; border-bottom: 1px solid #2A2925; color: #EDEBE6; text-decoration: none"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">D-156</span><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Book Tempo 01.–08.12., 37 h?</span><span style="color: #A29E94; font-size: 12px">20 h</span></a>
+<a href="#" style="display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 52px; border-bottom: 1px solid #2A2925; color: #EDEBE6; text-decoration: none"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">D-157</span><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">26 GB free. Swap or Docker?</span><span style="color: #A29E94; font-size: 12px">8 h</span></a>
+<a href="#" style="display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 52px; border-bottom: 1px solid #2A2925; color: #EDEBE6; text-decoration: none"><span style="font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #F0A24B">ORCH</span><span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Commit the Tempo flow?</span><span style="color: #A29E94; font-size: 12px">1 d</span></a>
+</div>
+
+<section style="display: flex; flex-direction: column; gap: 4px">
+<h2 style="margin: 0 0 6px; font-family: 'Space Grotesk', sans-serif; font-weight: 600; font-size: 12px; letter-spacing: 0.12em; text-transform: uppercase; color: #A29E94">Topics</h2>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 12px; align-items: center; min-height: 48px">
+<div style="min-width: 0"><div style="font-weight: 600">ASK handover</div><div style="color: #A29E94; font-size: 12px">Review round running</div></div>
+<div style="display: flex; align-items: center" aria-label="Stage: check"><span style="width: 5px; height: 5px; border-radius: 50%; background: #6EA8FE"></span><span style="flex: 1; height: 2px; background: #6EA8FE"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #6EA8FE"></span><span style="flex: 1; height: 2px; background: #6EA8FE"></span><span style="width: 10px; height: 10px; border-radius: 50%; background: #6EA8FE"></span><span style="flex: 1; height: 2px; background: #3A3832"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #3A3832"></span></div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 12px; align-items: center; min-height: 48px">
+<div style="min-width: 0"><div style="font-weight: 600">TIKI Hub without login</div><div style="color: #A29E94; font-size: 12px">Waiting on you</div></div>
+<div style="display: flex; align-items: center" aria-label="Stage: your call"><span style="width: 5px; height: 5px; border-radius: 50%; background: #F0A24B"></span><span style="flex: 1; height: 2px; background: #F0A24B"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #F0A24B"></span><span style="flex: 1; height: 2px; background: #F0A24B"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #F0A24B"></span><span style="flex: 1; height: 2px; background: #F0A24B"></span><span class="you" style="width: 10px; height: 10px; border-radius: 50%; background: #F0A24B"></span></div>
+</div>
+<div style="display: grid; grid-template-columns: minmax(0, 1fr) 84px; gap: 12px; align-items: center; min-height: 48px">
+<div style="min-width: 0"><div style="font-weight: 600">Tariffs PRs #182–188</div><div style="color: #A29E94; font-size: 12px">All 7 approved</div></div>
+<div style="display: flex; align-items: center" aria-label="Stage: shipped"><span style="width: 5px; height: 5px; border-radius: 50%; background: #5CC48A"></span><span style="flex: 1; height: 2px; background: #5CC48A"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #5CC48A"></span><span style="flex: 1; height: 2px; background: #5CC48A"></span><span style="width: 5px; height: 5px; border-radius: 50%; background: #5CC48A"></span><span style="flex: 1; height: 2px; background: #5CC48A"></span><span style="width: 10px; height: 10px; border-radius: 50%; background: #5CC48A"></span></div>
+</div>
+</section>
+
+<div style="display: flex; justify-content: space-between; color: #A29E94; font-size: 12px; border-top: 1px solid #2A2925; padding-top: 12px">
+<span>Routines: 4 ok, 1 to look at</span><span style="color: #EDEBE6">pipeline-ki 15:00</span>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
