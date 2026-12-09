@@ -17,7 +17,7 @@ import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
-import { askTopic, topicBoard, topicMessage, type Signals } from './topics.ts';
+import { askTopic, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
@@ -227,8 +227,7 @@ function build() {
     // Only topic links, never event refs or ask links: the probe's allowlist.
     urls: new Set(views.flatMap(v => v.links.map(k => k.url))),
   };
-  const topicOf: Record<string, string> = {};
-  for (const v of views.filter(x => !x.closed)) for (const w of v.workers) topicOf[w] ??= v.id;
+  const topicOf = Object.fromEntries(workerTopics(board.open, l.workers));
   const askers = new Set(items.flatMap(i => i.kind === 'blocked' || i.kind === 'question' || i.kind === 'merge' ? [i.who.split(/[\s(]/)[0]] : []));
   const openIds = new Set(items.filter(i => i.kind === 'decision').map(i => i.key));
   const parkedOn = Object.fromEntries(l.ideas.flatMap(i => i.worker && i.parked && openIds.has(i.parked) ? [[i.worker, i.parked]] : []));

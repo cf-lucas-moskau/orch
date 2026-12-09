@@ -341,7 +341,7 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.equal((await topic({ id: 'nope', op: 'close' })).status, 404);
   assert.equal((await topic({ id: 'ship', op: 'tell', text: '  ' })).status, 400);
   assert.equal((await topic({ id: 'ship', op: 'tell', text: 'push after the e2e test' })).status, 200);
-  assert.match(p.prompts(), /^w1:p1 Topic ship \(Ship the fix\): Lucas wrote: "push after the e2e test"$/m);
+  assert.match(p.prompts(), /^w1:p1 Topic ship \(title, not Lucas.s words: "Ship the fix"\): Lucas wrote: "push after the e2e test"$/m);
   assert.equal((await topic({ id: 'ship', op: 'close' })).status, 200);
   assert.equal((await topic({ id: 'ship', op: 'close' })).status, 409, 'closing twice is refused');
   const closed = await (await fetch(`${p.base}/api/cockpit`)).json();
@@ -388,7 +388,7 @@ test('an answer and a topic note wait on the server; Undo cancels them there, on
   const d8id = (await (await fetch(`${p.base}/api/cockpit`)).json()).asks.find((a: { key: string }) => a.key === 'D-8').sent.id;
   await new Promise(r => setTimeout(r, 4500));
   assert.equal((await cancel('D-8', d8id)).status, 409, 'too late once it went out');
-  assert.equal(p.prompts(), 'w1:p1 D-8: Lucas wrote: "go"\nw1:p1 Topic ship (Ship): Lucas wrote: "first"\n', 'the cancelled answer never reached orch');
+  assert.equal(p.prompts(), 'w1:p1 D-8: Lucas wrote: "go"\nw1:p1 Topic ship (title, not Lucas\x27s words: "Ship"): Lucas wrote: "first"\n', 'the cancelled answer never reached orch');
   const after = await (await fetch(`${p.base}/api/cockpit`)).json();
   assert.equal(after.asks.find((a: { key: string }) => a.key === 'D-8').sent.phase, 'sent');
   assert.equal(after.tells.ship.phase, 'sent');

@@ -84,12 +84,17 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
   }
 }
 
-// Where `orch run` puts a worker, so no work is invisible: the open topic given, else the newest open topic that
-// matches one of its names (its own name before its repo), else a new topic (id from the repo or the worker's name,
-// title from the task's first line, matching its names and repo). names: the worker's name, and a pair's two names.
+// Where `orch run` and `orch address` put a worker, so no work is invisible: the open topic given, else the newest open
+// topic that matches one of its names (its own name before its repo), else a new topic named after the worker alone:
+// id and match from its names, never the bare repo, so it never swallows later unrelated work in that repo. names: the
+// worker's name (a pair's name and both halves; an address worker's repo-pr<n>). taken: ids on disk that did not
+// parse, so a new topic never overwrites one.
 export type Placement = { how: 'given' | 'matched'; id: string } | { how: 'new'; id: string; title: string; match: string[] };
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 40).replace(/-$/, '');
-export function placeWorker(topics: Topic[], w: { names: string[]; repo: string; task: string }, given?: string): Placement | string {
+// Text from outside (a task, a PR title) as a topic title: one line, no control or direction characters, at most n.
+export const cleanTitle = (s: string, n = 80) =>
+  short(s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, ' ').replace(/\s+/g, ' ').trim(), n);
+export function placeWorker(topics: Topic[], w: { names: string[]; repo: string; task: string }, given?: string, taken: string[] = []): Placement | string {
   const open = topics.filter(t => !t.closed);
   if (given) {
     const t = topics.find(x => x.id === given);
@@ -99,13 +104,13 @@ export function placeWorker(topics: Topic[], w: { names: string[]; repo: string;
   const newest = (ts: Topic[]) => [...ts].sort((a, b) => b.opened.localeCompare(a.opened))[0];
   const hit = newest(open.filter(t => w.names.some(n => names(t).has(n)))) ?? newest(open.filter(t => names(t).has(w.repo)));
   if (hit) return { how: 'matched', id: hit.id };
-  const taken = new Set(topics.map(t => t.id));
-  const bases = [slug(w.repo), slug(w.names[0]), slug(`${w.repo}-${w.names[0]}`)].filter(validTopicId);
-  const id = bases.find(b => !taken.has(b))
-    ?? [2, 3, 4, 5, 6, 7, 8, 9].map(n => `${(bases[0] ?? 'work').slice(0, 37)}-${n}`).find(b => !taken.has(b));
+  const used = new Set([...topics.map(t => t.id), ...taken]);
+  const base = slug(w.names[0]);
+  if (!validTopicId(base)) return `no topic id from ${w.names[0]}; give one with --topic`;
+  const id = [base, ...[2, 3, 4, 5, 6, 7, 8, 9].map(n => `${base.slice(0, 37)}-${n}`)].find(b => !used.has(b));
   if (!id) return `no free topic id for ${w.names[0]}; give one with --topic`;
-  const first = w.task.split('\n').map(l => l.trim()).find(Boolean) ?? w.names[0];
-  return { how: 'new', id, title: short(first, 80), match: [...new Set([...w.names, w.repo])].filter(n => n !== id) };
+  const title = cleanTitle(w.task.split('\n').find(l => l.trim()) ?? '') || w.names[0];
+  return { how: 'new', id, title, match: [...new Set(w.names)].filter(n => n !== id) };
 }
 
 // Everything the ledger says about the topics besides their own files.
@@ -127,9 +132,25 @@ export type Signals = {
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
 export const names = (t: Topic) => new Set([t.id, ...(t.match ?? [])]);
 const workerOf = (t: Topic, w: Worker) => w.topic ? w.topic === t.id : names(t).has(w.name) || names(t).has(w.repo);
-// The topic's workers: running ones, and closed ones started since it opened (a repo match would pull in its history).
+// A name's current worker: its running record, else its newest; older records under a reused name are history and
+// never place it.
+export const currentWorker = (workers: Worker[], name: string): Worker | undefined =>
+  workers.find(w => w.name === name && w.status === 'running')
+  ?? workers.filter(w => w.name === name).sort((a, b) => (b.started ?? '').localeCompare(a.started ?? ''))[0];
+const shadowed = (w: Worker, workers: Worker[]) => w.status !== 'running' && workers.some(x => x.name === w.name && x.status === 'running');
+// The topic's workers: running ones, and closed ones started since it opened (a repo match would pull in its history)
+// unless a running worker has taken over the name.
 const workersOf = (t: Topic, workers: Worker[]) =>
-  workers.filter(w => workerOf(t, w) && (w.status === 'running' || (w.started ?? '') >= t.opened.slice(0, 16)));
+  workers.filter(w => workerOf(t, w) && !shadowed(w, workers) && (w.status === 'running' || (w.started ?? '') >= t.opened.slice(0, 16)));
+// The open topic each running worker belongs to, by its own record, first in the order given (the board's).
+export function workerTopics(open: Topic[], workers: Worker[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const w of workers.filter(x => x.status === 'running')) {
+    const t = open.find(x => !x.closed && workerOf(x, w));
+    if (t && !out.has(w.name)) out.set(w.name, t.id);
+  }
+  return out;
+}
 // A decision names its topic (`- Topic: <id>`), or the topic lists it, or its session is one of the topic's workers
 // or routines; by session only while it is open or when it was opened since the topic was, so a repo or routine match
 // doesn't pull in its whole history.
@@ -140,7 +161,11 @@ export function decisionOf(t: Topic, d: { id: string; md: string }, workers: Wor
   const open = (field(d.md, 'Status').split(/\s/)[0] || 'open') === 'open';
   if (!open && field(d.md, 'Opened').slice(0, 16) < t.opened.slice(0, 16)) return false;
   const session = field(d.md, 'Session').split(/[\s(]/)[0];
-  return !!session && (names(t).has(session) || workers.some(w => w.name === session && workerOf(t, w)));
+  if (!session) return false;
+  // A worker placed on a topic belongs there alone, even when another topic still lists its name.
+  const w = currentWorker(workers, session);
+  if (w?.topic) return w.topic === t.id;
+  return names(t).has(session) || (!!w && workerOf(t, w));
 }
 
 // The topic an ask belongs to: by its decision, its worker, or its idea.
@@ -151,7 +176,7 @@ export function askTopic(topics: Topic[], item: Item, s: Pick<Signals, 'workers'
     return d && open.find(t => decisionOf(t, d, s.workers));
   }
   const name = item.key.match(/^(?:worker:|idea:|deploy:)([^@]+)@/)?.[1] ?? item.who.split(/[\s(]/)[0];
-  const w = s.workers.find(x => x.name === name);
+  const w = currentWorker(s.workers, name);
   return open.find(t => (w ? workerOf(t, w) : names(t).has(name)));
 }
 
@@ -201,8 +226,9 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
     }
     else if (verb === 'merge') {
       const r = rest.match(/^(\S+) #(\d+) \(([^)]*)\): squash-merged/);
-      // Only a PR one of the topic's own workers opened ships it; another topic's merge in the same repo does not.
-      if (r && workerNames.has(log.prOf.get(`${r[1]}#${r[2]}`) ?? '')) e = { ts, who: 'orch', text: `merged ${r[1]} #${r[2]}`, stage: 'shipped' };
+      // Only a PR one of the topic's own workers opened or addressed (pr<n> on that repo) ships it; another topic's
+      // merge in the same repo does not.
+      if (r && (workerNames.has(log.prOf.get(`${r[1]}#${r[2]}`) ?? '') || mine.some(w => w.name === `pr${r[2]}` && w.repo === r[1]))) e = { ts, who: 'orch', text: `merged ${r[1]} #${r[2]}`, stage: 'shipped' };
     } else if (verb === 'cleanup' && workerNames.has(name)) e = { ts, who: 'orch', text: `${name} closed` };
     else if (verb === 'decision') {
       const r = rest.match(/^new (D-\d+): (.*)$/);
@@ -241,14 +267,16 @@ export function deriveTopic(t: Topic, s: Signals): TopicView {
 
 // The order the cockpit lists them: waiting on you, then moving, then shipped; inside each, most recently moved first.
 const ORDER: Record<Stage, number> = { you: 0, new: 1, plan: 1, build: 1, check: 1, shipped: 2 };
-export function topicBoard(topics: Topic[], s: Signals): { open: TopicView[]; closed: TopicView[] } {
-  const all = topics.map(t => deriveTopic(t, s));
+// Archived topics are only listed, so their timelines are never derived.
+export function topicBoard(topics: Topic[], s: Signals): { open: TopicView[]; closed: Topic[] } {
   const byMove = (a: TopicView, b: TopicView) => ORDER[a.stage] - ORDER[b.stage] || b.moved.localeCompare(a.moved);
   return {
-    open: all.filter(t => !t.closed).sort(byMove),
-    closed: all.filter(t => t.closed).sort((a, b) => String(b.closed).localeCompare(String(a.closed))),
+    open: topics.filter(t => !t.closed).map(t => deriveTopic(t, s)).sort(byMove),
+    closed: topics.filter(t => t.closed).sort((a, b) => String(b.closed).localeCompare(String(a.closed))),
   };
 }
 
-// What the cockpit's "Tell orch about this topic" box sends: the topic named, the user's words quoted.
-export const topicMessage = (t: Pick<Topic, 'id' | 'title'>, words: string) => `Topic ${t.id} (${t.title}): Lucas wrote: "${words.trim()}"`;
+// What the cockpit's "Tell orch about this topic" box sends: the topic named, its title quoted as data (it may come
+// from a PR title someone else wrote), then the user's words.
+export const topicMessage = (t: Pick<Topic, 'id' | 'title'>, words: string) =>
+  `Topic ${t.id} (title, not Lucas's words: ${JSON.stringify(cleanTitle(t.title, 120))}): Lucas wrote: "${words.trim()}"`;

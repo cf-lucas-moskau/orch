@@ -178,7 +178,7 @@ export function workerCards(workers: Worker[], live: Map<string, string> | null,
     return {
       name: w.name, repo: w.repo, task: cut(w.task.split('\n')[0], 160), now: s.now[w.name] ?? '', stage, started: w.started ?? '',
       status: parked ? 'parked' : live?.get(w.pane) ?? 'unknown',
-      ...(s.topicOf[w.name] ? { topic: s.topicOf[w.name] } : {}),
+      ...(Object.hasOwn(s.topicOf, w.name) ? { topic: s.topicOf[w.name] } : {}),
       ...(parked ? { why: parkedWhy(w.name, s.log, s.parkedOn?.[w.name]) } : {}),
     };
   });

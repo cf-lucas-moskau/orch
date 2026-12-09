@@ -25,8 +25,8 @@ import { isMerged, mergedHeads } from './merged.ts';
 import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
 import { tempo as tempoCmd } from './tempo-io.ts';
-import { changeTopic, loadTopics, topic as topicCmd } from './topics-io.ts';
-import { placeWorker } from './topics.ts';
+import { attachTopic, topic as topicCmd } from './topics-io.ts';
+import { cleanTitle } from './topics.ts';
 import { statusLines } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState as loadSeats } from './accounts-io.ts';
 import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewPrompt, type Finding, type Merged } from './review.ts';
@@ -226,6 +226,7 @@ function run([repoArg, name, ...args]: string[]) {
   const k = args.indexOf('--kind');
   const FLAGS = ['--kind', '--from', '--model', '--topic'];
   const rest = args.filter((a, i) => !FLAGS.includes(a) && !FLAGS.includes(args[i - 1]));
+  const given = topicArg(args);
   const p = project(repoArg);
   // Without --from, start from the remote's default branch: a stale local checkout put two audit workers 395 commits behind (2026-10-27).
   // With --from nothing is fetched; the default branch as known locally only tells whether the worker is stacked.
@@ -254,7 +255,7 @@ function run([repoArg, name, ...args]: string[]) {
     && sha(w.branch) === base && git(p.path, 'rev-list', '--count', `${dflt}..${w.branch}`).trim() !== '0')?.name : undefined;
   const model = flag('--model');
   if (model && kind !== 'claude') die('--model is for Claude workers only');
-  const topic = attachTopic({ names: kind === 'both' ? [name, ...names] : names, repo: p.repo, task }, flag('--topic'));
+  const topic = placeOnTopic({ names: kind === 'both' ? [name, ...names] : names, repo: p.repo, task }, given);
   const extra = { base, ...(parent ? { parent } : {}), ...(model ? { model } : {}), topic };
   if (kind === 'both') {
     startWorker(p, names[0], 'claude', task, { pair: name, ...extra }, from, stacked);
@@ -264,15 +265,17 @@ function run([repoArg, name, ...args]: string[]) {
 }
 
 
-// The topic a new worker joins (placeWorker), made when none fits; printed, and logged when new.
-function attachTopic(w: { names: string[]; repo: string; task: string }, given?: string): string {
-  const placed = placeWorker(loadTopics(root), w, given);
+// The topic a new worker joins (attachTopic), printed, and logged when new.
+function topicArg(args: string[]): string | undefined {
+  const at = args.indexOf('--topic');
+  const given = at >= 0 ? args[at + 1] : undefined;
+  if (at >= 0 && (!given || given.startsWith('--'))) die('--topic needs a topic id');
+  return given;
+}
+function placeOnTopic(w: { names: string[]; repo: string; task: string }, given: string | undefined): string {
+  const placed = attachTopic(root, w, given, stamp());
   if (typeof placed === 'string') die(placed);
-  if (placed.how === 'new') {
-    const t = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match }, stamp());
-    if (typeof t === 'string') die(`topic ${placed.id}: ${t}`);
-    log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
-  }
+  if (placed.how === 'new') log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
   console.log(`topic ${placed.id} (${placed.how === 'new' ? `new: ${placed.title}` : placed.how})`);
   return placed.id;
 }
@@ -881,8 +884,8 @@ function prs([repoArg]: string[]) {
 
 function address([repoArg, n, ...args]: string[]) {
   if (!repoArg || !n) die('usage: orch address <repo> <pr> [--kind codex] [--own <review-file>] [--topic <id>]');
+  const given = topicArg(args);
   const p = project(repoArg);
-  const topicFlag = args.includes('--topic') ? args[args.indexOf('--topic') + 1] : undefined;
   const kind = (args.includes('--kind') ? args[args.indexOf('--kind') + 1] : 'claude') as Kind;
   const { me, prs } = openPrs(p);
   const found = triagePrs(prs, me).find(x => x.pr.number === Number(n.replace('#', ''))) ?? die(`#${n} is not an open PR in ${p.repo}`);
@@ -900,7 +903,8 @@ function address([repoArg, n, ...args]: string[]) {
   if ('error' in target) die(target.error);
   git(p.path, 'fetch', '-q', 'origin', target.ref);
   const from = git(p.path, 'rev-parse', 'FETCH_HEAD').trim();
-  const topic = attachTopic({ names: [`pr${t.pr.number}`], repo: p.repo, task: `PR #${t.pr.number}: ${t.pr.title}` }, topicFlag);
+  // Named repo-pr<n>: a bare pr<n> would match another repo's PR of the same number.
+  const topic = placeOnTopic({ names: [`${p.repo}-pr${t.pr.number}`], repo: p.repo, task: `PR #${t.pr.number}: ${cleanTitle(t.pr.title)}` }, given);
   startWorker(p, `pr${t.pr.number}`, kind, addressTask(t.pr, t.feedback),
     { base: from, prHead: target.branch, ...(target.remote ? { prRemote: target.remote } : {}), topic }, from);
 }

@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyOp, parseTopic, renderTopic, validTopicId, type Op, type Topic } from './topics.ts';
+import { applyOp, parseTopic, placeWorker, renderTopic, validTopicId, type Op, type Placement, type Topic } from './topics.ts';
 
 export const topicsDir = (root: string) => join(root, 'topics');
 export function loadTopics(root: string): Topic[] {
@@ -83,6 +83,8 @@ async function lockedAsync<T>(root: string, id: string, fn: () => T, waitMs = 20
 
 // Read, change and write one topic under its lock: the new topic, or why not.
 const change = (root: string, id: string, op: Op, now: string) => () => {
+  // A file that is there but does not parse is never overwritten by a new topic.
+  if (op.op === 'new' && existsSync(join(topicsDir(root), `${id}.json`))) return `topic ${id} exists already`;
   const next = applyOp(loadTopic(root, id), op, now);
   if (typeof next !== 'string') saveTopic(root, next);
   return next;
@@ -93,6 +95,28 @@ export function changeTopic(root: string, id: string, op: Op, now: string): Topi
 // The same for the server: a busy lock comes back as the reason, never as a wait on the event loop.
 export async function changeTopicAsync(root: string, id: string, op: Op, now: string, waitMs?: number): Promise<Topic | string> {
   try { return await lockedAsync(root, id, change(root, id, op, now), waitMs); } catch (e) { return (e as Error).message; }
+}
+
+// The topic a new worker joins (placeWorker), made when none fits. A concurrent dispatch that made the same topic
+// first wins: the topics are read again and the worker joins what is there. seen: the topics and the ids of every
+// topic file (readable or not) as first read; a test passes an older read to stand for the race.
+export type Attached = Exclude<Placement, string>;
+const snapshot = (root: string) => ({
+  topics: loadTopics(root),
+  ids: existsSync(topicsDir(root)) ? readdirSync(topicsDir(root)).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [],
+});
+export function attachTopic(root: string, w: { names: string[]; repo: string; task: string }, given: string | undefined, now: string,
+  seen: { topics: Topic[]; ids: string[] } = snapshot(root)): Attached | string {
+  let last = '';
+  for (let i = 0; i < 3; i++, seen = snapshot(root)) {
+    const placed = placeWorker(seen.topics, w, given, seen.ids);
+    if (typeof placed === 'string' || placed.how !== 'new') return placed;
+    const made = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match }, now);
+    if (typeof made !== 'string') return placed;
+    if (!/exists already/.test(made)) return `topic ${placed.id}: ${made}`;
+    last = made;
+  }
+  return last;
 }
 
 const USAGE = `usage: orch topic new <id> "<title>" [--match name,repo,...]
