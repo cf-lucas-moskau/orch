@@ -4,7 +4,7 @@
 // Tailnet requests need a token cookie (secrets/queue-token), set by a one-time login link printed to stdout; localhost needs none.
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lookup as dnsLookup } from 'node:dns';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import { get as httpsGet } from 'node:https';
@@ -19,7 +19,7 @@ import { orchPane, parseRoutine, type Routine, type RoutineState } from './routi
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
-import { arrived, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry } from './talk.ts';
+import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
@@ -294,7 +294,8 @@ const HOLD_MS = Number(process.env.ORCH_QUEUE_HOLD_MS ?? 6000);
 // id: this entry, so an Undo from a device that still shows an older entry cancels nothing newer. words: the free text
 // as typed, so Undo or a failure gives it back to whichever device shows the box. warn: sent, with a problem after.
 // talk: a talk panel message's target (new, talk or a topic id) and, once made or known, its topic.
-type Out = { id: string; text: string; words?: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; warn?: string; timer?: NodeJS.Timeout; talk?: { target: string; topic?: string } };
+// talk.from: the transcript's size when steer began typing it; talk.off: the transcript line it became (claim()).
+type Out = { id: string; text: string; words?: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; warn?: string; timer?: NodeJS.Timeout; talk?: { target: Target; topic?: string; from?: number; off?: number } };
 const outbox = new Map<string, Out>();
 let outboxStamp = 0;
 const touch = () => { outboxStamp++; };
@@ -366,57 +367,101 @@ async function steerOrch(text: string): Promise<{ ok: boolean; msg: string }> {
   return { ok: r.code === 0, msg: r.out };
 }
 
-// The talk panel (src/talk.ts): orch's transcript read from its tail, folded into Lucas's and orch's exchange, plus
-// the panel's messages still in the outbox or not yet in the transcript. Rebuilt only when the transcript grew, the
-// outbox or the topics moved, or a minute passed (working ends after 20 silent minutes).
+// The talk panel (src/talk.ts): orch's transcript read from its tail by a timer, off the request path and at most
+// TALK_CHUNK bytes a tick, folded into Lucas's and orch's exchange, plus the panel's messages still in the outbox. Only
+// lines the panel uses (prompts, orch's text, turn ends) move talkVersion; tool traffic changes nothing it shows.
 const TALK_BACK = Number(process.env.ORCH_TALK_BACK ?? 8 << 20);
-const SHOTS = join(root, 'talk');
+const TALK_CHUNK = 2 << 20;
+const TALK_KEEP = 6000;
 const transcriptOf = (sid: string) => join(homedir(), '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'), `${sid}.jsonl`);
-// Only names the cockpit gave its own screenshots, so no path can climb out of talk/.
-const shotsIn = (s: string) => [...s.matchAll(/\[screenshot: (\/[^\]\s]+)\]/g)].map(m => m[1])
-  .filter(p => dirname(p) === SHOTS && /^\d{14}-[0-9a-f]{6}\.(png|jpg|webp|gif)$/.test(basename(p)));
-let talkTail: Tail | null = null, talkEntries: Entry[] = [], talkSid = '';
-let talkBuilt: { fp: string; value: ReturnType<typeof buildTalk> } | null = null;
-// The screenshots the panel shows; /media serves these too.
-const talkMedia = new Set<string>();
-function talk() {
+let talkTail: Tail | null = null, talkEntries: Entry[] = [], talkSid = '', talkVersion = 0;
+// The transcript lines the panel's own messages became (by claim()), with what the row should still say: the message
+// that went (key), the topic a New topic made, a warning such as a failed topic note.
+const claims = new Map<number, { key: string; topic?: string; warn?: string }>();
+const talkSize = () => { try { return statSync(transcriptOf(talkSid)).size; } catch { return 0; } };
+function readTalk() {
   const sid = orchSid || process.env.ORCH_SID || '';
-  if (sid !== talkSid) { talkSid = sid; talkTail = null; talkEntries = []; }
-  const r = sid ? readTail(talkTail, transcriptOf(sid), TALK_BACK) : { tail: null, lines: [], fresh: false };
-  if (r.fresh) talkEntries = [];
+  if (sid !== talkSid) { talkSid = sid; talkTail = null; talkEntries = []; claims.clear(); talkVersion++; }
+  if (!sid) return;
+  const had = !!talkTail;
+  const r = readTail(talkTail, transcriptOf(sid), TALK_BACK, TALK_CHUNK);
+  if (r.fresh) { talkEntries = []; claims.clear(); talkVersion++; }
+  if (had !== !!r.tail) talkVersion++;
   talkTail = r.tail;
-  for (const l of r.lines) { const e = parseEntry(l); if (e) talkEntries.push(e); }
-  if (talkEntries.length > 20_000) talkEntries = talkEntries.slice(-10_000);
-  // A message leaves the outbox once orch's transcript has it (until: when its hold ended and it went); one that failed,
-  // or went and never showed, after 30 min.
-  let gone = false;
-  for (const [k, o] of outbox) {
-    if (!k.startsWith('talk:') || o.phase === 'held' || o.phase === 'sending') continue;
-    if ((o.phase === 'sent' && arrived({ text: o.text, at: o.until }, talkEntries)) || Date.now() - o.until > 30 * 60_000) { outbox.delete(k); gone = true; }
+  for (const l of r.lines) { const e = parseEntry(l.text, l.off); if (e) { talkEntries.push(e); talkVersion++; } }
+  if (talkEntries.length > TALK_KEEP * 2) {
+    talkEntries = talkEntries.slice(-TALK_KEEP);
+    for (const off of claims.keys()) if (off < talkEntries[0].off) claims.delete(off);
   }
-  if (gone) touch();
+  // Each message steer started typing claims the first matching prompt after that point; once it is sent, its transcript
+  // row stands for it and it leaves the outbox. One that failed, or went and never showed, leaves after 30 min.
+  for (const [k, o] of outbox) {
+    if (!k.startsWith('talk:') || !o.talk || o.phase === 'held') continue;
+    if (o.talk.off === undefined && o.talk.from !== undefined) {
+      const off = claim({ text: o.text, from: o.talk.from }, talkEntries, claims);
+      if (off !== undefined) { o.talk.off = off; claims.set(off, { key: k }); talkVersion++; }
+    }
+    const c = o.talk.off !== undefined ? claims.get(o.talk.off) : undefined;
+    if (o.phase === 'sent' && c) { Object.assign(c, o.talk.topic ? { topic: o.talk.topic } : {}, o.warn ? { warn: o.warn } : {}); outbox.delete(k); touch(); talkVersion++; }
+    else if (o.phase !== 'sending' && Date.now() - o.until > 30 * 60_000) { outbox.delete(k); touch(); }
+  }
+  // Behind after this chunk: the next one comes at once instead of a second later.
+  if (r.behind > 0) setImmediate(readTalk);
+}
+let talkBuilt: { fp: string; value: ReturnType<typeof buildTalk> } | null = null;
+function talk() {
   const st = (p: string) => { try { return String(statSync(join(root, p)).mtimeMs); } catch { return '-'; } };
-  const fp = [sid, talkTail?.size ?? 0, outboxStamp, st('topics'), Math.floor(Date.now() / 60_000)].join('|');
-  if (talkBuilt?.fp !== fp) talkBuilt = { fp, value: buildTalk(sid) };
+  const fp = [talkSid, talkVersion, outboxStamp, st('topics'), Math.floor(Date.now() / 60_000)].join('|');
+  if (talkBuilt?.fp !== fp) talkBuilt = { fp, value: buildTalk() };
   return talkBuilt.value;
 }
-function buildTalk(sid: string) {
+function buildTalk() {
   const topics = loadTopics(root), workers = json<Worker[]>('workers.json', []);
+  const known = new Map<string, string | undefined>();
   const decisionTopic = (id: string) => {
-    const md = read(join('decisions', `${id}.md`));
-    return md ? topics.find(t => decisionOf(t, { id, md }, workers))?.id : undefined;
+    if (!known.has(id)) { const md = read(join('decisions', `${id}.md`)); known.set(id, md ? topics.find(t => decisionOf(t, { id, md }, workers))?.id : undefined); }
+    return known.get(id);
   };
   const ts = turns(talkEntries);
-  const rows = talkRows(ts, topics, decisionTopic).slice(-300);
-  // One still sending can be in the transcript already (steer returns after orch took it): the transcript row shows it.
-  const pending = [...outbox].filter(([k, o]) => k.startsWith('talk:') && !(o.phase === 'sending' && arrived({ text: o.text, at: o.until }, talkEntries))).map(([k, o]) => ({ key: k, ...outboxView(k)!, target: o.talk?.target ?? 'talk', ...(o.talk?.topic ? { topic: o.talk.topic } : {}) }));
-  talkMedia.clear();
-  for (const s of [...rows.map(r => r.kind === 'you' ? r.text : ''), ...pending.map(p => p.words ?? '')]) for (const p of shotsIn(s)) if (existsSync(p)) talkMedia.add(p);
-  const shown = { found: !!sid && !!talkTail, rows, working: working(ts, Date.now()), pending };
+  const rows = talkRows(ts, topics, decisionTopic).slice(-300).map(r => {
+    const c = r.kind === 'you' ? claims.get(r.off) : undefined;
+    return c ? { ...r, sent: c.key, ...(c.topic ? { made: c.topic } : {}), ...(c.warn ? { warn: c.warn } : {}) } : r;
+  });
+  // A message is pending until its transcript line is claimed; then that row shows it (with the key that sent it).
+  const pending = [...outbox].filter(([k, o]) => k.startsWith('talk:') && o.talk && o.talk.off === undefined)
+    .map(([k, o]) => ({ key: k, ...outboxView(k)!, target: o.talk!.target, ...(o.talk!.topic ? { topic: o.talk!.topic } : {}) }));
+  const shown = { found: !!talkSid && !!talkTail, rows, working: working(ts, Date.now()), pending };
   return { ...shown, rev: cockpitRev(shown) };
 }
 
-// A screenshot pasted into the panel, saved under talk/ so orch can read it by its path.
+// A screenshot pasted into the panel waits in talk/tmp/ until its message goes, then moves to talk/ (kept: orch and the
+// transcript name it). Unsent ones are deleted on Remove or Discard, and after a day by the hourly sweep.
+const SHOTS = join(root, 'talk'), SHOT_TMP = join(SHOTS, 'tmp');
+const SHOT_NAME = /^\d{14}-[0-9a-f]{6}\.(png|jpg|webp|gif)$/;
+// A path the cockpit gave a screenshot: its own name in talk/ or talk/tmp/, a plain file, no symlink on the way.
+function isShot(p: string): boolean {
+  if (!SHOT_NAME.test(basename(p)) || ![SHOTS, SHOT_TMP].includes(dirname(p))) return false;
+  try { return lstatSync(p).isFile() && lstatSync(dirname(p)).isDirectory() && lstatSync(SHOTS).isDirectory(); } catch { return false; }
+}
+const shotIn = (s: string) => s.match(/\[screenshot: (\/[^\]\s]+)\]$/)?.[1];
+const heldShots = () => new Set([...outbox.values()].flatMap(o => { const p = shotIn(o.words ?? ''); return p ? [p] : []; }));
+function sweepShots() {
+  const keep = heldShots();
+  let names: string[] = [];
+  try { names = readdirSync(SHOT_TMP); } catch { return; }
+  for (const n of names) {
+    const p = join(SHOT_TMP, n);
+    try { if (isShot(p) && !keep.has(p) && Date.now() - statSync(p).mtimeMs > 24 * 36e5) unlinkSync(p); } catch { /* gone */ }
+  }
+}
+// A screenshot's message goes: it moves out of tmp/, and the words name its new place.
+function settleShot(words: string): string {
+  const p = shotIn(words);
+  if (!p || dirname(p) !== SHOT_TMP || !isShot(p)) return words;
+  const to = join(SHOTS, basename(p));
+  renameSync(p, to);
+  return words.replace(p, to);
+}
 const SHOT_TYPES: Record<string, { ext: string; magic: (b: Buffer) => boolean }> = {
   'image/png': { ext: 'png', magic: b => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
   'image/jpeg': { ext: 'jpg', magic: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
@@ -491,11 +536,12 @@ const body = (req: IncomingMessage) => new Promise<string>((res, rej) => {
   req.on('end', () => res(s));
   req.on('error', rej);
 });
-const bytes = (req: IncomingMessage, max: number) => new Promise<Buffer>((res, rej) => {
+// The body's bytes, or null when it passes max: the rest is read and dropped, so the client still gets the 413.
+const bytes = (req: IncomingMessage, max: number) => new Promise<Buffer | null>((res, rej) => {
   const parts: Buffer[] = [];
   let n = 0;
-  req.on('data', (c: Buffer) => { n += c.length; if (n > max) { rej(new Error('too large')); req.destroy(); } else parts.push(c); });
-  req.on('end', () => res(Buffer.concat(parts)));
+  req.on('data', (c: Buffer) => { n += c.length; if (n <= max) parts.push(c); });
+  req.on('end', () => res(n > max ? null : Buffer.concat(parts)));
   req.on('error', rej);
 });
 function reply(res: ServerResponse, code: number, data: unknown) {
@@ -544,17 +590,15 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   }
   // The talk panel's exchange; ?rev= as for the cockpit.
   if (req.method === 'GET' && url.pathname === '/api/talk') {
-    // orch's session id comes from herdr's first answer after a start.
-    await panesRead;
     const t = talk();
     if (url.searchParams.get('rev') === t.rev) return reply(res, 200, { rev: t.rev, same: true, at: new Date().toISOString() });
     return reply(res, 200, { ...t, at: new Date().toISOString() });
   }
-  // Only files the current build named, so the page can't be turned into a file reader.
+  // Only files the current build named, and the talk panel's own screenshots, so the page can't be turned into a file reader.
   if (req.method === 'GET' && (url.pathname === '/media' || url.pathname === '/doc')) {
     const p = url.searchParams.get('p') ?? '';
     cockpit();
-    if (!(url.pathname === '/media' ? allowed!.media.has(p) || talkMedia.has(p) : allowed!.docs.has(p))) return reply(res, 404, { error: 'not in the queue' });
+    if (!(url.pathname === '/media' ? allowed!.media.has(p) || isShot(p) : allowed!.docs.has(p))) return reply(res, 404, { error: 'not in the queue' });
     return sendFile(req, res, p, url.pathname === '/media' ? TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' : 'text/plain; charset=utf-8');
   }
   if (req.method === 'GET' && url.pathname === '/api/frame') {
@@ -600,53 +644,71 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     if (forged()) return reply(res, 403, { error: 'forbidden' });
     const type = SHOT_TYPES[String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()];
     if (!type) return reply(res, 415, { error: 'a screenshot is png, jpeg, webp or gif' });
-    let b: Buffer;
-    try { b = await bytes(req, SHOT_MAX); } catch { return reply(res, 413, { error: `a screenshot is at most ${SHOT_MAX >> 20} MB` }); }
+    const b = await bytes(req, SHOT_MAX);
+    if (!b) return reply(res, 413, { error: `a screenshot is at most ${SHOT_MAX >> 20} MB` });
     if (!type.magic(b)) return reply(res, 415, { error: 'that is not the image it says it is' });
-    mkdirSync(SHOTS, { recursive: true });
-    const path = join(SHOTS, `${new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}.${type.ext}`);
+    mkdirSync(SHOT_TMP, { recursive: true });
+    const path = join(SHOT_TMP, `${new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}.${type.ext}`);
     writeFileSync(path, b);
-    talkMedia.add(path);
     return reply(res, 200, { path });
+  }
+  // A screenshot taken off the composer or discarded with its message: deleted unless a waiting message still names it.
+  if (req.method === 'POST' && url.pathname === '/api/talk/shot/drop') {
+    if (forged()) return reply(res, 403, { error: 'forbidden' });
+    let a: { path?: string };
+    try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
+    const p = String(a.path ?? '');
+    if (!isShot(p) || dirname(p) !== SHOT_TMP) return reply(res, 404, { error: 'no unsent screenshot there' });
+    if (heldShots().has(p)) return reply(res, 409, { error: 'a waiting message still has it' });
+    unlinkSync(p);
+    return reply(res, 200, { ok: true });
   }
   // A talk message: to a new topic (made first, at its turn to go), an open topic, or no topic. It waits in the outbox
   // like an answer (Undo) and reaches orch through the same steer.
   if (req.method === 'POST' && url.pathname === '/api/talk') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
-    let a: { target?: string; text?: string; shot?: string };
+    let a: { target?: unknown; text?: string; shot?: string };
     try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
     const target = parseTarget(a.target);
-    if (!target) return reply(res, 400, { error: 'target is new, talk or an open topic' });
+    if (!target) return reply(res, 400, { error: 'target is { kind: new | talk } or { kind: topic, id }' });
     const shot = String(a.shot ?? '');
-    if (shot && !(shotsIn(`[screenshot: ${shot}]`).length && existsSync(shot))) return reply(res, 400, { error: 'that screenshot is not one the cockpit saved' });
+    if (shot && !isShot(shot)) return reply(res, 400, { error: 'that screenshot is not one the cockpit saved' });
     const words = String(a.text ?? '').trim();
     if (!words && !shot) return reply(res, 400, { error: 'write something first' });
-    const full = shot ? `${words}${words ? ' ' : ''}[screenshot: ${shot}]` : words;
+    const typed = shot ? `${words}${words ? ' ' : ''}[screenshot: ${shot}]` : words;
     const topic = target.kind === 'topic' ? loadTopics(root).find(t => t.id === target.id && !t.closed) : undefined;
     if (target.kind === 'topic' && !topic) return reply(res, 404, { error: `no open topic ${target.id}` });
     const key = `talk:${randomBytes(4).toString('hex')}`;
-    const r = await hold(key, talkMessage(target, full, topic), async () => {
+    const r = await hold(key, talkMessage(target, typed, topic), async () => {
       const o = outbox.get(key);
       let t = topic;
-      // The topic is made when the message goes, so an Undo leaves none behind. A same id made meanwhile takes the next.
-      for (let i = 0; target.kind === 'new' && !t && i < 3; i++) {
-        const ids = existsSync(join(root, 'topics')) ? readdirSync(join(root, 'topics')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
-        const n = newTopicFrom(words, ids, new Date());
-        const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title }, stamp());
-        if (typeof made !== 'string') { t = made; logLine(`topic new ${made.id}: ${made.title}`); }
-        else if (!/exists already/.test(made)) return { ok: false, msg: `the new topic: ${made}` };
+      // The topic is made when the message goes, so an Undo leaves none behind. An id taken meanwhile takes the next.
+      if (target.kind === 'new') {
+        const taken = existsSync(join(root, 'topics')) ? readdirSync(join(root, 'topics')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
+        for (let i = 0; !t && i < 3; i++) {
+          const n = newTopicFrom(words, taken, new Date());
+          const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title }, stamp());
+          if (typeof made !== 'string') { t = made; logLine(`topic new ${made.id}: ${made.title}`); }
+          else if (/exists already/.test(made)) taken.push(n.id);
+          else return { ok: false, msg: `the new topic: ${made}` };
+        }
+        if (!t) return { ok: false, msg: 'no free id for the new topic' };
+        if (o?.talk) o.talk.topic = t.id;
       }
-      if (target.kind === 'new' && !t) return { ok: false, msg: 'no free id for the new topic' };
-      if (o?.talk && t) o.talk.topic = t.id;
+      // From here on the words name the screenshot where it is kept; a failure gives back those words.
+      const full = settleShot(typed);
+      if (o) o.words = full;
       const text = talkMessage(target, full, t);
       if (o) o.text = text;
-      const sent = await tellOrch(text);
+      // At its turn in the send line, just before steer types it: the point its transcript line comes after.
+      const sent = await tellOrch(text, () => { if (o?.talk) o.talk.from = talkSize(); return undefined; });
       if (!sent.ok || !t) return sent;
       const noted = await changeTopicAsync(root, t.id, { op: 'note', text: full, who: 'you' }, stamp(), 10_000);
       return typeof noted === 'string' ? { ...sent, warn: `sent to orch, but the note on the topic failed: ${noted}` } : sent;
-    }, full, { target: target.kind === 'topic' ? target.id : target.kind, ...(topic ? { topic: topic.id } : {}) });
+    }, typed, { target, ...(topic ? { topic: topic.id } : {}) });
     if (r && !r.ok) return reply(res, 502, { error: r.msg, key, ...outboxView(key) });
-    return reply(res, r ? 200 : 202, { ok: true, key, ...outboxView(key) });
+    // Sent within the request (no hold): the transcript may have claimed it already, so the result says what happened.
+    return reply(res, r ? 200 : 202, { ok: true, key, ...outboxView(key), ...(r?.warn ? { phase: 'sent', warn: r.warn } : {}) });
   }
   if (req.method === 'POST' && url.pathname === '/api/answer') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
@@ -694,7 +756,10 @@ for (const h of hosts) {
 newLoginLink();
 void refreshPrs();
 setInterval(() => void refreshPrs(), 60_000);
-const panesRead = refreshPanes(); refreshOrg();
+// orch's session id comes from herdr's first answer; the talk panel's transcript is read from then on, once a second.
+void refreshPanes().then(() => { readTalk(); setInterval(readTalk, 1000); }); refreshOrg();
+sweepShots();
+setInterval(sweepShots, 36e5);
 setInterval(() => { void refreshPanes(); refreshOrg(); }, 30_000);
 // ORCH_ART_LIVE=off (tests): no network reads of the live atlases.
 if (ART_LIVE !== 'off') {

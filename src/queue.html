@@ -971,19 +971,33 @@ async function tellUndo(id) {
 
 // Talk to orch: the panel polls /api/talk (every 2.5 s while open, every 10 s for the button's dot). Its list is keyed
 // and patched like the rest; the composer, its draft and its screenshot are never rebuilt by a poll.
+// A target is { kind: 'new' | 'talk' } or { kind: 'topic', id }, never a bare string a topic id could collide with.
+function savedTarget() {
+  try {
+    const t = JSON.parse(localStorage.getItem('orch.talk.target') ?? '');
+    if (t?.kind === 'new' || t?.kind === 'talk' || (t?.kind === 'topic' && typeof t.id === 'string')) return t;
+  } catch { /* none, or the old string form */ }
+  return { kind: 'talk' };
+}
+const sameTarget = (a, b) => a.kind === b.kind && (a.kind !== 'topic' || a.id === b.id);
 const T = {
-  open: false, data: null, quiet: false, shot: null, busy: false, note: '', error: '', stick: false, follow: true,
-  // The last message sent to New topic: once its topic exists, the next message goes there.
+  open: false, data: null, quiet: false, busy: false, note: '', error: '', stick: false, follow: true,
+  // The composer's screenshot: { path } once saved on the server, { blob, uploading } while it uploads.
+  shot: localStorage.getItem('orch.talk.shot') ? { path: localStorage.getItem('orch.talk.shot') } : null,
+  // The key of the last message sent to New topic: once its topic exists, the next message goes there.
   lastNew: null,
-  target: localStorage.getItem('orch.talk.target') || 'talk',
-  // Failed messages this tab already took back into the composer.
+  target: savedTarget(),
+  // Failed messages this tab already took back.
   gone: new Set(),
+  // Messages taken back with Undo or Back while the box held another draft: they wait above the box, never mixed in.
+  back: JSON.parse(localStorage.getItem('orch.talk.back') || '[]'),
+  // Row html by key and signature, so an unchanged reply is never run through markdown again.
+  memo: new Map(),
 };
 const tkInput = $('tkInput');
-// steer types a message as one line.
-const oneLine = s => String(s ?? '').replace(/\s+/g, ' ').trim();
 tkInput.value = localStorage.getItem('orch.talk.draft') || '';
 const saveTalkDraft = () => localStorage.setItem('orch.talk.draft', tkInput.value);
+const saveBack = () => localStorage.setItem('orch.talk.back', JSON.stringify(T.back));
 function openTalk() {
   if (!T.open) {
     T.open = true; T.stick = true;
@@ -1002,18 +1016,21 @@ function closeTalk() {
   $('talkBtn').setAttribute('aria-expanded', 'false');
 }
 let tkLoading = false, tkTicks = 0;
+// A poll the server answers with same: true renders nothing.
 async function loadTalk(force = false) {
   if (tkLoading) return;
   tkLoading = true;
+  const was = T.error;
+  let changed = force;
   try {
     const r = await fetch(`/api/talk${T.data && !force ? `?rev=${encodeURIComponent(T.data.rev)}` : ''}`, { cache: 'no-store' });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.statusText);
     T.error = '';
-    if (!d.same) T.data = d;
+    if (!d.same) { T.data = d; changed = true; }
   } catch (e) { T.error = e.message; }
   finally { tkLoading = false; }
-  renderTalk();
+  if (changed || was !== T.error) renderTalk();
 }
 setInterval(() => { if (T.open || ++tkTicks % 4 === 0) loadTalk(); }, 2500);
 
@@ -1025,34 +1042,48 @@ function youText(text) {
   const words = String(text).replace(/\s*\[screenshot: [^\]\s]+\]/g, '').trim();
   return esc(words) + shots.map(p => `<a href="/media?p=${encodeURIComponent(p)}" target="_blank" rel="noreferrer"><img src="/media?p=${encodeURIComponent(p)}" alt="Screenshot you sent" loading="lazy"></a>`).join('');
 }
+// One row's html, built only when its signature changed.
+function memo(key, sig, build) {
+  const m = T.memo.get(key);
+  if (m?.sig === sig) return m;
+  const it = { key, sig, html: build() };
+  T.memo.set(key, it);
+  return it;
+}
 function talkRow(r, prev) {
   const when = shortWhen(r.ts, prev);
   if (r.kind === 'quiet') {
     const n = r.lines.length, what = `${n} watcher event${n === 1 ? '' : 's'}`;
-    return { key: r.key, sig: JSON.stringify([n, r.until, T.quiet]), html: `<li><button class="tk-quiet" data-tkquiet="1" aria-expanded="${T.quiet}">${T.quiet ? what : `${what} hidden`}</button>${T.quiet
-      ? `<div class="tk-qlines">${r.lines.map(l => `<span>${esc(shortWhen(l.ts))} ${esc(l.text)}</span>`).join('')}</div>` : ''}</li>` };
+    return memo(r.key, JSON.stringify([n, r.until, T.quiet]), () => `<li><button class="tk-quiet" data-tkquiet="1" aria-expanded="${T.quiet}">${T.quiet ? what : `${what} hidden`}</button>${T.quiet
+      ? `<div class="tk-qlines">${r.lines.map(l => `<span>${esc(shortWhen(l.ts))} ${esc(l.text)}</span>`).join('')}</div>` : ''}</li>`);
   }
-  const tag = tkTag(r.topic);
-  const sig = JSON.stringify([r, when, tag]);
-  if (r.kind === 'you') return { key: r.key, sig, html: `<li><div class="tk-meta"><span class="who me">You</span><span class="when">${esc(when)}</span>${tag}${r.decision && !r.topic ? `<span class="tag">${esc(r.decision)}</span>` : ''}${r.how === 'new' ? '<span>new topic</span>' : ''}</div><div class="tk-you">${youText(r.text)}</div></li>` };
-  return { key: r.key, sig, html: `<li><div class="tk-meta"><span class="who">orch</span><span class="when">${esc(when)}</span>${tag}${r.unasked ? '<span>on its own</span>' : ''}</div><div class="tk-orch md">${markdown(r.text)}</div></li>` };
+  const title = r.topic ? topicTitle(r.topic.id) ?? r.topic.title : '';
+  const sig = JSON.stringify([r, when, title]);
+  if (r.kind === 'you') return memo(r.key, sig, () => `<li><div class="tk-meta"><span class="who me">You</span><span class="when">${esc(when)}</span>${tkTag(r.topic)}${r.decision && !r.topic ? `<span class="tag">${esc(r.decision)}</span>` : ''}${r.how === 'new' ? '<span>new topic</span>' : ''}</div><div class="tk-you">${youText(r.text)}</div>${r.warn ? `<div class="tk-state"><span class="err">${esc(r.warn)}</span></div>` : ''}</li>`);
+  return memo(r.key, sig, () => `<li><div class="tk-meta"><span class="who">orch</span><span class="when">${esc(when)}</span>${tkTag(r.topic)}${r.unasked ? '<span>on its own</span>' : ''}</div><div class="tk-orch md">${markdown(r.text)}</div></li>`);
 }
+const targetLabel = (t, made) => t.kind === 'new' ? (made ? topicTitle(made) ?? made : 'New topic') : t.kind === 'talk' ? '' : topicTitle(t.id) ?? t.id;
 // A message from this panel that is not in orch's transcript yet: held (Undo), sending, sent, or failed (Back).
 function pendingRow(p, busy) {
-  const label = p.target === 'new' ? (p.topic ? topicTitle(p.topic) ?? p.topic : 'New topic') : p.target === 'talk' ? '' : topicTitle(p.target) ?? p.target;
+  const label = targetLabel(p.target ?? { kind: 'talk' }, p.topic);
   const st = p.phase === 'held' ? `<span data-until="${p.until - S.skew}"></span><button data-tkundo="${esc(p.key)}">Undo</button>`
     : p.phase === 'sending' ? '<span>Sending…</span>'
     : p.phase === 'sent' ? `<span>Sent ${esc(p.at)}${busy ? '. orch is busy and reads it next' : ''}.</span>${p.warn ? `<span class="err">${esc(p.warn)}</span>` : ''}`
     : `<span class="err">Not sent: ${esc(p.error ?? '')}</span><button data-tkback="${esc(p.key)}">Back</button>`;
   return { key: `p:${p.key}`, sig: JSON.stringify([p, busy, label]), html: `<li><div class="tk-meta"><span class="who me">You</span>${label ? `<span class="tk-tag">${esc(label)}</span>` : ''}</div><div class="tk-you">${youText(p.words ?? '')}</div><div class="tk-state">${st}</div></li>` };
 }
+// A message taken back that waits until the box is free for it, or is thrown away.
+function backRow(b) {
+  const label = targetLabel(b.target);
+  return { key: `b:${b.id}`, sig: JSON.stringify([b, label]), html: `<li><div class="tk-meta"><span class="who me">You</span>${label ? `<span class="tk-tag">${esc(label)}</span>` : ''}</div><div class="tk-you">${youText(b.shot ? `${b.words} [screenshot: ${b.shot}]` : b.words)}</div><div class="tk-state"><span>Taken back, not sent.</span><button data-tkedit="${esc(b.id)}">Put in the box</button><button data-tkdiscard="${esc(b.id)}">Discard</button></div></li>` };
+}
 function renderTalk() {
   const d = T.data, busy = !!d?.working;
   $('talkDot').classList.toggle('busy', busy);
+  // The topic a New topic message made, by the message's own key: from its outbox entry, or the row it became.
   if (d && T.lastNew) {
-    const made = d.pending.find(p => p.key === T.lastNew.key)?.topic
-      ?? d.rows.findLast(r => r.kind === 'you' && r.how === 'new' && oneLine(r.text) === oneLine(T.lastNew.words))?.topic?.id;
-    if (made) { T.lastNew = null; if (T.target === 'new') setTarget(made); }
+    const made = d.pending.find(p => p.key === T.lastNew)?.topic ?? d.rows.find(r => r.sent === T.lastNew)?.made;
+    if (made) { T.lastNew = null; if (T.target.kind === 'new') setTarget({ kind: 'topic', id: made }); }
   }
   if (!T.open) return;
   const [cls, txt] = T.error ? ['pill off', 'offline'] : !d ? ['pill off', 'loading'] : !d.found ? ['pill off', 'replies not found'] : busy ? ['pill busy', 'working'] : ['pill', 'listening'];
@@ -1067,6 +1098,8 @@ function renderTalk() {
     let prev = null;
     for (const r of d.rows) { items.push(talkRow(r, prev)); prev = r.ts; }
     for (const p of d.pending.filter(p => !T.gone.has(p.id))) items.push(pendingRow(p, busy));
+    for (const b of T.back) items.push(backRow(b));
+    if (T.memo.size > 2000) for (const k of [...T.memo.keys()].slice(0, 1000)) T.memo.delete(k);
     if (busy) items.push({ key: '-work', sig: 'w', html: '<li><div class="tk-work"><b>orch</b><i>●</i><i>●</i><i>●</i><span>working</span></div></li>' });
     if (!items.length) items.push({ key: '-empty', sig: String(d.found), html: `<li class="tk-empty">${d.found ? 'Nothing said yet. Write below; orch answers here.' : 'orch’s session transcript was not found, so its replies cannot show here. What you send still reaches orch.'}</li>` });
   } else items.push({ key: '-empty', sig: 'load', html: '<li class="tk-empty">Loading…</li>' });
@@ -1082,76 +1115,114 @@ function renderTalk() {
 // The targets: New topic, each open topic, Just talk. A target that is gone stays until another is picked.
 function renderTalkChips() {
   const topics = S.data?.topics ?? [];
-  const chips = [['new', 'New topic'], ['talk', 'Just talk'], ...topics.map(t => [t.id, t.title])];
-  if (!chips.some(c => c[0] === T.target)) chips.push([T.target, topicTitle(T.target) ?? T.target]);
+  const chips = [[{ kind: 'new' }, 'New topic'], [{ kind: 'talk' }, 'Just talk'], ...topics.map(t => [{ kind: 'topic', id: t.id }, t.title])];
+  if (!chips.some(([c]) => sameTarget(c, T.target))) chips.push([T.target, topicTitle(T.target.id) ?? T.target.id]);
   // On a phone the chips scroll sideways: the picked one is scrolled into view.
-  if (patchHtml($('tkChips'), JSON.stringify([chips, T.target]), chips.map(([id, l]) => `<button class="tk-chip" data-tktarget="${esc(id)}" aria-pressed="${id === T.target}" title="${esc(l)}">${esc(l)}</button>`).join('')))
+  if (patchHtml($('tkChips'), JSON.stringify([chips, T.target]), chips.map(([c, l]) => `<button class="tk-chip" data-tkkind="${c.kind}"${c.id ? ` data-tkid="${esc(c.id)}"` : ''} aria-pressed="${sameTarget(c, T.target)}" title="${esc(l)}">${esc(l)}</button>`).join('')))
     $('tkChips').querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  const ph = T.target === 'new' ? 'Start a topic: what should orch do?' : T.target === 'talk' ? 'Ask or tell orch anything' : `Tell orch about ${topicTitle(T.target) ?? T.target}`;
+  // One short line: the picked chip names the topic, and a title in the placeholder wrapped under the box's edge.
+  const ph = T.target.kind === 'new' ? 'Start a topic: what should orch do?' : T.target.kind === 'talk' ? 'Ask or tell orch anything' : 'Tell orch about this topic';
   if (tkInput.placeholder !== ph) tkInput.placeholder = ph;
 }
-function setTarget(id) {
-  T.target = id; localStorage.setItem('orch.talk.target', id);
+function setTarget(t) {
+  T.target = t; localStorage.setItem('orch.talk.target', JSON.stringify(t));
   renderTalkChips();
 }
-const pickTarget = id => { setTarget(id); tkInput.focus(); };
+const pickTarget = t => { setTarget(t); tkInput.focus(); };
 const updateSend = () => { $('tkSend').disabled = T.busy || !!T.shot?.uploading || (!tkInput.value.trim() && !T.shot); };
+// While a message is on its way the box takes no edits, so its success can only clear what it sent.
+function lockComposer(on) {
+  tkInput.readOnly = on;
+  $('tkAttach').disabled = on;
+  $('tkShot').querySelector('button')?.toggleAttribute('disabled', on);
+}
 function renderShot() {
   const s = T.shot;
   $('tkShot').hidden = !s;
-  $('tkShot').innerHTML = s ? `<img src="${esc(s.url)}" alt="Screenshot to send"><span>${s.uploading ? 'Saving the screenshot…' : 'Screenshot attached'}</span><button data-tkshotx="1">Remove</button>` : '';
+  $('tkShot').innerHTML = s ? `<img src="${esc(s.blob ?? `/media?p=${encodeURIComponent(s.path)}`)}" alt="Screenshot to send"><span>${s.uploading ? 'Saving the screenshot…' : 'Screenshot attached'}</span><button data-tkshotx="1">Remove</button>` : '';
 }
-async function uploadShot(file) {
-  if (!file) return;
-  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { T.note = 'A screenshot is png, jpeg, webp or gif.'; return renderTalk(); }
-  const url = URL.createObjectURL(file);
-  T.shot = { uploading: true, url }; T.note = '';
+// The composer's screenshot; a preview's blob URL is freed as soon as it is not shown any more.
+function setShot(s) {
+  if (T.shot?.blob && T.shot.blob !== s?.blob) URL.revokeObjectURL(T.shot.blob);
+  T.shot = s;
+  if (s?.path) localStorage.setItem('orch.talk.shot', s.path); else localStorage.removeItem('orch.talk.shot');
   renderShot(); updateSend();
+}
+// An unsent screenshot nobody will send: deleted on the server (a sent one never is).
+const dropShot = path => path && post('/api/talk/shot/drop', { path }).catch(() => {});
+async function uploadShot(file) {
+  if (!file || T.busy) return;
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { T.note = 'A screenshot is png, jpeg, webp or gif.'; return renderTalk(); }
+  dropShot(T.shot?.path);
+  const blob = URL.createObjectURL(file);
+  setShot({ uploading: true, blob }); T.note = '';
   try {
     const r = await fetch('/api/talk/shot', { method: 'POST', headers: { 'content-type': file.type, 'x-orch': 'queue' }, body: file });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.error || r.statusText);
-    if (T.shot?.url === url) T.shot = { path: d.path, url };
-  } catch (e) { if (T.shot?.url === url) T.shot = null; T.note = `Screenshot not saved: ${e.message}`; }
-  renderShot(); updateSend(); renderTalk();
+    if (T.shot?.blob === blob) setShot({ path: d.path }); else dropShot(d.path);
+  } catch (e) { if (T.shot?.blob === blob) setShot(null); T.note = `Screenshot not saved: ${e.message}`; }
+  renderTalk();
 }
 async function talkSend() {
-  const text = tkInput.value.trim();
-  if ((!text && !T.shot) || T.busy || T.shot?.uploading) return;
-  T.busy = true; T.note = ''; updateSend();
+  const text = tkInput.value.trim(), shot = T.shot?.path, target = T.target;
+  if ((!text && !shot) || T.busy || T.shot?.uploading) return;
+  T.busy = true; T.note = ''; updateSend(); lockComposer(true);
   try {
-    const d = await post('/api/talk', { target: T.target, text, ...(T.shot ? { shot: T.shot.path } : {}) });
-    tkInput.value = ''; saveTalkDraft(); grow(tkInput);
-    T.shot = null; renderShot();
-    if (T.data) T.data = { ...T.data, pending: [...T.data.pending.filter(p => p.key !== d.key), { target: T.target, ...d }] };
-    if (T.target === 'new') T.lastNew = { key: d.key, words: d.words };
+    const d = await post('/api/talk', { target, text, ...(shot ? { shot } : {}) });
+    // Only the draft and the screenshot that went are cleared.
+    if (tkInput.value.trim() === text) { tkInput.value = ''; saveTalkDraft(); grow(tkInput); }
+    if (shot && T.shot?.path === shot) setShot(null);
+    if (T.data) T.data = { ...T.data, pending: [...T.data.pending.filter(p => p.key !== d.key), { target, ...d }] };
+    if (target.kind === 'new') T.lastNew = d.key;
     T.stick = true;
   } catch (e) { T.note = `Not sent: ${e.message}`; }
-  T.busy = false; updateSend(); renderTalk(); loadTalk(true);
-  if (T.target === 'new') load(true);
+  T.busy = false; lockComposer(false); updateSend(); renderTalk(); loadTalk(true);
+  if (target.kind === 'new') load(true);
 }
-// Undo, or Back after a failure: the words (and screenshot) return to the composer unless a new draft is there, and the
-// target returns too; a failed new topic that was made already is now that topic.
-function giveBackTalk(p) {
+// A message taken back: its words, its screenshot and where it was going; a failed New topic that was made already now
+// goes to that topic.
+function takenBack(p) {
   const m = String(p.words ?? '').match(/^([\s\S]*?)\s*\[screenshot: ([^\]\s]+)\]$/);
-  if (!tkInput.value.trim()) { tkInput.value = m ? m[1] : p.words ?? ''; saveTalkDraft(); grow(tkInput); }
-  if (m && !T.shot) { T.shot = { path: m[2], url: `/media?p=${encodeURIComponent(m[2])}` }; renderShot(); }
-  T.lastNew = null;
-  pickTarget(p.target === 'new' && p.topic ? p.topic : p.target ?? 'talk');
-  updateSend();
+  const target = p.target?.kind === 'new' && p.topic ? { kind: 'topic', id: p.topic } : p.target ?? { kind: 'talk' };
+  return { id: p.id, words: m ? m[1] : String(p.words ?? ''), ...(m ? { shot: m[2] } : {}), target };
+}
+// Into the box only when the box is empty; otherwise false, and nothing in the box changes.
+function intoBox(b) {
+  if (tkInput.value.trim() || T.shot) return false;
+  tkInput.value = b.words; saveTalkDraft(); grow(tkInput);
+  if (b.shot) setShot({ path: b.shot });
+  pickTarget(b.target); updateSend();
+  return true;
+}
+// Undo or Back: the message goes back into an empty box, or waits above a box that holds another draft.
+function talkGiveBack(p) {
+  if (T.lastNew === p.key) T.lastNew = null;
+  const b = takenBack(p);
+  if (!intoBox(b)) { T.back.push(b); saveBack(); toast('Taken back. It waits above the box; your draft stays as it is.'); }
 }
 async function talkUndo(key) {
   const p = T.data?.pending.find(x => x.key === key); if (!p) return;
   try {
     await post('/api/cancel', { key, id: p.id });
     T.data = { ...T.data, pending: T.data.pending.filter(x => x.key !== key) };
-    giveBackTalk(p);
+    talkGiveBack(p);
   } catch (e) { toast(`Not undone: ${e.message}`); }
   renderTalk(); loadTalk(true);
 }
 function talkBack(key) {
   const p = T.data?.pending.find(x => x.key === key); if (!p) return;
-  T.gone.add(p.id); giveBackTalk(p); renderTalk();
+  T.gone.add(p.id); talkGiveBack(p); renderTalk();
+}
+function backEdit(id) {
+  const i = T.back.findIndex(b => b.id === id); if (i < 0) return;
+  if (!intoBox(T.back[i])) return toast('Send or clear the draft in the box first.');
+  T.back.splice(i, 1); saveBack(); renderTalk();
+}
+function backDiscard(id) {
+  const i = T.back.findIndex(b => b.id === id); if (i < 0) return;
+  dropShot(T.back[i].shot);
+  T.back.splice(i, 1); saveBack(); renderTalk();
 }
 function openTopicFromTalk(id) {
   if (!S.data.topics.some(t => t.id === id)) return toast(`${topicTitle(id) ?? id} is closed; Reopen it from the archive.`);
@@ -1179,6 +1250,8 @@ document.addEventListener('keydown', e => {
     if (T.open && document.activeElement === tkInput) closeTalk(); else openTalk();
   }
 }, true);
+// A draft and screenshot kept from the last visit can be sent as they are.
+renderShot(); updateSend();
 
 function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scrollHeight + 2) + 'px'; }
 document.addEventListener('input', e => {
@@ -1221,11 +1294,13 @@ document.addEventListener('click', e => {
   if (b.id === 'tkQuiet' || d.tkquiet) { T.quiet = !T.quiet; renderTalk(); return; }
   if (b.id === 'tkSend') return void talkSend();
   if (b.id === 'tkAttach') return $('tkFile').click();
-  if (d.tktarget) return pickTarget(d.tktarget);
+  if (d.tkkind) return pickTarget(d.tkkind === 'topic' ? { kind: 'topic', id: d.tkid } : { kind: d.tkkind });
+  if (d.tkedit) return backEdit(d.tkedit);
+  if (d.tkdiscard) return backDiscard(d.tkdiscard);
   if (d.tktopic) return openTopicFromTalk(d.tktopic);
   if (d.tkundo) return void talkUndo(d.tkundo);
   if (d.tkback) return talkBack(d.tkback);
-  if (d.tkshotx) { T.shot = null; renderShot(); updateSend(); tkInput.focus(); return; }
+  if (d.tkshotx) { if (T.busy) return; dropShot(T.shot?.path); setShot(null); tkInput.focus(); return; }
   if (b.id === 'rsum') { $('aside').classList.toggle('showall'); return; }
 });
 // The worker squares: hover or keyboard focus shows the worker; Escape hides it.
@@ -1246,7 +1321,8 @@ document.addEventListener('keydown', e => {
       if (t.dataset.say !== undefined) sendSay(t.dataset.say);
       if (t.dataset.tell !== undefined) tell(t.dataset.tell);
       if (t === tkInput) talkSend();
-    } else if (e.key === 'Escape') t.blur();
+    } else if (e.key === 'Escape' && t === tkInput) { closeTalk(); $('talkBtn').focus(); }
+    else if (e.key === 'Escape') t.blur();
     return;
   }
   if (S.panel) {

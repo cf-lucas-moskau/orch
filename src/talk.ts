@@ -4,69 +4,84 @@
 import { cleanTitle, topicMessage, validTopicId, type Topic } from './topics.ts';
 
 // One transcript line, reduced to what the panel needs: a prompt that starts or joins a turn, a text block orch said,
-// or the end of a turn. Tool calls, tool results, thinking and subagent lines are none of these.
+// or the end of a turn. Tool calls, tool results, thinking and subagent lines are none of these. off: the line's byte
+// offset in the transcript, unique, so it keys the row and tells a message sent after a point from one sent before.
 export type Entry =
-  | { kind: 'prompt'; ts: string; text: string; origin?: string }
-  | { kind: 'say'; ts: string; text: string }
-  | { kind: 'end'; ts: string };
+  | { kind: 'prompt'; off: number; ts: string; text: string; origin?: string; queued?: true }
+  | { kind: 'say'; off: number; ts: string; text: string }
+  | { kind: 'end'; off: number; ts: string };
 
-export function parseEntry(line: string): Entry | null {
+const textOf = (c: unknown) => typeof c === 'string' ? c
+  : Array.isArray(c) && !c.some((b: any) => b?.type === 'tool_result') ? c.filter((b: any) => b?.type === 'text').map((b: any) => String(b.text ?? '')).join('\n') : '';
+
+export function parseEntry(line: string, off = 0): Entry | null {
   let e: any;
   try { e = JSON.parse(line); } catch { return null; }
   const ts = typeof e?.timestamp === 'string' ? e.timestamp : '';
   if (!ts || e.isSidechain) return null;
-  if (e.type === 'system') return e.subtype === 'turn_duration' || e.subtype === 'stop_hook_summary' ? { kind: 'end', ts } : null;
+  if (e.type === 'system') return e.subtype === 'turn_duration' || e.subtype === 'stop_hook_summary' ? { kind: 'end', off, ts } : null;
+  // A message sent while orch is mid-turn: Claude Code hands it to the running turn and records only this attachment.
+  if (e.type === 'attachment' && e.attachment?.type === 'queued_command') {
+    const a = e.attachment, text = String(a.prompt ?? '');
+    if (!text.trim()) return null;
+    const origin = typeof a.origin?.kind === 'string' ? a.origin.kind : typeof a.commandMode === 'string' && a.commandMode !== 'prompt' ? a.commandMode : undefined;
+    return { kind: 'prompt', off, ts: typeof a.timestamp === 'string' ? a.timestamp : ts, text, queued: true, ...(origin ? { origin } : {}) };
+  }
   const c = e.message?.content;
   if (e.type === 'user' && !e.isMeta) {
-    const text = typeof c === 'string' ? c
-      : Array.isArray(c) && !c.some((b: any) => b?.type === 'tool_result') ? c.filter((b: any) => b?.type === 'text').map((b: any) => String(b.text ?? '')).join('\n') : '';
+    const text = textOf(c);
     if (!text.trim()) return null;
-    return { kind: 'prompt', ts, text, ...(typeof e.origin?.kind === 'string' ? { origin: e.origin.kind } : {}) };
+    return { kind: 'prompt', off, ts, text, ...(typeof e.origin?.kind === 'string' ? { origin: e.origin.kind } : {}) };
   }
   if (e.type === 'assistant' && Array.isArray(c)) {
     const text = c.filter((b: any) => b?.type === 'text').map((b: any) => String(b.text ?? '')).join('\n\n').trim();
-    return text ? { kind: 'say', ts, text } : null;
+    return text ? { kind: 'say', off, ts, text } : null;
   }
   return null;
 }
 
 // Who a prompt is from. Lucas: typed in orch's pane, or sent from the cockpit as "<prefix>Lucas wrote: ..." (a topic,
 // a decision, Just talk). watcher: a task notification (watcher lines, finished background tasks) or a harness tag.
-// routine: "Routine <name>", as launchd hands it over (sometimes inside a pasted_content block).
+// routine: "Routine <name> (<schedule>): ...", as launchd hands it over (sometimes inside a pasted_content block).
 export type Source =
   | { from: 'lucas'; words: string; topic?: string; decision?: string; how: 'talk' | 'topic' | 'new' | 'decision' | 'pane' }
   | { from: 'watcher' }
   | { from: 'routine'; name: string };
 
 const unpaste = (s: string) => s.replace(/^\s*<pasted_content[^>]*>\s*/, '').replace(/\s*<\/pasted_content>\s*$/, '');
+// Tags the harness wraps its own prompts in; any other text starting with "<" (pasted HTML) is Lucas's.
+const HARNESS = /^<(task-notification|command-name|command-message|command-args|local-command-|teammate-message|bash-input|bash-stdout|system-reminder)/;
 export function promptSource(text: string, origin?: string): Source {
   const t = unpaste(text).trim();
-  const routine = t.match(/^Routine ([\w.-]+)/);
+  if (origin === 'task-notification' || HARNESS.test(t)) return { from: 'watcher' };
+  const routine = t.match(/^Routine ([\w.-]+) \([^)]*\):/);
   if (routine) return { from: 'routine', name: routine[1] };
-  if (origin === 'task-notification' || t.startsWith('<')) return { from: 'watcher' };
   let m = t.match(/^Cockpit: Lucas wrote: "([\s\S]*)"$/);
   if (m) return { from: 'lucas', words: m[1], how: 'talk' };
-  m = t.match(/^(New Topic|Topic) ([a-z0-9-]+) \(title, not Lucas's words: (?:"(?:[^"\\]|\\.)*")\): Lucas wrote: "([\s\S]*)"$/);
+  // The title in brackets is data: "title, not Lucas's words: "...""; older messages carry it bare.
+  m = t.match(/^(New Topic|Topic) ([a-z0-9][a-z0-9-]*) \(.*?\): Lucas wrote: "([\s\S]*)"$/);
   if (m) return { from: 'lucas', words: m[3], topic: m[2], how: m[1] === 'Topic' ? 'topic' : 'new' };
   m = t.match(/^(D-\d+): (?:Lucas wrote: "([\s\S]*)"|([\s\S]*))$/);
   if (m) return { from: 'lucas', words: m[2] ?? t, decision: m[1], how: 'decision' };
   return { from: 'lucas', words: t, how: 'pane' };
 }
 
-// A turn: the prompts that started it (prompts queued while orch was busy arrive back to back), what orch said, and
-// whether it ended. A turn that never got its end is closed by the next prompt after something was said.
-export type Turn = { ts: string; prompts: { ts: string; source: Source }[]; says: { ts: string; text: string }[]; done: boolean };
+// A turn, or the part of one after a prompt that arrived mid-turn: the prompts that started it (prompts queued while
+// orch was busy arrive back to back), what orch said, and whether it ended. What orch says after a mid-turn prompt
+// answers it, so a prompt after something was said starts a new part, and the part before it counts as ended.
+export type Turn = { off: number; ts: string; prompts: { off: number; ts: string; source: Source }[]; says: { ts: string; text: string }[]; done: boolean };
 export function turns(entries: Entry[]): Turn[] {
   const out: Turn[] = [];
   let cur: Turn | null = null;
+  const start = (e: Entry) => { cur = { off: e.off, ts: e.ts, prompts: [], says: [], done: false }; out.push(cur); return cur; };
   for (const e of entries) {
     if (e.kind === 'prompt') {
-      if (!cur || cur.done || cur.says.length) { cur = { ts: e.ts, prompts: [], says: [], done: false }; out.push(cur); }
-      cur.prompts.push({ ts: e.ts, source: promptSource(e.text, e.origin) });
+      const t: Turn = !cur || cur.done || cur.says.length ? start(e) : cur;
+      t.prompts.push({ off: e.off, ts: e.ts, source: promptSource(e.text, e.origin) });
     } else if (e.kind === 'say') {
-      if (!cur || cur.done) { cur = { ts: e.ts, prompts: [], says: [], done: false }; out.push(cur); }
-      cur.says.push({ ts: e.ts, text: e.text });
-    } else if (cur) cur.done = true;
+      const t: Turn = !cur || cur.done ? start(e) : cur;
+      t.says.push({ ts: e.ts, text: e.text });
+    } else if (cur) (cur as Turn).done = true;
   }
   for (let i = 0; i < out.length - 1; i++) out[i].done = true;
   return out;
@@ -81,7 +96,7 @@ export function addressesLucas(said: string): boolean {
 
 export type TopicRef = { id: string; title: string };
 export type Row =
-  | { key: string; kind: 'you'; ts: string; text: string; how: Extract<Source, { from: 'lucas' }>['how']; topic?: TopicRef; decision?: string }
+  | { key: string; kind: 'you'; off: number; ts: string; text: string; how: Extract<Source, { from: 'lucas' }>['how']; topic?: TopicRef; decision?: string }
   | { key: string; kind: 'orch'; ts: string; text: string; topic?: TopicRef; unasked?: boolean }
   | { key: string; kind: 'quiet'; ts: string; until: string; lines: { ts: string; text: string }[] };
 
@@ -89,15 +104,16 @@ const firstLine = (s: string) => s.split('\n').map(l => l.replace(/[*_`#>]/g, ''
 const cut = (s: string, n: number) => s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s;
 
 // The panel's rows, oldest first: Lucas's messages and orch's replies, each with the topic it belongs to (its own, or
-// its decision's), and runs of quiet turns folded into one row. topics: every topic, closed ones too, so an old message
-// keeps its tag. decisionTopic: a decision's topic id.
+// its decision's), and runs of quiet turns folded into one row. Keys are transcript offsets, unique and stable. topics:
+// every topic, closed ones too, so an old message keeps its tag. decisionTopic: a decision's topic id.
 export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], decisionTopic: (id: string) => string | undefined = () => undefined): Row[] {
-  const ref = (id?: string): TopicRef | undefined => { const t = id ? topics.find(x => x.id === id) : undefined; return t ? { id: t.id, title: t.title } : id ? { id, title: id } : undefined; };
+  const byId = new Map(topics.map(t => [t.id, t.title]));
+  const ref = (id?: string): TopicRef | undefined => id ? { id, title: byId.get(id) ?? id } : undefined;
   const rows: Row[] = [];
   const quiet = (t: Turn, text: string) => {
     const last = rows.at(-1);
     const line = { ts: t.ts, text };
-    if (last?.kind === 'quiet') { last.lines.push(line); last.until = t.ts; } else rows.push({ key: `q:${t.ts}`, kind: 'quiet', ts: t.ts, until: t.ts, lines: [line] });
+    if (last?.kind === 'quiet') { last.lines.push(line); last.until = t.ts; } else rows.push({ key: `q:${t.off}`, kind: 'quiet', ts: t.ts, until: t.ts, lines: [line] });
   };
   for (const t of ts) {
     const lucas = t.prompts.filter(p => p.source.from === 'lucas');
@@ -107,7 +123,7 @@ export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], deci
       if (!t.done) continue;
       const what = t.prompts[0]?.source;
       const label = what?.from === 'routine' ? `routine ${what.name}` : 'watcher';
-      if (said && addressesLucas(t.says.at(-1)!.text)) rows.push({ key: `o:${t.ts}`, kind: 'orch', ts: t.says[0].ts, text: said, unasked: true });
+      if (said && addressesLucas(t.says.at(-1)!.text)) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, unasked: true });
       else quiet(t, `${label}: ${said ? cut(firstLine(t.says.at(-1)!.text), 120) : 'nothing to say'}`);
       continue;
     }
@@ -115,9 +131,9 @@ export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], deci
     for (const p of lucas) {
       const s = p.source as Extract<Source, { from: 'lucas' }>;
       topic = ref(s.topic ?? (s.decision ? decisionTopic(s.decision) : undefined));
-      rows.push({ key: `y:${p.ts}`, kind: 'you', ts: p.ts, text: s.words, how: s.how, ...(topic ? { topic } : {}), ...(s.decision ? { decision: s.decision } : {}) });
+      rows.push({ key: `y:${p.off}`, kind: 'you', off: p.off, ts: p.ts, text: s.words, how: s.how, ...(topic ? { topic } : {}), ...(s.decision ? { decision: s.decision } : {}) });
     }
-    if (said) rows.push({ key: `o:${t.ts}`, kind: 'orch', ts: t.says[0].ts, text: said, ...(topic ? { topic } : {}) });
+    if (said) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, ...(topic ? { topic } : {}) });
   }
   return rows;
 }
@@ -131,11 +147,14 @@ export function working(ts: Turn[], now: number): boolean {
   return now - Date.parse(newest) < 20 * 60_000;
 }
 
-// Where a message from the panel goes. new: a topic is made from the words first. talk: no topic. Else an open topic.
+// Where a message from the panel goes: a new topic made from the words first, no topic, or an open topic. Always an
+// object, so a topic whose id is "new" or "talk" is never mistaken for the other two.
 export type Target = { kind: 'new' } | { kind: 'talk' } | { kind: 'topic'; id: string };
 export function parseTarget(v: unknown): Target | null {
-  if (v === 'new' || v === 'talk') return { kind: v };
-  return typeof v === 'string' && validTopicId(v) ? { kind: 'topic', id: v } : null;
+  const o = v as { kind?: unknown; id?: unknown } | null;
+  if (!o || typeof o !== 'object') return null;
+  if (o.kind === 'new' || o.kind === 'talk') return { kind: o.kind };
+  return o.kind === 'topic' && typeof o.id === 'string' && validTopicId(o.id) ? { kind: 'topic', id: o.id } : null;
 }
 
 // The words as orch gets them: Just talk as "Cockpit: Lucas wrote", a topic as the topic note does, a new topic named
@@ -164,10 +183,10 @@ export function newTopicFrom(words: string, taken: string[], now: Date): { id: s
   return { id, title: title || `Talk ${pad(now.getDate())}.${pad(now.getMonth() + 1)}. ${pad(now.getHours())}:${pad(now.getMinutes())}` };
 }
 
-// A message the panel sent that still waits in the outbox, or went and is not in the transcript yet. Once the transcript
-// has a prompt with the same words at or after it went, the transcript row stands for it.
+// The transcript line a sent message became: the first prompt at or after from (the transcript's size when steer
+// started typing it) with the same words, that no other message claimed. steer types one line, so whitespace is folded.
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
-export function arrived(sent: { text: string; at: number }, entries: Entry[]): boolean {
+export function claim(sent: { text: string; from: number }, entries: Entry[], taken: { has(off: number): boolean }): number | undefined {
   const want = norm(sent.text);
-  return entries.some(e => e.kind === 'prompt' && Date.parse(e.ts) >= sent.at - 60_000 && norm(unpaste(e.text)) === want);
+  return entries.find(e => e.kind === 'prompt' && e.off >= sent.from && !taken.has(e.off) && norm(unpaste(e.text)) === want)?.off;
 }

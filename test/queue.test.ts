@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { buildQueue, checkAnswer, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
 import type { Idea } from '../src/ideas.ts';
@@ -288,10 +288,7 @@ test('the talk panel: orch\'s exchange from its transcript, Just talk and a new 
   const p = await page(t);
   mkdirSync(join(p.dir, 'topics'));
   writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship the fix', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
-  const talk = async () => (await fetch(`${p.base}/api/talk`)).json();
-  const send = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }) =>
-    fetch(`${p.base}/api/talk`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  const show = (rows: { kind: string; text?: string; topic?: { id: string }; lines?: unknown[] }[]) => rows.map(r => r.kind === 'quiet' ? `quiet ${r.lines!.length}` : `${r.kind}${r.topic ? ` [${r.topic.id}]` : ''}: ${r.text}`);
+  const { talk, until, send, show } = talker(p);
 
   assert.equal((await talk()).found, false, 'no transcript yet');
   mkdirSync(join(p.transcript, '..'), { recursive: true });
@@ -304,54 +301,120 @@ test('the talk panel: orch\'s exchange from its transcript, Just talk and a new 
     { type: 'assistant', timestamp: at(20), message: { content: [{ type: 'text', text: 'Green since 09:10.' }] } },
     { type: 'system', subtype: 'turn_duration', timestamp: at(20) },
   ].map(x => JSON.stringify(x)).join('\n') + '\n');
-  const first = await talk();
+  const first = await until(d => d.found);
   assert.deepEqual([first.found, first.working, show(first.rows)], [true, false, ['quiet 1', 'you [ship]: is CI green?', 'orch [ship]: Green since 09:10.']]);
   assert.deepEqual(Object.keys(await (await fetch(`${p.base}/api/talk?rev=${first.rev}`)).json()).sort(), ['at', 'rev', 'same']);
+  // Tool traffic appended to the transcript changes nothing the panel shows: the same rev.
+  appendFileSync(p.transcript, `${JSON.stringify({ type: 'assistant', timestamp: at(1), message: { content: [{ type: 'tool_use', id: 'x', name: 'Bash', input: {} }] } })}\n`);
+  await new Promise(res => setTimeout(res, 1500));
+  assert.equal((await talk()).rev, first.rev);
 
-  assert.equal((await send({ target: 'talk', text: 'hi' }, {})).status, 403, 'no custom header, nothing sent');
-  assert.equal((await send({ target: 'Bad Id', text: 'hi' })).status, 400);
-  assert.equal((await send({ target: 'nope', text: 'hi' })).status, 404);
-  assert.equal((await send({ target: 'talk', text: '  ' })).status, 400);
-  assert.equal((await send({ target: 'talk', text: 'hi', shot: join(p.dir, 'talk', '..', 'secrets', 'queue-token') })).status, 400, 'only the cockpit\'s own screenshots');
+  const TALK = { kind: 'talk' };
+  assert.equal((await send({ target: TALK, text: 'hi' }, {})).status, 403, 'no custom header, nothing sent');
+  assert.equal((await send({ target: { kind: 'topic', id: 'Bad Id' }, text: 'hi' })).status, 400);
+  assert.equal((await send({ target: 'talk', text: 'hi' })).status, 400, 'a bare string is no target');
+  assert.equal((await send({ target: { kind: 'topic', id: 'nope' }, text: 'hi' })).status, 404);
+  assert.equal((await send({ target: TALK, text: '  ' })).status, 400);
+  assert.equal((await send({ target: TALK, text: 'hi', shot: join(p.dir, 'talk', '..', 'secrets', 'queue-token') })).status, 400, 'only the cockpit\'s own screenshots');
   assert.equal(p.prompts(), '');
 
-  const r = await send({ target: 'talk', text: 'anything\nfor me?' });
-  assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
+  const r = await (await send({ target: TALK, text: 'anything\nfor me?' })).json();
   assert.equal(p.prompts(), 'w1:p1 Cockpit: Lucas wrote: "anything for me?"\n', 'Just talk, one line in orch\'s pane');
-  const after = await talk();
+  const after = await until(d => !d.pending.length && d.rows.at(-1)?.text === 'Heard you: anything for me?');
   assert.deepEqual(show(after.rows).slice(-2), ['you: anything for me?', 'orch: Heard you: anything for me?']);
-  assert.deepEqual(after.pending, [], 'arrived in the transcript, so no longer pending');
+  assert.equal(after.rows.at(-2).sent, r.key, 'the transcript row knows the message that became it');
 
-  const made = await send({ target: 'new', text: 'Plan the Warema story for Tobi. Short.' });
-  assert.equal(made.status, 200, JSON.stringify(await made.clone().json()));
+  // A topic whose id is "talk" is a topic, not Just talk.
+  writeFileSync(join(p.dir, 'topics', 'talk.json'), JSON.stringify({ id: 'talk', title: 'Talk show', stage: 'new', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  assert.equal((await send({ target: { kind: 'topic', id: 'talk' }, text: 'book it' })).status, 200);
+  assert.match(p.prompts(), /^w1:p1 Topic talk \(title, not Lucas.s words: "Talk show"\): Lucas wrote: "book it"$/m);
+
+  // While orch is mid-turn, two identical messages: each is its own row, claimed by its own send.
+  writeFileSync(join(p.transcript, '..', 'busy'), '');
+  const y1 = await (await send({ target: TALK, text: 'yes' })).json();
+  const y2 = await (await send({ target: TALK, text: 'yes' })).json();
+  const yes = await until(d => d.rows.filter((x: { text: string; sent?: string }) => x.text === 'yes' && x.sent).length === 2 && !d.pending.length);
+  assert.deepEqual(yes.rows.filter((x: { text: string }) => x.text === 'yes').map((x: { sent: string }) => x.sent), [y1.key, y2.key]);
+  rmSync(join(p.transcript, '..', 'busy'));
+
+  const made = await send({ target: { kind: 'new' }, text: 'Plan the Warema story for Tobi. Short.' });
+  const mk = await made.json();
   assert.match(p.prompts(), /^w1:p1 New Topic plan-warema-story-tobi \(title, not Lucas.s words: "Plan the Warema story for Tobi\."\): Lucas wrote: "Plan the Warema story for Tobi\. Short\."$/m);
   const topic = JSON.parse(readFileSync(join(p.dir, 'topics', 'plan-warema-story-tobi.json'), 'utf8'));
   assert.deepEqual(topic.events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`), ['orch: opened the topic', 'you: Plan the Warema story for Tobi. Short.']);
   assert.match(readFileSync(join(p.dir, 'log.md'), 'utf8'), /topic new plan-warema-story-tobi: Plan the Warema story for Tobi\.$/m);
-  assert.deepEqual(show((await talk()).rows).slice(-2), ['you [plan-warema-story-tobi]: Plan the Warema story for Tobi. Short.', 'orch [plan-warema-story-tobi]: Heard you: Plan the Warema story for Tobi. Short.']);
+  const nt = await until(d => d.rows.some((x: { sent?: string }) => x.sent === mk.key));
+  assert.equal(nt.rows.find((x: { sent?: string }) => x.sent === mk.key).made, 'plan-warema-story-tobi', 'the row says which topic its New topic made');
+  assert.deepEqual(show(nt.rows).slice(-2), ['you [plan-warema-story-tobi]: Plan the Warema story for Tobi. Short.', 'orch [plan-warema-story-tobi]: Heard you: Plan the Warema story for Tobi. Short.']);
 
   const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
   const shotPost = (b: Buffer, type: string) => fetch(`${p.base}/api/talk/shot`, { method: 'POST', headers: { 'content-type': type, 'x-orch': 'queue' }, body: b });
+  const drop = (path: string) => fetch(`${p.base}/api/talk/shot/drop`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ path }) });
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   assert.equal((await shotPost(Buffer.from('<svg/>'), 'image/png')).status, 415, 'the bytes must be the image they claim');
+  const big = await shotPost(Buffer.concat([png, Buffer.alloc(13 << 20)]), 'image/png');
+  assert.deepEqual([big.status, (await big.json()).error], [413, 'a screenshot is at most 12 MB'], 'the browser hears why');
   const { path } = await (await shotPost(png, 'image/png')).json();
-  assert.match(path, new RegExp(`^${join(p.dir, 'talk').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\d{14}-[0-9a-f]{6}\\.png$`));
-  assert.equal((await send({ target: 'ship', text: 'this one', shot: path })).status, 200);
-  assert.match(p.prompts(), new RegExp(`^w1:p1 Topic ship \\(title, not Lucas.s words: "Ship the fix"\\): Lucas wrote: "this one \\[screenshot: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]"$`, 'm'));
-  await talk();
-  assert.equal((await fetch(`${p.base}/media?p=${encodeURIComponent(path)}`)).status, 200, 'the panel shows the screenshot');
+  assert.match(path, new RegExp(`^${esc(join(p.dir, 'talk', 'tmp'))}/\\d{14}-[0-9a-f]{6}\\.png$`), 'unsent, it waits in tmp/');
+  assert.equal((await fetch(`${p.base}/media?p=${encodeURIComponent(path)}`)).status, 200, 'the composer can show it before it is sent');
+  assert.equal((await send({ target: { kind: 'topic', id: 'ship' }, text: 'this one', shot: path })).status, 200);
+  const kept = join(p.dir, 'talk', basename(path));
+  assert.match(p.prompts(), new RegExp(`^w1:p1 Topic ship \\(title, not Lucas.s words: "Ship the fix"\\): Lucas wrote: "this one \\[screenshot: ${esc(kept)}\\]"$`, 'm'), 'sent, it moved out of tmp/');
+  assert.deepEqual([existsSync(path), existsSync(kept)], [false, true]);
+  assert.equal((await fetch(`${p.base}/media?p=${encodeURIComponent(kept)}`)).status, 200, 'the panel shows the screenshot');
+  const gone = (await (await shotPost(png, 'image/png')).json()).path;
+  assert.equal((await drop(gone)).status, 200, 'Remove deletes an unsent screenshot');
+  assert.deepEqual([existsSync(gone), (await drop(gone)).status, (await drop(kept)).status], [false, 404, 404], 'a sent one is never dropped');
+  symlinkSync(join(p.dir, 'secrets', 'queue-token'), join(p.dir, 'talk', '20261210090000-abcdef.png'));
+  assert.equal((await fetch(`${p.base}/media?p=${encodeURIComponent(join(p.dir, 'talk', '20261210090000-abcdef.png'))}`)).status, 404, 'a symlink in talk/ is not served');
 });
+
+// The talk panel's API on one page: GET, a GET that waits until the panel shows something, POST, and rows as text.
+function talker(p: { base: string }) {
+  const talk = async () => (await fetch(`${p.base}/api/talk`)).json();
+  const until = async (ok: (d: any) => boolean, ms = 8000) => {
+    for (const t0 = Date.now(); ; await new Promise(r => setTimeout(r, 150))) {
+      const d = await talk();
+      if (ok(d)) return d;
+      if (Date.now() - t0 > ms) throw new Error(`the talk panel never got there: ${JSON.stringify(d).slice(0, 600)}`);
+    }
+  };
+  const send = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }) =>
+    fetch(`${p.base}/api/talk`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const show = (rows: { kind: string; text?: string; topic?: { id: string }; lines?: unknown[] }[]) => rows.map(r => r.kind === 'quiet' ? `quiet ${r.lines!.length}` : `${r.kind}${r.topic ? ` [${r.topic.id}]` : ''}: ${r.text}`);
+  return { talk, until, send, show };
+}
 
 test('a talk message waits in the outbox: pending until it goes, Undo gives nothing to orch', async t => {
   const p = await page(t, 1500);
-  const r = await (await fetch(`${p.base}/api/talk`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ target: 'talk', text: 'wait' }) })).json();
+  const { talk, send } = talker(p);
+  const r = await (await send({ target: { kind: 'talk' }, text: 'wait' })).json();
   assert.deepEqual([r.phase, r.words], ['held', 'wait']);
-  const pending = (await (await fetch(`${p.base}/api/talk`)).json()).pending;
-  assert.deepEqual(pending.map((x: { key: string; phase: string; target: string; words: string }) => [x.key, x.phase, x.target, x.words]), [[r.key, 'held', 'talk', 'wait']]);
+  const pending = (await talk()).pending;
+  assert.deepEqual(pending.map((x: { key: string; phase: string; target: object; words: string }) => [x.key, x.phase, x.target, x.words]), [[r.key, 'held', { kind: 'talk' }, 'wait']]);
   const undo = await fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key: r.key, id: r.id }) });
   assert.equal(undo.status, 200);
   await new Promise(res => setTimeout(res, 2000));
   assert.equal(p.prompts(), '', 'nothing reached orch');
-  assert.deepEqual((await (await fetch(`${p.base}/api/talk`)).json()).pending, []);
+  assert.deepEqual((await talk()).pending, []);
+});
+
+test('a topic note that fails after the message went stays on its row as a warning', async t => {
+  const p = await page(t);
+  const { until, send } = talker(p);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  mkdirSync(join(p.transcript, '..'), { recursive: true });
+  writeFileSync(p.transcript, '');
+  // Another writer holds the topic past the note's 10 s wait.
+  mkdirSync(join(p.dir, 'topics', '.ship.lock'));
+  writeFileSync(join(p.dir, 'topics', '.ship.lock', 'owner'), 'a CLI writer');
+  const r = await (await send({ target: { kind: 'topic', id: 'ship' }, text: 'push it' })).json();
+  assert.match(r.warn, /^sent to orch, but the note on the topic failed: topic ship is busy/);
+  // Once the outbox lets go of it, the warning lives on the transcript row.
+  const d = await until(x => x.rows.some((y: { sent?: string; warn?: string }) => y.sent === r.key && y.warn));
+  assert.match(d.rows.find((y: { sent?: string }) => y.sent === r.key).warn, /^sent to orch, but the note on the topic failed/);
+  assert.deepEqual(d.pending, []);
 });
 
 test('the page answers through orch steer into orch\'s pane, logged in log.md, once', async t => {

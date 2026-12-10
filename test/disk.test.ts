@@ -76,17 +76,20 @@ echo "/dev/disk3s5 482797652 1 $kb 87% /System/Volumes/Data"
   writeFileSync(join(bin, 'tmutil'), tmutil, { mode: 0o755 });
   // Swap and sizes stubbed too, so the size lines depend on the test, not on this Mac: 1 GB swap, every path 0 KB.
   writeFileSync(join(bin, 'sysctl'), `#!/bin/sh\necho "vm.swapusage: total = 10240.00M  used = $(cat '${root}/swap-mb' 2>/dev/null || echo 1024)M  free = 1.00M  (encrypted)"\n`, { mode: 0o755 });
-  writeFileSync(join(bin, 'du'), `#!/bin/sh\nkb=$(grep -F "$2=" '${root}/du-kb' 2>/dev/null | head -1 | cut -d= -f2)\nprintf '%s\\t%s\\n' "\${kb:-0}" "$2"\n`, { mode: 0o755 });
+  // Each du call is logged (du-calls), so a test can wait until the watcher's size check has run.
+  writeFileSync(join(bin, 'du'), `#!/bin/sh\necho "$2" >> '${root}/du-calls'\nkb=$(grep -F "$2=" '${root}/du-kb' 2>/dev/null | head -1 | cut -d= -f2)\nprintf '%s\\t%s\\n' "\${kb:-0}" "$2"\n`, { mode: 0o755 });
   return { root, bin, thinned };
 }
 
-async function watch(root: string, bin: string, ms: number) {
+// Runs the watcher for ms, or, given done, until done(DISK lines) holds (at most 20 s: a loaded Mac starts it slowly).
+async function watch(root: string, bin: string, ms: number, done?: (lines: string[]) => boolean) {
   const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(SRC, 'watch.ts')],
     { env: { ...process.env, ORCH_DIR: root, ORCH_SID: 'orch0001', ORCH_QUEUE: 'off', ORCH_DISK_CHECK_MS: '200', PATH: `${bin}:${process.env.PATH}` } });
   spawned.push(p);
   const lines: string[] = [];
   createInterface({ input: p.stdout }).on('line', l => lines.push(l));
-  await new Promise(r => setTimeout(r, ms));
+  if (!done) await new Promise(r => setTimeout(r, ms));
+  else for (const t0 = Date.now(); !done(lines.filter(l => l.startsWith('DISK'))) && Date.now() - t0 < 20_000;) await new Promise(r => setTimeout(r, 100));
   await new Promise(r => { p.on('exit', r); p.kill(); });
   return lines.filter(l => l.startsWith('DISK'));
 }
@@ -122,10 +125,14 @@ test('the watcher says a worktree past 1.5 GB of its own once, clones left out, 
   writeFileSync(join(root, 'du-kb'), [`${big}=${2 * 1048576}`, `${small}=${1.4 * 1048576}`,
     `${clonedBig}=${2.5 * 1048576}`, `${clonedBig}/node_modules=${1048576}`].join('\n'));
   writeFileSync(join(root, 'swap-mb'), '9216');
-  assert.deepEqual(await watch(root, bin, 2000), ['DISK worktree big 2.0 GB', 'DISK swap 9.0 GB']);
+  assert.deepEqual(await watch(root, bin, 0, l => l.length >= 2), ['DISK worktree big 2.0 GB', 'DISK swap 9.0 GB']);
   const state = JSON.parse(readFileSync(join(root, 'disk.json'), 'utf8'));
   assert.deepEqual(state.bigSaid, ['big']);
-  assert.deepEqual(await watch(root, bin, 1500), [], 'a re-armed watcher does not repeat either line');
+  // Two full size checks (four du calls each) after the re-arm, so the silence is the watcher's, not a slow start.
+  const calls = () => { try { return readFileSync(join(root, 'du-calls'), 'utf8').split('\n').filter(Boolean).length; } catch { return 0; } };
+  const before = calls();
+  assert.deepEqual(await watch(root, bin, 0, () => calls() >= before + 8), [], 'a re-armed watcher does not repeat either line');
+  assert.ok(calls() >= before + 8, `the re-armed watcher ran its size check (${calls() - before} du calls)`);
 });
 
 test('sizeLines: once per running worker name, again for a new worker of that name; swap hourly', () => {
