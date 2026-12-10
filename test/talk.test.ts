@@ -1,0 +1,132 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { readTail } from '../src/transcript-io.ts';
+import { arrived, newTopicFrom, parseEntry, parseTarget, promptSource, talkMessage, talkRows, turns, working, type Entry } from '../src/talk.ts';
+
+// Transcript lines as Claude Code writes them.
+const user = (ts: string, content: unknown, extra: object = {}) => JSON.stringify({ type: 'user', timestamp: ts, message: { role: 'user', content }, ...extra });
+const said = (ts: string, ...blocks: object[]) => JSON.stringify({ type: 'assistant', timestamp: ts, message: { role: 'assistant', content: blocks } });
+const text = (t: string) => ({ type: 'text', text: t });
+const tool = { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm run board' } };
+const end = (ts: string) => JSON.stringify({ type: 'system', subtype: 'turn_duration', timestamp: ts });
+const watcher = (ts: string) => user(ts, '<task-notification>\n<task-id>b1</task-id>\n<summary>Monitor event: "orch watcher"</summary>', { origin: { kind: 'task-notification' } });
+
+const entries = (lines: string[]) => lines.map(parseEntry).filter((e): e is Entry => !!e);
+const show = (rows: ReturnType<typeof talkRows>) => rows.map(r => r.kind === 'quiet' ? `quiet ${r.lines.length}: ${r.lines.map(l => l.text).join(' | ')}` : `${r.kind}${r.topic ? ` [${r.topic.title}]` : ''}: ${r.text}`);
+
+test('a transcript line becomes a prompt, what orch said, or a turn end; tool traffic, thinking, meta and subagents are dropped', () => {
+  assert.deepEqual(parseEntry(user('2026-12-10T08:00:00Z', 'Cockpit: Lucas wrote: "hi"', { origin: { kind: 'human' } })), { kind: 'prompt', ts: '2026-12-10T08:00:00Z', text: 'Cockpit: Lucas wrote: "hi"', origin: 'human' });
+  assert.deepEqual(parseEntry(said('2026-12-10T08:00:01Z', { type: 'thinking', thinking: 'hm' }, text('Looking.'), tool, text('Done.'))), { kind: 'say', ts: '2026-12-10T08:00:01Z', text: 'Looking.\n\nDone.' });
+  assert.deepEqual(parseEntry(user('2026-12-10T08:00:02Z', [text('pasted'), { type: 'image', source: {} }])), { kind: 'prompt', ts: '2026-12-10T08:00:02Z', text: 'pasted' });
+  assert.deepEqual(parseEntry(end('2026-12-10T08:00:03Z')), { kind: 'end', ts: '2026-12-10T08:00:03Z' });
+  assert.deepEqual([
+    parseEntry(user('2026-12-10T08:00:04Z', [{ type: 'tool_result', tool_use_id: 't1', content: 'board' }])),
+    parseEntry(said('2026-12-10T08:00:05Z', tool)),
+    parseEntry(user('2026-12-10T08:00:06Z', '<command-name>/clear</command-name>', { isMeta: true })),
+    parseEntry(JSON.stringify({ type: 'assistant', isSidechain: true, timestamp: '2026-12-10T08:00:07Z', message: { content: [text('subagent')] } })),
+    parseEntry(JSON.stringify({ type: 'queue-operation', timestamp: '2026-12-10T08:00:08Z', operation: 'enqueue', content: 'x' })),
+    parseEntry('{"type":"user","timestamp":"2026-12-10T08:0'),
+  ], [null, null, null, null, null, null]);
+});
+
+test('who a prompt is from: Lucas from the pane or the cockpit (topic, new topic, decision, just talk), the watcher, a routine', () => {
+  assert.deepEqual(promptSource('Cockpit: Lucas wrote: "is the "build" green?"'), { from: 'lucas', words: 'is the "build" green?', how: 'talk' });
+  assert.deepEqual(promptSource('Topic cockpit (title, not Lucas\'s words: "orch \\"cockpit\\""): Lucas wrote: "where is the input?"'), { from: 'lucas', words: 'where is the input?', topic: 'cockpit', how: 'topic' });
+  assert.deepEqual(promptSource('New Topic warema-story (title, not Lucas\'s words: "Warema story"): Lucas wrote: "plan it"'), { from: 'lucas', words: 'plan it', topic: 'warema-story', how: 'new' });
+  assert.deepEqual(promptSource('D-157: Lucas wrote: "reboot tonight"'), { from: 'lucas', words: 'reboot tonight', decision: 'D-157', how: 'decision' });
+  assert.deepEqual(promptSource('D-157: yes, go with your recommendation.'), { from: 'lucas', words: 'D-157: yes, go with your recommendation.', decision: 'D-157', how: 'decision' });
+  assert.deepEqual(promptSource('what is going on?'), { from: 'lucas', words: 'what is going on?', how: 'pane' });
+  assert.deepEqual(promptSource('<task-notification>…'), { from: 'watcher' });
+  assert.deepEqual(promptSource('anything', 'task-notification'), { from: 'watcher' });
+  assert.deepEqual(promptSource('<pasted_content id="7">\nRoutine pipeline-ki (weekdays 07:30): Run it\n</pasted_content>'), { from: 'routine', name: 'pipeline-ki' });
+});
+
+test('the panel shows Lucas and orch tagged by topic; watcher and routine turns fold into one quiet row unless orch spoke to Lucas', () => {
+  const brief = `Morning brief: ${'two decisions wait, the disk is fine, kurswert ran. '.repeat(5)}`.trim();
+  const lines = [
+    watcher('2026-12-10T07:20:00Z'), said('2026-12-10T07:20:05Z', text('Nothing new.')), end('2026-12-10T07:20:06Z'),
+    user('2026-12-10T07:30:00Z', 'Routine pipeline-ki (weekdays 07:30): Run it'), said('2026-12-10T07:30:01Z', tool), said('2026-12-10T07:31:00Z', text('pipeline-ki: 0 errors.')), end('2026-12-10T07:31:01Z'),
+    watcher('2026-12-10T07:50:00Z'), said('2026-12-10T07:50:30Z', text('Checking the board.'), tool), said('2026-12-10T07:51:00Z', text(brief)), end('2026-12-10T07:51:01Z'),
+    user('2026-12-10T08:03:08Z', 'Topic cockpit (title, not Lucas\'s words: "orch cockpit"): Lucas wrote: "Where is the input?"', { origin: { kind: 'human' } }),
+    said('2026-12-10T08:03:20Z', text('Reading the queue page.'), tool), user('2026-12-10T08:03:21Z', [{ type: 'tool_result', tool_use_id: 't1', content: 'x' }]),
+    said('2026-12-10T08:03:41Z', text('It does not exist yet.')), end('2026-12-10T08:03:42Z'),
+    user('2026-12-10T08:10:00Z', 'D-166: Lucas wrote: "reboot tonight"'), said('2026-12-10T08:10:05Z', text('Noted, tonight.')), end('2026-12-10T08:10:06Z'),
+    watcher('2026-12-10T08:20:00Z'), said('2026-12-10T08:20:05Z', text('Nothing new.')), end('2026-12-10T08:20:06Z'),
+    watcher('2026-12-10T08:50:00Z'), said('2026-12-10T08:50:05Z', text('Gated fix-runtime.')), end('2026-12-10T08:50:06Z'),
+    user('2026-12-10T09:00:00Z', 'Cockpit: Lucas wrote: "anything for me?"'),
+  ];
+  const ts = turns(entries(lines));
+  const topics = [{ id: 'cockpit', title: 'orch cockpit' }, { id: 'disk', title: 'Disk space' }];
+  const rows = talkRows(ts, topics, id => id === 'D-166' ? 'disk' : undefined);
+  assert.deepEqual(show(rows), [
+    'quiet 2: watcher: Nothing new. | routine pipeline-ki: pipeline-ki: 0 errors.',
+    `orch: Checking the board.\n\n${brief}`,
+    'you [orch cockpit]: Where is the input?',
+    'orch [orch cockpit]: Reading the queue page.\n\nIt does not exist yet.',
+    'you [Disk space]: reboot tonight',
+    'orch [Disk space]: Noted, tonight.',
+    'quiet 2: watcher: Nothing new. | watcher: Gated fix-runtime.',
+    'you: anything for me?',
+  ]);
+  assert.equal(rows[1].kind === 'orch' && rows[1].unasked, true, 'the brief came without a question from Lucas');
+  assert.deepEqual(rows.map(r => r.key).slice(0, 3), ['q:2026-12-10T07:20:00Z', 'o:2026-12-10T07:50:00Z', 'y:2026-12-10T08:03:08Z'], 'keys come from the transcript, the same on every poll');
+  assert.equal(working(ts, Date.parse('2026-12-10T09:00:10Z')), true, 'orch has not answered the last message yet');
+  assert.equal(working(ts, Date.parse('2026-12-10T09:30:00Z')), false, 'a turn silent for 20 minutes is not shown as working');
+  assert.equal(working(turns(entries(lines.slice(0, -1))), Date.parse('2026-12-10T09:00:10Z')), false);
+});
+
+test('a running watcher turn shows nothing until it ends; prompts queued while orch was busy share one turn', () => {
+  const ts = turns(entries([
+    user('2026-12-10T08:03:44Z', 'Routine disk-hygiene (daily 03:00): Run it'),
+    user('2026-12-10T08:03:44Z', 'Cockpit: Lucas wrote: "and the reboot?"'),
+    said('2026-12-10T08:03:46Z', text('Both ran already. Reboot tonight.')), end('2026-12-10T08:03:47Z'),
+    watcher('2026-12-10T08:20:00Z'), said('2026-12-10T08:20:05Z', text('Gating fix-runtime.')),
+  ]));
+  assert.deepEqual(show(talkRows(ts, [])), ['you: and the reboot?', 'orch: Both ran already. Reboot tonight.']);
+  assert.equal(working(ts, Date.parse('2026-12-10T08:20:10Z')), true);
+});
+
+test('a message from the panel: its target, the words orch gets, and a new topic made from them', () => {
+  assert.deepEqual([parseTarget('new'), parseTarget('talk'), parseTarget('cockpit'), parseTarget('Bad Id'), parseTarget(7)],
+    [{ kind: 'new' }, { kind: 'talk' }, { kind: 'topic', id: 'cockpit' }, null, null]);
+  assert.equal(talkMessage({ kind: 'talk' }, ' hi there '), 'Cockpit: Lucas wrote: "hi there"');
+  assert.equal(talkMessage({ kind: 'topic', id: 'cockpit' }, 'where?', { id: 'cockpit', title: 'orch cockpit' }), 'Topic cockpit (title, not Lucas\'s words: "orch cockpit"): Lucas wrote: "where?"');
+  const now = new Date(2026, 11, 10, 15, 2);
+  const t = newTopicFrom('Plan the Warema story for Tobi, 15:30 call. Keep it short.\nMore later', ['plan-warema-story-tobi'], now);
+  assert.deepEqual(t, { id: 'plan-warema-story-tobi-2', title: 'Plan the Warema story for Tobi, 15:30 call.' });
+  assert.equal(talkMessage({ kind: 'new' }, 'Plan it', t), 'New Topic plan-warema-story-tobi-2 (title, not Lucas\'s words: "Plan the Warema story for Tobi, 15:30 call."): Lucas wrote: "Plan it"');
+  assert.deepEqual(promptSource(talkMessage({ kind: 'new' }, 'Plan it', t)), { from: 'lucas', words: 'Plan it', topic: 'plan-warema-story-tobi-2', how: 'new' }, 'the panel reads back what it sent');
+  assert.deepEqual(newTopicFrom('Können wir über Käse reden', [], now), { id: 'konnen-wir-uber-kase', title: 'Können wir über Käse reden' });
+  assert.deepEqual(newTopicFrom('🙂 ??', [], now), { id: 'talk-1210-1502', title: '🙂 ??' });
+  assert.deepEqual(newTopicFrom('', ['talk-1210-1502'], now), { id: 'talk-1210-1502-2', title: 'Talk 10.12. 15:02' }, 'a screenshot alone');
+});
+
+test('the transcript is read from its tail: the first read starts mid-file on a whole line, later reads take only what was appended', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-tail-'));
+  try {
+    const f = join(dir, 's.jsonl');
+    writeFileSync(f, 'one\ntwo\nthree\n');
+    let r = readTail(null, f, 8);
+    assert.deepEqual([r.lines, r.fresh], [['three'], true], 'starts 8 bytes back and drops the partial "two"');
+    appendFileSync(f, 'four\nfi');
+    r = readTail(r.tail, f, 8);
+    assert.deepEqual([r.lines, r.fresh], [['four'], false], 'a line still being written waits');
+    appendFileSync(f, 've\n');
+    r = readTail(r.tail, f, 8);
+    assert.deepEqual(r.lines, ['five']);
+    writeFileSync(f, 'new\n');
+    r = readTail(r.tail, f, 8);
+    assert.deepEqual([r.lines, r.fresh], [['new'], true], 'a replaced file starts over');
+    assert.deepEqual(readTail(r.tail, join(dir, 'gone.jsonl'), 8), { tail: null, lines: [], fresh: true });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a sent message counts as arrived once orch\'s transcript has it, newlines flattened as steer types them', () => {
+  const at = Date.parse('2026-12-10T09:00:00Z');
+  const es = entries([user('2026-12-10T08:00:00Z', 'Cockpit: Lucas wrote: "a b"'), user('2026-12-10T09:00:03Z', 'Cockpit: Lucas wrote: "line one line two"')]);
+  assert.equal(arrived({ text: 'Cockpit: Lucas wrote: "line one\n  line two"', at }, es), true);
+  assert.equal(arrived({ text: 'Cockpit: Lucas wrote: "a b"', at }, es), false, 'the same words an hour earlier were another message');
+});

@@ -225,6 +225,74 @@ h1 .nw { white-space: nowrap; }
 .keys { color: var(--dim); font-size: 12px; }
 .keys kbd { font: 11px var(--mono); border: 1px solid var(--muted); border-radius: 4px; padding: 0 4px; }
 
+/* Talk to orch: docked on the right on wide screens, over the page below that, the whole screen on a phone. */
+:root { --talkw: min(520px, 40vw); }
+.talkbtn { display: inline-flex; align-items: center; gap: 8px; min-height: 34px; padding: 0 14px 0 12px; border-radius: 999px; border: 1px solid var(--muted); background: var(--well); color: var(--ink); font-size: 13px; font-weight: 600; }
+.talkbtn:hover { border-color: var(--dim); }
+.talkbtn .on { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.talkbtn .on.busy { background: var(--blue); animation: dots 1.2s infinite; }
+.talkbtn kbd { font: 11px var(--mono); color: var(--dim); border: 1px solid var(--muted); border-radius: 4px; padding: 0 4px; }
+body.talking .talkbtn { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
+@keyframes dots { 0%, 80%, 100% { opacity: .25 } 40% { opacity: 1 } }
+.talk { position: fixed; top: 0; right: 0; bottom: 0; width: var(--talkw); z-index: 19; background: #171613; border-left: 1px solid var(--line); display: flex; flex-direction: column; animation: rise .25s ease-out both; }
+.talk[hidden] { display: none; }
+@media (min-width: 1200px) { body.talking .page { margin-right: var(--talkw); } }
+@media (max-width: 1199px) { :root { --talkw: min(520px, 100vw); } .talk { box-shadow: -12px 0 40px rgba(0,0,0,.5); } }
+.tk-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 14px 14px 22px; border-bottom: 1px solid var(--line); }
+.tk-h .tt { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tk-h .tt b { font-family: var(--display); font-weight: 600; font-size: 16px; white-space: nowrap; }
+.pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #1C2A21; color: #7FD3A0; white-space: nowrap; }
+.pill.busy { background: #1D2A40; color: var(--link); }
+.pill.off { background: var(--well); color: var(--dim); }
+.tk-h .acts { display: flex; gap: 4px; align-items: center; }
+.tk-h .acts .ghost { min-height: 36px; padding: 0 10px; font-size: 12px; }
+.tk-list { flex: 1; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 22px; list-style: none; display: flex; flex-direction: column; gap: 22px; }
+.tk-list > li { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.tk-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--dim); }
+.tk-meta .who { font-weight: 600; color: var(--ink); font-size: 13px; }
+.tk-meta .who.me { color: var(--amber); }
+.tk-meta .when { font-family: var(--mono); }
+.tk-tag { border: 0; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: #23221E; color: var(--body); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-tag:hover { background: #2E2C27; color: var(--ink); }
+.tk-you { align-self: flex-start; max-width: 92%; font-size: 15px; color: var(--ink); background: #22211C; border-radius: 12px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk-you img { display: block; height: 140px; max-width: 100%; object-fit: contain; object-position: left; border-radius: 6px; margin-top: 8px; }
+.tk-orch { font-size: 15px; max-width: 100%; }
+.tk-orch.md { line-height: 1.55; }
+.tk-orch.md > :first-child { margin-top: 0; } .tk-orch.md > :last-child { margin-bottom: 0; }
+.tk-orch.md p { margin: 0 0 .7em; }
+.tk-orch.md ul, .tk-orch.md ol { margin: 0 0 .7em; }
+.tk-quiet { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; padding: 0; color: #6F6B63; font: 12px var(--mono); }
+.tk-quiet::before, .tk-quiet::after { content: ''; flex: 1; height: 1px; background: #26251F; }
+.tk-quiet:hover { color: var(--dim); }
+.tk-qlines { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 0; color: var(--dim); font: 12px/1.45 var(--mono); }
+.tk-qlines span { overflow-wrap: anywhere; }
+.tk-state { font-size: 12px; color: var(--dim); display: flex; gap: 10px; align-items: center; }
+.tk-state .err { color: var(--err); }
+.tk-state button { border: 0; background: none; color: var(--amber); font-weight: 600; font-size: 12px; padding: 0; }
+.tk-work { display: flex; align-items: center; gap: 8px; color: var(--dim); font-size: 13px; }
+.tk-work b { color: var(--ink); }
+.tk-work i { font-style: normal; animation: dots 1.2s infinite; } .tk-work i:nth-of-type(2) { animation-delay: .2s; } .tk-work i:nth-of-type(3) { animation-delay: .4s; }
+.tk-empty { color: var(--dim); font-size: 14px; }
+.tk-in { border-top: 1px solid var(--line); padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+.tk-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 76px; overflow-y: auto; }
+.tk-chip { min-height: 32px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: transparent; color: var(--dim); border: 1px solid #34322C; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tk-chip:hover { color: var(--ink); border-color: var(--dim); }
+.tk-chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.tk-box { display: flex; gap: 6px; align-items: flex-end; background: #1E1D19; border: 1px solid #34322C; border-radius: 12px; padding: 8px 8px 8px 14px; }
+.tk-box:focus-within { border-color: var(--dim); }
+.tk-box textarea { flex: 1; min-width: 0; min-height: 44px; max-height: 220px; resize: none; border: 0; background: transparent; color: var(--ink); font: 15px/1.45 Inter, system-ui, sans-serif; padding: 10px 0; outline: none; }
+.tk-box textarea:focus-visible { outline: none; }
+.tk-box textarea::placeholder { color: var(--dim); }
+.tk-box .ghost { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.tk-send { min-height: 40px; padding: 0 16px; border: 0; background: var(--ink); color: var(--bg); border-radius: 9px; font-weight: 600; font-size: 14px; flex-shrink: 0; }
+.tk-send:disabled { opacity: .35; cursor: default; }
+.tk-shot { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--dim); }
+.tk-shot img { height: 44px; max-width: 80px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+.tk-shot button { border: 0; background: none; color: var(--amber); font-weight: 600; font-size: 12px; }
+.tk-foot { display: flex; justify-content: space-between; gap: 12px; color: #6F6B63; font-size: 12px; }
+.tk-foot .err { color: var(--err); }
+
 @media (max-width: 1100px) { .tgrid { grid-template-columns: minmax(0, 1fr) 220px 64px 40px; gap: 14px; } }
 @media (max-width: 640px) {
   .page { padding: 24px 18px 56px; }
@@ -262,6 +330,18 @@ h1 .nw { white-space: nowrap; }
   aside.showall .routines, aside.showall .rhead { display: flex; }
   .rsum { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); font-size: 12px; border: 0; border-top: 1px solid var(--line); background: none; padding: 12px 0 0; text-align: left; }
   .rsum span:last-child { color: var(--ink); }
+  .talkbtn kbd { display: none; }
+  .talk { border-left: 0; }
+  .tk-h { padding-left: 18px; }
+  .tk-list { padding: 18px; gap: 18px; }
+  .tk-in { padding-left: 12px; padding-right: 12px; }
+  .tk-chips { flex-wrap: nowrap; overflow-x: auto; max-height: none; scrollbar-width: none; }
+  .tk-chip { flex-shrink: 0; }
+  .tk-foot { display: none; } .tk-foot.has { display: flex; }
+  .crumb { flex-wrap: wrap; row-gap: 8px; }
+  .crumb #now { white-space: nowrap; }
+  .talkbtn { white-space: nowrap; margin-left: auto; }
+  .tk-box textarea { font-size: 16px; }
 }
 </style>
 </head>
@@ -269,7 +349,7 @@ h1 .nw { white-space: nowrap; }
 <div class="page"><div class="wrap">
   <header>
     <div>
-      <div class="crumb"><b>orch</b><span aria-hidden="true">/</span><span id="now"></span><a href="/art">Art progress</a><span id="conn"></span></div>
+      <div class="crumb"><b>orch</b><span aria-hidden="true">/</span><span id="now"></span><a href="/art">Art progress</a><button class="talkbtn" id="talkBtn" aria-controls="talk" aria-expanded="false"><span class="on" id="talkDot"></span>Talk to orch<kbd>⌘K</kbd></button><span id="conn"></span></div>
       <h1 id="headline">Loading…</h1>
     </div>
     <div class="gauges" id="gauges"></div>
@@ -294,6 +374,26 @@ h1 .nw { white-space: nowrap; }
     </aside>
   </div>
 </div></div>
+<div class="talk" id="talk" role="complementary" aria-label="Talk to orch" hidden>
+  <div class="tk-h">
+    <div class="tt"><b>Talk to orch</b><span class="pill" id="tkPill">listening</span></div>
+    <div class="acts"><button class="ghost" id="tkQuiet" aria-pressed="false">Show orch’s work</button>
+      <button class="ghost x" id="tkClose" aria-label="Close talk panel"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button></div>
+  </div>
+  <ol class="tk-list" id="tkList" aria-live="polite"></ol>
+  <div class="tk-in">
+    <div class="tk-chips" role="group" aria-label="Where this goes" id="tkChips"></div>
+    <div class="tk-shot" id="tkShot" hidden></div>
+    <label for="tkInput" style="position:absolute;left:-9999px">Message to orch</label>
+    <div class="tk-box">
+      <textarea id="tkInput" rows="1" placeholder="Ask or tell orch anything"></textarea>
+      <button class="ghost" id="tkAttach" aria-label="Attach a screenshot" title="Attach a screenshot"><svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><rect x="2.5" y="3.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"></rect><circle cx="6.5" cy="7.5" r="1.3" fill="currentColor"></circle><path d="M3 13l4-3.5 3 2.5 2-1.5 3 2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"></path></svg></button>
+      <button class="tk-send" id="tkSend" disabled>Send</button>
+      <input type="file" id="tkFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+    </div>
+    <div class="tk-foot"><span id="tkNote"><span class="kb">Enter sends · Shift+Enter new line · </span>paste a screenshot</span><span class="kb">Esc closes</span></div>
+  </div>
+</div>
 <div id="overlay"></div>
 <div id="toast"></div>
 <div id="tip" role="tooltip" hidden></div>
@@ -383,7 +483,7 @@ function render() {
   const a = document.activeElement;
   const typing = a?.tagName === 'TEXTAREA' ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
   const cell = a?.dataset?.worker;
-  renderHeader(); renderAsks(); renderTopics(); renderAside();
+  renderHeader(); renderAsks(); renderTopics(); renderAside(); renderTalkChips();
   if (typing && document.activeElement?.id !== typing.id) { const t = $(typing.id); if (t) { t.focus(); t.setSelectionRange(typing.s, typing.e); } }
   // A worker square rebuilt under keyboard focus gets it back.
   if (cell && document.activeElement !== a) document.querySelector(`.cell[data-worker="${CSS.escape(cell)}"]`)?.focus({ preventScroll: true });
@@ -869,11 +969,223 @@ async function tellUndo(id) {
   render(); load(true);
 }
 
+// Talk to orch: the panel polls /api/talk (every 2.5 s while open, every 10 s for the button's dot). Its list is keyed
+// and patched like the rest; the composer, its draft and its screenshot are never rebuilt by a poll.
+const T = {
+  open: false, data: null, quiet: false, shot: null, busy: false, note: '', error: '', stick: false, follow: true,
+  // The last message sent to New topic: once its topic exists, the next message goes there.
+  lastNew: null,
+  target: localStorage.getItem('orch.talk.target') || 'talk',
+  // Failed messages this tab already took back into the composer.
+  gone: new Set(),
+};
+const tkInput = $('tkInput');
+// steer types a message as one line.
+const oneLine = s => String(s ?? '').replace(/\s+/g, ' ').trim();
+tkInput.value = localStorage.getItem('orch.talk.draft') || '';
+const saveTalkDraft = () => localStorage.setItem('orch.talk.draft', tkInput.value);
+function openTalk() {
+  if (!T.open) {
+    T.open = true; T.stick = true;
+    document.body.classList.add('talking');
+    $('talk').hidden = false;
+    $('talkBtn').setAttribute('aria-expanded', 'true');
+    renderTalkChips(); renderTalk(); loadTalk(true);
+  }
+  tkInput.focus();
+  grow(tkInput);
+}
+function closeTalk() {
+  T.open = false;
+  document.body.classList.remove('talking');
+  $('talk').hidden = true;
+  $('talkBtn').setAttribute('aria-expanded', 'false');
+}
+let tkLoading = false, tkTicks = 0;
+async function loadTalk(force = false) {
+  if (tkLoading) return;
+  tkLoading = true;
+  try {
+    const r = await fetch(`/api/talk${T.data && !force ? `?rev=${encodeURIComponent(T.data.rev)}` : ''}`, { cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    T.error = '';
+    if (!d.same) T.data = d;
+  } catch (e) { T.error = e.message; }
+  finally { tkLoading = false; }
+  renderTalk();
+}
+setInterval(() => { if (T.open || ++tkTicks % 4 === 0) loadTalk(); }, 2500);
+
+const topicTitle = id => S.data?.topics.concat(S.data.archive).find(t => t.id === id)?.title;
+const tkTag = t => t ? `<button class="tk-tag" data-tktopic="${esc(t.id)}" title="Open ${esc(topicTitle(t.id) ?? t.title)} in the cockpit">${esc(topicTitle(t.id) ?? t.title)}</button>` : '';
+// Lucas's words, with the screenshots he attached shown instead of their paths.
+function youText(text) {
+  const shots = [...String(text).matchAll(/\[screenshot: ([^\]\s]+)\]/g)].map(m => m[1]);
+  const words = String(text).replace(/\s*\[screenshot: [^\]\s]+\]/g, '').trim();
+  return esc(words) + shots.map(p => `<a href="/media?p=${encodeURIComponent(p)}" target="_blank" rel="noreferrer"><img src="/media?p=${encodeURIComponent(p)}" alt="Screenshot you sent" loading="lazy"></a>`).join('');
+}
+function talkRow(r, prev) {
+  const when = shortWhen(r.ts, prev);
+  if (r.kind === 'quiet') {
+    const n = r.lines.length, what = `${n} watcher event${n === 1 ? '' : 's'}`;
+    return { key: r.key, sig: JSON.stringify([n, r.until, T.quiet]), html: `<li><button class="tk-quiet" data-tkquiet="1" aria-expanded="${T.quiet}">${T.quiet ? what : `${what} hidden`}</button>${T.quiet
+      ? `<div class="tk-qlines">${r.lines.map(l => `<span>${esc(shortWhen(l.ts))} ${esc(l.text)}</span>`).join('')}</div>` : ''}</li>` };
+  }
+  const tag = tkTag(r.topic);
+  const sig = JSON.stringify([r, when, tag]);
+  if (r.kind === 'you') return { key: r.key, sig, html: `<li><div class="tk-meta"><span class="who me">You</span><span class="when">${esc(when)}</span>${tag}${r.decision && !r.topic ? `<span class="tag">${esc(r.decision)}</span>` : ''}${r.how === 'new' ? '<span>new topic</span>' : ''}</div><div class="tk-you">${youText(r.text)}</div></li>` };
+  return { key: r.key, sig, html: `<li><div class="tk-meta"><span class="who">orch</span><span class="when">${esc(when)}</span>${tag}${r.unasked ? '<span>on its own</span>' : ''}</div><div class="tk-orch md">${markdown(r.text)}</div></li>` };
+}
+// A message from this panel that is not in orch's transcript yet: held (Undo), sending, sent, or failed (Back).
+function pendingRow(p, busy) {
+  const label = p.target === 'new' ? (p.topic ? topicTitle(p.topic) ?? p.topic : 'New topic') : p.target === 'talk' ? '' : topicTitle(p.target) ?? p.target;
+  const st = p.phase === 'held' ? `<span data-until="${p.until - S.skew}"></span><button data-tkundo="${esc(p.key)}">Undo</button>`
+    : p.phase === 'sending' ? '<span>Sending…</span>'
+    : p.phase === 'sent' ? `<span>Sent ${esc(p.at)}${busy ? '. orch is busy and reads it next' : ''}.</span>${p.warn ? `<span class="err">${esc(p.warn)}</span>` : ''}`
+    : `<span class="err">Not sent: ${esc(p.error ?? '')}</span><button data-tkback="${esc(p.key)}">Back</button>`;
+  return { key: `p:${p.key}`, sig: JSON.stringify([p, busy, label]), html: `<li><div class="tk-meta"><span class="who me">You</span>${label ? `<span class="tk-tag">${esc(label)}</span>` : ''}</div><div class="tk-you">${youText(p.words ?? '')}</div><div class="tk-state">${st}</div></li>` };
+}
+function renderTalk() {
+  const d = T.data, busy = !!d?.working;
+  $('talkDot').classList.toggle('busy', busy);
+  if (d && T.lastNew) {
+    const made = d.pending.find(p => p.key === T.lastNew.key)?.topic
+      ?? d.rows.findLast(r => r.kind === 'you' && r.how === 'new' && oneLine(r.text) === oneLine(T.lastNew.words))?.topic?.id;
+    if (made) { T.lastNew = null; if (T.target === 'new') setTarget(made); }
+  }
+  if (!T.open) return;
+  const [cls, txt] = T.error ? ['pill off', 'offline'] : !d ? ['pill off', 'loading'] : !d.found ? ['pill off', 'replies not found'] : busy ? ['pill busy', 'working'] : ['pill', 'listening'];
+  const pill = $('tkPill');
+  if (pill.className !== cls) pill.className = cls;
+  if (pill.textContent !== txt) pill.textContent = txt;
+  const q = $('tkQuiet'), ql = T.quiet ? 'Hide orch’s work' : 'Show orch’s work';
+  if (q.textContent !== ql) { q.textContent = ql; q.setAttribute('aria-pressed', T.quiet); }
+  const list = $('tkList');
+  const items = [];
+  if (d) {
+    let prev = null;
+    for (const r of d.rows) { items.push(talkRow(r, prev)); prev = r.ts; }
+    for (const p of d.pending.filter(p => !T.gone.has(p.id))) items.push(pendingRow(p, busy));
+    if (busy) items.push({ key: '-work', sig: 'w', html: '<li><div class="tk-work"><b>orch</b><i>●</i><i>●</i><i>●</i><span>working</span></div></li>' });
+    if (!items.length) items.push({ key: '-empty', sig: String(d.found), html: `<li class="tk-empty">${d.found ? 'Nothing said yet. Write below; orch answers here.' : 'orch’s session transcript was not found, so its replies cannot show here. What you send still reaches orch.'}</li>` });
+  } else items.push({ key: '-empty', sig: 'load', html: '<li class="tk-empty">Loading…</li>' });
+  patchList(list, items);
+  if (T.stick) T.follow = true;
+  T.stick = false;
+  if (T.follow) list.scrollTop = list.scrollHeight;
+  const note = T.note || (T.error ? `Cannot reach the cockpit server: ${T.error}` : '');
+  patchHtml($('tkNote'), note, note ? `<span class="err">${esc(note)}</span>` : '<span class="kb">Enter sends · Shift+Enter new line · paste a screenshot</span>');
+  $('tkNote').parentElement.classList.toggle('has', !!note);
+  tick();
+}
+// The targets: New topic, each open topic, Just talk. A target that is gone stays until another is picked.
+function renderTalkChips() {
+  const topics = S.data?.topics ?? [];
+  const chips = [['new', 'New topic'], ['talk', 'Just talk'], ...topics.map(t => [t.id, t.title])];
+  if (!chips.some(c => c[0] === T.target)) chips.push([T.target, topicTitle(T.target) ?? T.target]);
+  // On a phone the chips scroll sideways: the picked one is scrolled into view.
+  if (patchHtml($('tkChips'), JSON.stringify([chips, T.target]), chips.map(([id, l]) => `<button class="tk-chip" data-tktarget="${esc(id)}" aria-pressed="${id === T.target}" title="${esc(l)}">${esc(l)}</button>`).join('')))
+    $('tkChips').querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const ph = T.target === 'new' ? 'Start a topic: what should orch do?' : T.target === 'talk' ? 'Ask or tell orch anything' : `Tell orch about ${topicTitle(T.target) ?? T.target}`;
+  if (tkInput.placeholder !== ph) tkInput.placeholder = ph;
+}
+function setTarget(id) {
+  T.target = id; localStorage.setItem('orch.talk.target', id);
+  renderTalkChips();
+}
+const pickTarget = id => { setTarget(id); tkInput.focus(); };
+const updateSend = () => { $('tkSend').disabled = T.busy || !!T.shot?.uploading || (!tkInput.value.trim() && !T.shot); };
+function renderShot() {
+  const s = T.shot;
+  $('tkShot').hidden = !s;
+  $('tkShot').innerHTML = s ? `<img src="${esc(s.url)}" alt="Screenshot to send"><span>${s.uploading ? 'Saving the screenshot…' : 'Screenshot attached'}</span><button data-tkshotx="1">Remove</button>` : '';
+}
+async function uploadShot(file) {
+  if (!file) return;
+  if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) { T.note = 'A screenshot is png, jpeg, webp or gif.'; return renderTalk(); }
+  const url = URL.createObjectURL(file);
+  T.shot = { uploading: true, url }; T.note = '';
+  renderShot(); updateSend();
+  try {
+    const r = await fetch('/api/talk/shot', { method: 'POST', headers: { 'content-type': file.type, 'x-orch': 'queue' }, body: file });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || r.statusText);
+    if (T.shot?.url === url) T.shot = { path: d.path, url };
+  } catch (e) { if (T.shot?.url === url) T.shot = null; T.note = `Screenshot not saved: ${e.message}`; }
+  renderShot(); updateSend(); renderTalk();
+}
+async function talkSend() {
+  const text = tkInput.value.trim();
+  if ((!text && !T.shot) || T.busy || T.shot?.uploading) return;
+  T.busy = true; T.note = ''; updateSend();
+  try {
+    const d = await post('/api/talk', { target: T.target, text, ...(T.shot ? { shot: T.shot.path } : {}) });
+    tkInput.value = ''; saveTalkDraft(); grow(tkInput);
+    T.shot = null; renderShot();
+    if (T.data) T.data = { ...T.data, pending: [...T.data.pending.filter(p => p.key !== d.key), { target: T.target, ...d }] };
+    if (T.target === 'new') T.lastNew = { key: d.key, words: d.words };
+    T.stick = true;
+  } catch (e) { T.note = `Not sent: ${e.message}`; }
+  T.busy = false; updateSend(); renderTalk(); loadTalk(true);
+  if (T.target === 'new') load(true);
+}
+// Undo, or Back after a failure: the words (and screenshot) return to the composer unless a new draft is there, and the
+// target returns too; a failed new topic that was made already is now that topic.
+function giveBackTalk(p) {
+  const m = String(p.words ?? '').match(/^([\s\S]*?)\s*\[screenshot: ([^\]\s]+)\]$/);
+  if (!tkInput.value.trim()) { tkInput.value = m ? m[1] : p.words ?? ''; saveTalkDraft(); grow(tkInput); }
+  if (m && !T.shot) { T.shot = { path: m[2], url: `/media?p=${encodeURIComponent(m[2])}` }; renderShot(); }
+  T.lastNew = null;
+  pickTarget(p.target === 'new' && p.topic ? p.topic : p.target ?? 'talk');
+  updateSend();
+}
+async function talkUndo(key) {
+  const p = T.data?.pending.find(x => x.key === key); if (!p) return;
+  try {
+    await post('/api/cancel', { key, id: p.id });
+    T.data = { ...T.data, pending: T.data.pending.filter(x => x.key !== key) };
+    giveBackTalk(p);
+  } catch (e) { toast(`Not undone: ${e.message}`); }
+  renderTalk(); loadTalk(true);
+}
+function talkBack(key) {
+  const p = T.data?.pending.find(x => x.key === key); if (!p) return;
+  T.gone.add(p.id); giveBackTalk(p); renderTalk();
+}
+function openTopicFromTalk(id) {
+  if (!S.data.topics.some(t => t.id === id)) return toast(`${topicTitle(id) ?? id} is closed; Reopen it from the archive.`);
+  S.view = 'now'; S.open = id; render();
+  // Below the docked width the panel covers the page: step out of the way.
+  if (window.innerWidth < 1200) closeTalk();
+  document.querySelector(`.topic[data-key="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+// The list follows the newest message while it is scrolled to the end, also when a picture in it loads late; scrolled
+// up to read, it stays where it is.
+$('tkList').addEventListener('scroll', e => { const l = e.target; T.follow = l.scrollTop + l.clientHeight >= l.scrollHeight - 60; }, { passive: true });
+const followEnd = () => { if (T.follow) $('tkList').scrollTop = $('tkList').scrollHeight; };
+$('tkList').addEventListener('load', followEnd, true);
+// A draft growing over several lines shrinks the list; the newest message stays in view.
+new ResizeObserver(followEnd).observe($('tkList'));
+tkInput.addEventListener('paste', e => {
+  const f = [...(e.clipboardData?.items ?? [])].find(i => i.kind === 'file' && i.type.startsWith('image/'))?.getAsFile();
+  if (f) { e.preventDefault(); uploadShot(f); }
+});
+$('tkFile').addEventListener('change', e => { uploadShot(e.target.files[0]); e.target.value = ''; });
+// ⌘K or Ctrl+K opens the panel from anywhere, a text box included; from its own box it closes it.
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if (T.open && document.activeElement === tkInput) closeTalk(); else openTalk();
+  }
+}, true);
+
 function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scrollHeight + 2) + 'px'; }
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.say !== undefined) { const k = t.dataset.say; S.drafts[k] = t.value; if (t.value) S.draftRev[k] ??= S.data.asks.find(a => a.key === k)?.rev; else delete S.draftRev[k]; t.nextElementSibling.disabled = !t.value.trim(); }
   if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t === tkInput) { saveTalkDraft(); updateSend(); }
   if (t.tagName === 'TEXTAREA') grow(t);
 });
 function sendSay(key) {
@@ -904,6 +1216,16 @@ document.addEventListener('click', e => {
   if (d.closepanel) return closePanel();
   if (d.rall) { S.routinesAll = !S.routinesAll; render(); return; }
   if (b.id === 'quietT') { S.quiet = !S.quiet; render(); return; }
+  if (b.id === 'talkBtn') return T.open ? closeTalk() : openTalk();
+  if (b.id === 'tkClose') return closeTalk();
+  if (b.id === 'tkQuiet' || d.tkquiet) { T.quiet = !T.quiet; renderTalk(); return; }
+  if (b.id === 'tkSend') return void talkSend();
+  if (b.id === 'tkAttach') return $('tkFile').click();
+  if (d.tktarget) return pickTarget(d.tktarget);
+  if (d.tktopic) return openTopicFromTalk(d.tktopic);
+  if (d.tkundo) return void talkUndo(d.tkundo);
+  if (d.tkback) return talkBack(d.tkback);
+  if (d.tkshotx) { T.shot = null; renderShot(); updateSend(); tkInput.focus(); return; }
   if (b.id === 'rsum') { $('aside').classList.toggle('showall'); return; }
 });
 // The worker squares: hover or keyboard focus shows the worker; Escape hides it.
@@ -923,6 +1245,7 @@ document.addEventListener('keydown', e => {
       e.preventDefault();
       if (t.dataset.say !== undefined) sendSay(t.dataset.say);
       if (t.dataset.tell !== undefined) tell(t.dataset.tell);
+      if (t === tkInput) talkSend();
     } else if (e.key === 'Escape') t.blur();
     return;
   }
@@ -931,6 +1254,8 @@ document.addEventListener('keydown', e => {
     if (S.panel?.kind === 'gallery' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) { const n = gallery(S.panel.ctx).length; S.panel.i = Math.max(0, Math.min(n - 1, S.panel.i + (e.key === 'ArrowRight' ? 1 : -1))); paintPanel(); }
     return;
   }
+  if (e.key === '/') { e.preventDefault(); openTalk(); return; }
+  if (e.key === 'Escape' && T.open) { closeTalk(); $('talkBtn').focus(); return; }
   const { ordered } = S.data ? askState() : { ordered: [] };
   const i = ordered.findIndex(a => a.key === S.focus);
   const move = d => { if (!ordered.length) return; S.focus = ordered[Math.max(0, Math.min(ordered.length - 1, i + d))].key; render(); };

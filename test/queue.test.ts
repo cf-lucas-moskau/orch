@@ -254,11 +254,14 @@ async function page(t: { after: (fn: () => void) => void }, holdMs = 0) {
   mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
   writeFileSync(join(dir, 'decisions', 'D-7.md'), decision('D-7', 'open', '2026-11-09 09:00').md);
   writeFileSync(join(dir, 'decisions', 'D-8.md'), decision('D-8', 'open', '2026-11-09 10:00').md);
+  // orch's transcript, where the talk panel reads; the fake orch writes to it only once a test makes its folder.
+  const home = join(dir, 'home');
+  const transcript = join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'orch-sid.jsonl');
   writeFileSync(join(bin, 'herdr'), `#!/bin/bash
 case "$1 $2" in
-  "agent list") echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch"}]}}';;
+  "agent list") echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch","agent_session":{"value":"orch-sid"}}]}}';;
   "agent read") printf '\\xe2\\x9d\\xaf \\n\\xe2\\x94\\x80\\xe2\\x94\\x80\\n';;
-  "agent prompt") sleep 1; printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; echo '{"result":{}}';;
+  "agent prompt") sleep 1; printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; "${process.execPath}" "${join(import.meta.dirname, 'fixtures', 'fake-orch.mjs')}" "${transcript}" "$4"; echo '{"result":{}}';;
   "agent get") echo '{"result":{"agent":{"agent_status":"working"}}}';;
 esac
 `);
@@ -267,7 +270,7 @@ esac
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
-    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}` }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '' }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { srv.kill(); rmSync(dir, { recursive: true, force: true }); });
   let out = '';
@@ -278,8 +281,78 @@ esac
   const post = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }, url = base) =>
     fetch(`${url}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
-  return { dir, port, base, items, post, prompts, out: () => out };
+  return { dir, port, base, items, post, prompts, transcript, out: () => out };
 }
+
+test('the talk panel: orch\'s exchange from its transcript, Just talk and a new topic sent through steer, a screenshot by its path', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ship.json'), JSON.stringify({ id: 'ship', title: 'Ship the fix', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const talk = async () => (await fetch(`${p.base}/api/talk`)).json();
+  const send = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }) =>
+    fetch(`${p.base}/api/talk`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  const show = (rows: { kind: string; text?: string; topic?: { id: string }; lines?: unknown[] }[]) => rows.map(r => r.kind === 'quiet' ? `quiet ${r.lines!.length}` : `${r.kind}${r.topic ? ` [${r.topic.id}]` : ''}: ${r.text}`);
+
+  assert.equal((await talk()).found, false, 'no transcript yet');
+  mkdirSync(join(p.transcript, '..'), { recursive: true });
+  const at = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+  writeFileSync(p.transcript, [
+    { type: 'user', timestamp: at(30), origin: { kind: 'task-notification' }, message: { content: '<task-notification>watcher</task-notification>' } },
+    { type: 'assistant', timestamp: at(30), message: { content: [{ type: 'text', text: 'Nothing new.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(30) },
+    { type: 'user', timestamp: at(20), message: { content: 'Topic ship (title, not Lucas\'s words: "Ship the fix"): Lucas wrote: "is CI green?"' } },
+    { type: 'assistant', timestamp: at(20), message: { content: [{ type: 'text', text: 'Green since 09:10.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(20) },
+  ].map(x => JSON.stringify(x)).join('\n') + '\n');
+  const first = await talk();
+  assert.deepEqual([first.found, first.working, show(first.rows)], [true, false, ['quiet 1', 'you [ship]: is CI green?', 'orch [ship]: Green since 09:10.']]);
+  assert.deepEqual(Object.keys(await (await fetch(`${p.base}/api/talk?rev=${first.rev}`)).json()).sort(), ['at', 'rev', 'same']);
+
+  assert.equal((await send({ target: 'talk', text: 'hi' }, {})).status, 403, 'no custom header, nothing sent');
+  assert.equal((await send({ target: 'Bad Id', text: 'hi' })).status, 400);
+  assert.equal((await send({ target: 'nope', text: 'hi' })).status, 404);
+  assert.equal((await send({ target: 'talk', text: '  ' })).status, 400);
+  assert.equal((await send({ target: 'talk', text: 'hi', shot: join(p.dir, 'talk', '..', 'secrets', 'queue-token') })).status, 400, 'only the cockpit\'s own screenshots');
+  assert.equal(p.prompts(), '');
+
+  const r = await send({ target: 'talk', text: 'anything\nfor me?' });
+  assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
+  assert.equal(p.prompts(), 'w1:p1 Cockpit: Lucas wrote: "anything for me?"\n', 'Just talk, one line in orch\'s pane');
+  const after = await talk();
+  assert.deepEqual(show(after.rows).slice(-2), ['you: anything for me?', 'orch: Heard you: anything for me?']);
+  assert.deepEqual(after.pending, [], 'arrived in the transcript, so no longer pending');
+
+  const made = await send({ target: 'new', text: 'Plan the Warema story for Tobi. Short.' });
+  assert.equal(made.status, 200, JSON.stringify(await made.clone().json()));
+  assert.match(p.prompts(), /^w1:p1 New Topic plan-warema-story-tobi \(title, not Lucas.s words: "Plan the Warema story for Tobi\."\): Lucas wrote: "Plan the Warema story for Tobi\. Short\."$/m);
+  const topic = JSON.parse(readFileSync(join(p.dir, 'topics', 'plan-warema-story-tobi.json'), 'utf8'));
+  assert.deepEqual(topic.events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`), ['orch: opened the topic', 'you: Plan the Warema story for Tobi. Short.']);
+  assert.match(readFileSync(join(p.dir, 'log.md'), 'utf8'), /topic new plan-warema-story-tobi: Plan the Warema story for Tobi\.$/m);
+  assert.deepEqual(show((await talk()).rows).slice(-2), ['you [plan-warema-story-tobi]: Plan the Warema story for Tobi. Short.', 'orch [plan-warema-story-tobi]: Heard you: Plan the Warema story for Tobi. Short.']);
+
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+  const shotPost = (b: Buffer, type: string) => fetch(`${p.base}/api/talk/shot`, { method: 'POST', headers: { 'content-type': type, 'x-orch': 'queue' }, body: b });
+  assert.equal((await shotPost(Buffer.from('<svg/>'), 'image/png')).status, 415, 'the bytes must be the image they claim');
+  const { path } = await (await shotPost(png, 'image/png')).json();
+  assert.match(path, new RegExp(`^${join(p.dir, 'talk').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/\\d{14}-[0-9a-f]{6}\\.png$`));
+  assert.equal((await send({ target: 'ship', text: 'this one', shot: path })).status, 200);
+  assert.match(p.prompts(), new RegExp(`^w1:p1 Topic ship \\(title, not Lucas.s words: "Ship the fix"\\): Lucas wrote: "this one \\[screenshot: ${path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\]"$`, 'm'));
+  await talk();
+  assert.equal((await fetch(`${p.base}/media?p=${encodeURIComponent(path)}`)).status, 200, 'the panel shows the screenshot');
+});
+
+test('a talk message waits in the outbox: pending until it goes, Undo gives nothing to orch', async t => {
+  const p = await page(t, 1500);
+  const r = await (await fetch(`${p.base}/api/talk`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ target: 'talk', text: 'wait' }) })).json();
+  assert.deepEqual([r.phase, r.words], ['held', 'wait']);
+  const pending = (await (await fetch(`${p.base}/api/talk`)).json()).pending;
+  assert.deepEqual(pending.map((x: { key: string; phase: string; target: string; words: string }) => [x.key, x.phase, x.target, x.words]), [[r.key, 'held', 'talk', 'wait']]);
+  const undo = await fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key: r.key, id: r.id }) });
+  assert.equal(undo.status, 200);
+  await new Promise(res => setTimeout(res, 2000));
+  assert.equal(p.prompts(), '', 'nothing reached orch');
+  assert.deepEqual((await (await fetch(`${p.base}/api/talk`)).json()).pending, []);
+});
 
 test('the page answers through orch steer into orch\'s pane, logged in log.md, once', async t => {
   const p = await page(t);

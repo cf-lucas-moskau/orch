@@ -9,7 +9,7 @@ import { lookup as dnsLookup } from 'node:dns';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import { get as httpsGet } from 'node:https';
 import { homedir, networkInterfaces } from 'node:os';
-import { extname, join } from 'node:path';
+import { basename, dirname, extname, join } from 'node:path';
 import type { FeedEvent } from './board.ts';
 import type { Worker } from './dispatch.ts';
 import type { Idea } from './ideas.ts';
@@ -17,8 +17,10 @@ import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
-import { askTopic, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
+import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
+import { arrived, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry } from './talk.ts';
+import { readTail, type Tail } from './transcript-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
 
@@ -248,10 +250,14 @@ function build() {
 
 // Which herdr panes are up, for the workers bar; refreshed in the background, null until herdr answered once.
 let livePanes: Map<string, string> | null = null;
+// orch's session id as herdr shows it on orch's pane (the pane steer types into), for the talk panel's transcript.
+let orchSid = '';
 async function refreshPanes() {
   const r = await run('herdr', ['agent', 'list'], 10_000);
   try {
-    livePanes = new Map((JSON.parse(r.out).result?.agents ?? []).map((a: { pane_id: string; agent_status?: string }) => [a.pane_id, a.agent_status ?? 'unknown']));
+    const agents = JSON.parse(r.out).result?.agents ?? [];
+    livePanes = new Map(agents.map((a: { pane_id: string; agent_status?: string }) => [a.pane_id, a.agent_status ?? 'unknown']));
+    orchSid = (orchPane(agents, root) as { agent_session?: { value?: string } } | undefined)?.agent_session?.value ?? orchSid;
   } catch { /* keep the last */ }
 }
 // The live login's organization, from ~/.claude.json (no token there); the keychain is never read here.
@@ -287,7 +293,8 @@ function frameable(u: string): Promise<boolean> {
 const HOLD_MS = Number(process.env.ORCH_QUEUE_HOLD_MS ?? 6000);
 // id: this entry, so an Undo from a device that still shows an older entry cancels nothing newer. words: the free text
 // as typed, so Undo or a failure gives it back to whichever device shows the box. warn: sent, with a problem after.
-type Out = { id: string; text: string; words?: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; warn?: string; timer?: NodeJS.Timeout };
+// talk: a talk panel message's target (new, talk or a topic id) and, once made or known, its topic.
+type Out = { id: string; text: string; words?: string; phase: 'held' | 'sending' | 'sent' | 'failed'; until: number; at: string; error?: string; warn?: string; timer?: NodeJS.Timeout; talk?: { target: string; topic?: string } };
 const outbox = new Map<string, Out>();
 let outboxStamp = 0;
 const touch = () => { outboxStamp++; };
@@ -298,8 +305,8 @@ function outboxView(key: string) {
 }
 // Queue text for key; fire runs after the hold and says whether it reached orch. With a hold of 0 (tests) it runs at
 // once and the answer waits for it.
-async function hold(key: string, text: string, fire: () => Promise<{ ok: boolean; msg: string; warn?: string }>, words?: string) {
-  const o: Out = { id: randomBytes(4).toString('hex'), text, words, phase: 'held', until: Date.now() + HOLD_MS, at: '' };
+async function hold(key: string, text: string, fire: () => Promise<{ ok: boolean; msg: string; warn?: string }>, words?: string, talk?: Out['talk']) {
+  const o: Out = { id: randomBytes(4).toString('hex'), text, words, phase: 'held', until: Date.now() + HOLD_MS, at: '', ...(talk ? { talk } : {}) };
   outbox.set(key, o); touch();
   const go = async () => {
     if (outbox.get(key) !== o) return;
@@ -318,6 +325,8 @@ function pruneOutbox(keys: string[]): boolean {
   const live = new Set(keys);
   let gone = false;
   for (const [k, o] of outbox) {
+    // The talk panel's messages leave when orch's transcript has them (talk()).
+    if (k.startsWith('talk:')) continue;
     const old = k.startsWith('topic:') ? o.phase !== 'held' && o.phase !== 'sending' && Date.now() - o.until > 10 * 60_000 : !live.has(k) && o.phase !== 'held' && o.phase !== 'sending';
     if (old) { outbox.delete(k); gone = true; }
   }
@@ -356,6 +365,65 @@ async function steerOrch(text: string): Promise<{ ok: boolean; msg: string }> {
   const r = await run(process.execPath, [...process.execArgv, join(import.meta.dirname, 'orch.ts'), 'steer', o.pane_id, text.replace(/\s*\n\s*/g, ' ')], 120_000);
   return { ok: r.code === 0, msg: r.out };
 }
+
+// The talk panel (src/talk.ts): orch's transcript read from its tail, folded into Lucas's and orch's exchange, plus
+// the panel's messages still in the outbox or not yet in the transcript. Rebuilt only when the transcript grew, the
+// outbox or the topics moved, or a minute passed (working ends after 20 silent minutes).
+const TALK_BACK = Number(process.env.ORCH_TALK_BACK ?? 8 << 20);
+const SHOTS = join(root, 'talk');
+const transcriptOf = (sid: string) => join(homedir(), '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'), `${sid}.jsonl`);
+// Only names the cockpit gave its own screenshots, so no path can climb out of talk/.
+const shotsIn = (s: string) => [...s.matchAll(/\[screenshot: (\/[^\]\s]+)\]/g)].map(m => m[1])
+  .filter(p => dirname(p) === SHOTS && /^\d{14}-[0-9a-f]{6}\.(png|jpg|webp|gif)$/.test(basename(p)));
+let talkTail: Tail | null = null, talkEntries: Entry[] = [], talkSid = '';
+let talkBuilt: { fp: string; value: ReturnType<typeof buildTalk> } | null = null;
+// The screenshots the panel shows; /media serves these too.
+const talkMedia = new Set<string>();
+function talk() {
+  const sid = orchSid || process.env.ORCH_SID || '';
+  if (sid !== talkSid) { talkSid = sid; talkTail = null; talkEntries = []; }
+  const r = sid ? readTail(talkTail, transcriptOf(sid), TALK_BACK) : { tail: null, lines: [], fresh: false };
+  if (r.fresh) talkEntries = [];
+  talkTail = r.tail;
+  for (const l of r.lines) { const e = parseEntry(l); if (e) talkEntries.push(e); }
+  if (talkEntries.length > 20_000) talkEntries = talkEntries.slice(-10_000);
+  // A message leaves the outbox once orch's transcript has it (until: when its hold ended and it went); one that failed,
+  // or went and never showed, after 30 min.
+  let gone = false;
+  for (const [k, o] of outbox) {
+    if (!k.startsWith('talk:') || o.phase === 'held' || o.phase === 'sending') continue;
+    if ((o.phase === 'sent' && arrived({ text: o.text, at: o.until }, talkEntries)) || Date.now() - o.until > 30 * 60_000) { outbox.delete(k); gone = true; }
+  }
+  if (gone) touch();
+  const st = (p: string) => { try { return String(statSync(join(root, p)).mtimeMs); } catch { return '-'; } };
+  const fp = [sid, talkTail?.size ?? 0, outboxStamp, st('topics'), Math.floor(Date.now() / 60_000)].join('|');
+  if (talkBuilt?.fp !== fp) talkBuilt = { fp, value: buildTalk(sid) };
+  return talkBuilt.value;
+}
+function buildTalk(sid: string) {
+  const topics = loadTopics(root), workers = json<Worker[]>('workers.json', []);
+  const decisionTopic = (id: string) => {
+    const md = read(join('decisions', `${id}.md`));
+    return md ? topics.find(t => decisionOf(t, { id, md }, workers))?.id : undefined;
+  };
+  const ts = turns(talkEntries);
+  const rows = talkRows(ts, topics, decisionTopic).slice(-300);
+  // One still sending can be in the transcript already (steer returns after orch took it): the transcript row shows it.
+  const pending = [...outbox].filter(([k, o]) => k.startsWith('talk:') && !(o.phase === 'sending' && arrived({ text: o.text, at: o.until }, talkEntries))).map(([k, o]) => ({ key: k, ...outboxView(k)!, target: o.talk?.target ?? 'talk', ...(o.talk?.topic ? { topic: o.talk.topic } : {}) }));
+  talkMedia.clear();
+  for (const s of [...rows.map(r => r.kind === 'you' ? r.text : ''), ...pending.map(p => p.words ?? '')]) for (const p of shotsIn(s)) if (existsSync(p)) talkMedia.add(p);
+  const shown = { found: !!sid && !!talkTail, rows, working: working(ts, Date.now()), pending };
+  return { ...shown, rev: cockpitRev(shown) };
+}
+
+// A screenshot pasted into the panel, saved under talk/ so orch can read it by its path.
+const SHOT_TYPES: Record<string, { ext: string; magic: (b: Buffer) => boolean }> = {
+  'image/png': { ext: 'png', magic: b => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  'image/jpeg': { ext: 'jpg', magic: b => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  'image/webp': { ext: 'webp', magic: b => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
+  'image/gif': { ext: 'gif', magic: b => b.subarray(0, 4).toString('latin1') === 'GIF8' },
+};
+const SHOT_MAX = 12 << 20;
 
 function tailnetIps(): string[] {
   return Object.values(networkInterfaces()).flat()
@@ -423,6 +491,13 @@ const body = (req: IncomingMessage) => new Promise<string>((res, rej) => {
   req.on('end', () => res(s));
   req.on('error', rej);
 });
+const bytes = (req: IncomingMessage, max: number) => new Promise<Buffer>((res, rej) => {
+  const parts: Buffer[] = [];
+  let n = 0;
+  req.on('data', (c: Buffer) => { n += c.length; if (n > max) { rej(new Error('too large')); req.destroy(); } else parts.push(c); });
+  req.on('end', () => res(Buffer.concat(parts)));
+  req.on('error', rej);
+});
 function reply(res: ServerResponse, code: number, data: unknown) {
   if (res.headersSent) return res.destroy();
   res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -467,11 +542,19 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, at: new Date().toISOString() });
     return reply(res, 200, { ...c, at: new Date().toISOString(), local });
   }
+  // The talk panel's exchange; ?rev= as for the cockpit.
+  if (req.method === 'GET' && url.pathname === '/api/talk') {
+    // orch's session id comes from herdr's first answer after a start.
+    await panesRead;
+    const t = talk();
+    if (url.searchParams.get('rev') === t.rev) return reply(res, 200, { rev: t.rev, same: true, at: new Date().toISOString() });
+    return reply(res, 200, { ...t, at: new Date().toISOString() });
+  }
   // Only files the current build named, so the page can't be turned into a file reader.
   if (req.method === 'GET' && (url.pathname === '/media' || url.pathname === '/doc')) {
     const p = url.searchParams.get('p') ?? '';
     cockpit();
-    if (!(url.pathname === '/media' ? allowed!.media : allowed!.docs).has(p)) return reply(res, 404, { error: 'not in the queue' });
+    if (!(url.pathname === '/media' ? allowed!.media.has(p) || talkMedia.has(p) : allowed!.docs.has(p))) return reply(res, 404, { error: 'not in the queue' });
     return sendFile(req, res, p, url.pathname === '/media' ? TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' : 'text/plain; charset=utf-8');
   }
   if (req.method === 'GET' && url.pathname === '/api/frame') {
@@ -511,6 +594,59 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
     }
     return reply(res, 400, { error: 'op is close, reopen or tell' });
+  }
+  // A screenshot for the next talk message: the image bytes as the body, its type as content-type.
+  if (req.method === 'POST' && url.pathname === '/api/talk/shot') {
+    if (forged()) return reply(res, 403, { error: 'forbidden' });
+    const type = SHOT_TYPES[String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()];
+    if (!type) return reply(res, 415, { error: 'a screenshot is png, jpeg, webp or gif' });
+    let b: Buffer;
+    try { b = await bytes(req, SHOT_MAX); } catch { return reply(res, 413, { error: `a screenshot is at most ${SHOT_MAX >> 20} MB` }); }
+    if (!type.magic(b)) return reply(res, 415, { error: 'that is not the image it says it is' });
+    mkdirSync(SHOTS, { recursive: true });
+    const path = join(SHOTS, `${new Date().toLocaleString('sv-SE').replace(/\D/g, '').slice(0, 14)}-${randomBytes(3).toString('hex')}.${type.ext}`);
+    writeFileSync(path, b);
+    talkMedia.add(path);
+    return reply(res, 200, { path });
+  }
+  // A talk message: to a new topic (made first, at its turn to go), an open topic, or no topic. It waits in the outbox
+  // like an answer (Undo) and reaches orch through the same steer.
+  if (req.method === 'POST' && url.pathname === '/api/talk') {
+    if (forged()) return reply(res, 403, { error: 'forbidden' });
+    let a: { target?: string; text?: string; shot?: string };
+    try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
+    const target = parseTarget(a.target);
+    if (!target) return reply(res, 400, { error: 'target is new, talk or an open topic' });
+    const shot = String(a.shot ?? '');
+    if (shot && !(shotsIn(`[screenshot: ${shot}]`).length && existsSync(shot))) return reply(res, 400, { error: 'that screenshot is not one the cockpit saved' });
+    const words = String(a.text ?? '').trim();
+    if (!words && !shot) return reply(res, 400, { error: 'write something first' });
+    const full = shot ? `${words}${words ? ' ' : ''}[screenshot: ${shot}]` : words;
+    const topic = target.kind === 'topic' ? loadTopics(root).find(t => t.id === target.id && !t.closed) : undefined;
+    if (target.kind === 'topic' && !topic) return reply(res, 404, { error: `no open topic ${target.id}` });
+    const key = `talk:${randomBytes(4).toString('hex')}`;
+    const r = await hold(key, talkMessage(target, full, topic), async () => {
+      const o = outbox.get(key);
+      let t = topic;
+      // The topic is made when the message goes, so an Undo leaves none behind. A same id made meanwhile takes the next.
+      for (let i = 0; target.kind === 'new' && !t && i < 3; i++) {
+        const ids = existsSync(join(root, 'topics')) ? readdirSync(join(root, 'topics')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
+        const n = newTopicFrom(words, ids, new Date());
+        const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title }, stamp());
+        if (typeof made !== 'string') { t = made; logLine(`topic new ${made.id}: ${made.title}`); }
+        else if (!/exists already/.test(made)) return { ok: false, msg: `the new topic: ${made}` };
+      }
+      if (target.kind === 'new' && !t) return { ok: false, msg: 'no free id for the new topic' };
+      if (o?.talk && t) o.talk.topic = t.id;
+      const text = talkMessage(target, full, t);
+      if (o) o.text = text;
+      const sent = await tellOrch(text);
+      if (!sent.ok || !t) return sent;
+      const noted = await changeTopicAsync(root, t.id, { op: 'note', text: full, who: 'you' }, stamp(), 10_000);
+      return typeof noted === 'string' ? { ...sent, warn: `sent to orch, but the note on the topic failed: ${noted}` } : sent;
+    }, full, { target: target.kind === 'topic' ? target.id : target.kind, ...(topic ? { topic: topic.id } : {}) });
+    if (r && !r.ok) return reply(res, 502, { error: r.msg, key, ...outboxView(key) });
+    return reply(res, r ? 200 : 202, { ok: true, key, ...outboxView(key) });
   }
   if (req.method === 'POST' && url.pathname === '/api/answer') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
@@ -558,7 +694,7 @@ for (const h of hosts) {
 newLoginLink();
 void refreshPrs();
 setInterval(() => void refreshPrs(), 60_000);
-void refreshPanes(); refreshOrg();
+const panesRead = refreshPanes(); refreshOrg();
 setInterval(() => { void refreshPanes(); refreshOrg(); }, 30_000);
 // ORCH_ART_LIVE=off (tests): no network reads of the live atlases.
 if (ART_LIVE !== 'off') {
