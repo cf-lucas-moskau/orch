@@ -22,8 +22,9 @@ export type Todo = {
   // orch's enrichment: what it knows around the to-do (people, history) in a line or two, the step it proposes, and
   // what it links to. A to-do without context is still to be enriched.
   context?: string; next?: string; links: TodoLink[];
-  // Local "YYYY-MM-DD HH:MM", like topics and log.md; updated is also when it was done or dropped.
-  created: string; updated: string;
+  // Local "YYYY-MM-DD HH:MM", like topics and log.md. closed: when it was done or dropped; edits to it later never
+  // move it.
+  created: string; updated: string; closed?: string;
 };
 
 export const validTodoId = (id: string) => /^T-[1-9]\d{0,5}$/.test(id);
@@ -60,6 +61,7 @@ export function parseTodo(raw: string): Todo | null {
       ...str('context'), ...str('next'),
       links: links.map((l: TodoLink) => ({ label: String(l.label || l.url), url: l.url })),
       created: String(t.created ?? ''), updated: String(t.updated ?? t.created ?? ''),
+      ...(t.status !== 'open' ? { closed: String(t.closed ?? t.updated ?? t.created ?? '') } : {}),
     };
   } catch { return null; }
 }
@@ -95,12 +97,14 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
   switch (o.op) {
     case 'done': case 'drop': {
       const status: Status = o.op === 'done' ? 'done' : 'dropped';
-      return t.status === status ? `already ${status}` : { ...t, status, updated: now };
+      return t.status === status ? `already ${status}` : { ...t, status, updated: now, closed: now };
     }
     case 'reopen': {
       if (t.status === 'open') return 'already open';
       const dup = sameAs(all, t.text, t.id);
-      return dup ? `${dup.id} is open and says the same` : { ...t, status: 'open', updated: now };
+      if (dup) return `${dup.id} is open and says the same`;
+      const { closed: _, ...open } = t;
+      return { ...open, status: 'open', updated: now };
     }
     case 'edit': {
       const next: Todo = { ...t, updated: now };
@@ -145,7 +149,7 @@ export const todoMessage = (t: Pick<Todo, 'id' | 'text'>) => `To-do ${t.id}: Luc
 // local markdown file (doc) or a web link (href) to open. due: a word for the day.
 // context, next and links: orch's enrichment, folded under the line on the page.
 export type TodoRow = {
-  id: string; text: string; status: Status; updated: string; owner: Owner;
+  id: string; text: string; status: Status; owner: Owner;
   topic?: { id: string; title: string };
   source: { kind: SourceKind; label: string; doc?: string; href?: string };
   due?: { day: string; label: string; late: boolean; soon: boolean };
@@ -179,7 +183,7 @@ export function todoBoard(todos: Todo[], topics: { id: string; title: string; cl
   const row = (t: Todo): TodoRow => {
     const topic = t.topic ? open.find(x => x.id === t.topic) : undefined;
     return {
-      id: t.id, text: t.text, status: t.status, updated: t.updated, owner: t.owner,
+      id: t.id, text: t.text, status: t.status, owner: t.owner,
       ...(topic ? { topic: { id: topic.id, title: topic.title } } : {}),
       source: sourceRow(t.source, root, topics),
       ...(t.due ? { due: dueLabel(t.due, now) } : {}),
@@ -190,6 +194,16 @@ export function todoBoard(todos: Todo[], topics: { id: string; title: string; cl
   const byDue = (a: Todo, b: Todo) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created) || todoNumber(a.id) - todoNumber(b.id);
   return {
     open: todos.filter(t => t.status === 'open').sort(byDue).map(row),
-    doneToday: todos.filter(t => t.status === 'done' && t.updated.startsWith(today)).sort((a, b) => b.updated.localeCompare(a.updated)).map(row),
+    doneToday: todos.filter(t => t.status === 'done' && t.closed?.startsWith(today)).sort((a, b) => b.closed!.localeCompare(a.closed!)).map(row),
   };
 }
+
+// Done or dropped more than ARCHIVE_DAYS ago: moved to todos/archive/, out of every poll.
+export const ARCHIVE_DAYS = 7;
+export function stale(t: Todo, now: Date): boolean {
+  if (t.status === 'open' || !t.closed) return false;
+  const cut = new Date(now.getTime() - ARCHIVE_DAYS * 864e5);
+  return t.closed < `${dayOf(cut)} ${pad(cut.getHours())}:${pad(cut.getMinutes())}`;
+}
+// Still to enrich: open and without a context line or a next step.
+export const bare = (t: Todo) => t.status === 'open' && (!t.context || !t.next);

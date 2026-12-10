@@ -1,13 +1,24 @@
 // `orch todo`: the to-do ledger in todos/T-<n>.json (src/todos.ts). Every add, done, drop, reopen and edit is logged
 // to log.md, from the CLI and from the cockpit alike. Writes go under the same lock directories as topics.
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyTodo, newTodo, parseSource, parseTodo, renderTodo, showSource, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
+import { applyTodo, bare, newTodo, parseSource, parseTodo, renderTodo, showSource, stale, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
 import { loadTopics, lockIn, locked, lockedAsync } from './topics-io.ts';
 
 export const todosDir = (root: string) => join(root, 'todos');
-const files = (root: string) => existsSync(todosDir(root)) ? readdirSync(todosDir(root)).filter(f => /^T-\d+\.json$/.test(f)) : [];
+const archiveDir = (root: string) => join(todosDir(root), 'archive');
+const named = (dir: string) => existsSync(dir) ? readdirSync(dir).filter(f => /^T-\d+\.json$/.test(f)) : [];
+const files = (root: string) => named(todosDir(root));
+// Every id ever used, archived ones too, so a new to-do never takes one.
+const taken = (root: string) => [...files(root), ...named(archiveDir(root))].map(f => f.slice(0, -5));
+// Under the list lock: done or dropped to-dos past ARCHIVE_DAYS move to todos/archive/, so polls never read them.
+function archive(root: string, todos: Todo[]): Todo[] {
+  const now = new Date(), old = todos.filter(t => stale(t, now));
+  if (old.length) mkdirSync(archiveDir(root), { recursive: true });
+  for (const t of old) renameSync(join(todosDir(root), `${t.id}.json`), join(archiveDir(root), `${t.id}.json`));
+  return todos.filter(t => !old.includes(t));
+}
 export function loadTodos(root: string): Todo[] {
   return files(root).flatMap(f => {
     try { const t = parseTodo(readFileSync(join(todosDir(root), f), 'utf8')); return t && `${t.id}.json` === f ? [t] : []; } catch { return []; }
@@ -28,7 +39,7 @@ const LIST = 'the to-do list';
 export type Added = { todo: Todo; made: boolean };
 // The same words as an open to-do give that one back, made false: housekeeping can add what it finds every hour.
 const add = (root: string, n: NewTodo, now: string) => (): Added | string => {
-  const r = newTodo(loadTodos(root), n, now, files(root).map(f => f.slice(0, -5)));
+  const r = newTodo(archive(root, loadTodos(root)), n, now, taken(root));
   if (typeof r === 'string') return r;
   if ('exists' in r) return { todo: r.exists, made: false };
   save(root, r.todo);
@@ -40,7 +51,7 @@ export async function addTodoAsync(root: string, n: NewTodo, now: string): Promi
 }
 
 const change = (root: string, id: string, op: TodoOp, now: string) => (): Todo | string => {
-  const all = loadTodos(root), t = all.find(x => x.id === id);
+  const all = archive(root, loadTodos(root)), t = all.find(x => x.id === id);
   if (!t) return 'no such to-do';
   const next = applyTodo(t, op, now, all);
   if (typeof next !== 'string') save(root, next);
@@ -60,7 +71,7 @@ const USAGE = `usage: orch todo add "<text>" [--topic <id>] [--source D-NN|mail:
                             [--context "<what orch knows>"|none] [--next "<the step it proposes>"|none] [--owner lucas|orch]
        orch todo link <T-n> "<label>" <url|path> | unlink <T-n> <url|path>
        orch todo show <T-n>
-       orch todo list [--all|--bare]   (--bare: open ones without context, still to enrich)`;
+       orch todo list [--all|--bare]   (--bare: open ones missing context or a next step, still to enrich)`;
 
 function flags(args: string[], known: string[]) {
   const rest: string[] = [], got: Record<string, string> = {};
@@ -71,7 +82,7 @@ function flags(args: string[], known: string[]) {
   return { rest, got };
 }
 
-const line = (t: Todo) => `${t.id.padEnd(5)} ${t.status.padEnd(7)} ${t.owner === 'orch' ? 'orch: ' : ''}${t.due ? `due ${t.due} ` : ''}${t.topic ? `[${t.topic}] ` : ''}${t.text}  (from ${showSource(t.source)})${t.context ? '' : '  [no context]'}`;
+const line = (t: Todo) => `${t.id.padEnd(5)} ${t.status.padEnd(7)} ${t.owner === 'orch' ? 'orch: ' : ''}${t.due ? `due ${t.due} ` : ''}${t.topic ? `[${t.topic}] ` : ''}${t.text}  (from ${showSource(t.source)})${bare(t) ? '  [to enrich]' : ''}`;
 const detail = (t: Todo) => [line(t), ...(t.context ? [`  context: ${t.context}`] : []), ...(t.next ? [`  next: ${t.next}`] : []),
   ...t.links.map(l => `  link: ${l.label} ${l.url}`)].join('\n');
 
@@ -81,9 +92,9 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
   const topic = got.topic;
   if (topic && topic !== 'none' && !loadTopics(root).some(t => t.id === topic && !t.closed)) io.die(`no open topic ${topic} (orch topic list)`);
   if (sub === 'list') {
-    const all = loadTodos(root).filter(t => rest[0] === '--all' || (t.status === 'open' && (rest[0] !== '--bare' || !t.context)))
+    const all = loadTodos(root).filter(t => rest[0] === '--all' || (t.status === 'open' && (rest[0] !== '--bare' || bare(t))))
       .sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created));
-    if (!all.length) return console.log(rest[0] === '--all' ? 'no to-dos' : rest[0] === '--bare' ? 'every open to-do has context' : 'no open to-dos');
+    if (!all.length) return console.log(rest[0] === '--all' ? 'no to-dos' : rest[0] === '--bare' ? 'every open to-do has context and a next step' : 'no open to-dos');
     for (const t of all) console.log(line(t));
     return;
   }

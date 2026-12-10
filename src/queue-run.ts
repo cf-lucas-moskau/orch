@@ -174,8 +174,10 @@ function routines(): Routine[] {
 function fingerprint(): string {
   const st = (p: string) => { try { const s = statSync(join(root, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
   const parts: string[] = ['workers.json', 'log.md', 'local.md', 'policies.md', 'routines/state.json', 'accounts/state.json', 'accounts/config.json'].map(st);
-  for (const d of ['decisions', 'topics', 'todos', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
+  for (const d of ['decisions', 'topics', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
     for (const f of list(d)) parts.push(`${d}/${f}=${st(join(d, f))}`);
+  // Only live to-do files: not todos/archive/, not the list's lock.
+  for (const f of list('todos').filter(f => /^T-\d+\.json$/.test(f))) parts.push(`todos/${f}=${st(join('todos', f))}`);
   // From the feed only what the page shows: each running worker's newest event (its question, what it last said, its
   // screenshots) and orch's own turns (the quiet events). Other sessions' hooks write there all the time; they don't count.
   const workers = json<Worker[]>('workers.json', []), ev = feed(workers), roots = rootsOf();
@@ -365,8 +367,9 @@ function run(cmd: string, args: string[], timeout: number) {
 // One send at a time, in the order they were due: two steers typing into one pane at once would interleave. stale:
 // asked at this send's turn, why it must not go any more (undefined: send it).
 let line: Promise<unknown> = Promise.resolve();
-function tellOrch(text: string, stale?: () => string | undefined): Promise<{ ok: boolean; msg: string }> {
-  const next = line.then(() => { const why = stale?.(); return why ? { ok: false, msg: why } : steerOrch(text); });
+// text: the words, or a function that makes them at their turn to go (a to-do edited meanwhile goes as it reads now).
+function tellOrch(text: string | (() => string), stale?: () => string | undefined): Promise<{ ok: boolean; msg: string }> {
+  const next = line.then(() => { const why = stale?.(); return why ? { ok: false, msg: why } : steerOrch(typeof text === 'string' ? text : text()); });
   line = next.catch(() => undefined);
   return next;
 }
@@ -665,10 +668,12 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       if (typeof r === 'string') return reply(res, 400, { error: r });
       if (!r.made) return reply(res, 409, { error: `${r.todo.id} is open and says the same` });
       logLine(todoLog('add', r.todo));
+      // The words are read again at their turn to go: an edit meanwhile goes as it reads then, a closed one not at all.
+      // The to-do is saved either way, so a failed send is a state on its row (housekeeping enriches it), never an error.
       const t = r.todo, key = `todo:${t.id}`;
-      const sent = await hold(key, todoMessage(t), () => tellOrch(todoMessage(t), () =>
-        loadTodos(root).find(x => x.id === t.id)?.status === 'open' ? undefined : `${t.id} is no longer open`), t.text);
-      if (sent && !sent.ok) return reply(res, 502, { error: `${t.id} is on your list, but orch did not get it: ${sent.msg}`, id: t.id });
+      const now = () => loadTodos(root).find(x => x.id === t.id);
+      await hold(key, todoMessage(t), () => tellOrch(() => todoMessage(now() ?? t), () =>
+        now()?.status === 'open' ? undefined : `${t.id} is no longer open`), t.text);
       return reply(res, 200, { ok: true, id: t.id, sent: outboxView(key) });
     }
     if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, done, drop or reopen' });

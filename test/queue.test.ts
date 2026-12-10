@@ -553,8 +553,11 @@ test('a to-do dropped while its words still wait on the server never reaches orc
   assert.deepEqual([held.id, held.orch.phase], ['T-1', 'held'], 'the row says the words wait');
   assert.equal((await todo({ op: 'drop', id: 'T-1' })).status, 200, 'Undo');
   await todo({ op: 'add', text: 'Call the dentist' });
+  const edit = spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', 'edit', 'T-2', '--text', 'Call the dentist about Friday'],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  assert.equal(edit.status, 0, edit.stderr);
   await new Promise(r => setTimeout(r, 4000));
-  assert.equal(p.prompts(), 'w1:p1 To-do T-2: Lucas wrote: "Call the dentist"\n');
+  assert.equal(p.prompts(), 'w1:p1 To-do T-2: Lucas wrote: "Call the dentist about Friday"\n', 'the words as they read when they go');
 });
 
 test('an answer and a topic note wait on the server; Undo cancels them there, once sending it is too late', async t => {

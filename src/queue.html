@@ -147,6 +147,9 @@ a.tsrc { color: var(--link); text-decoration: none; } a.tsrc:hover { text-decora
 .todo .tt.fold i { font-style: normal; color: var(--dim); flex-shrink: 0; transition: transform .15s; }
 .todo.open .tt.fold i { transform: rotate(90deg); }
 .todo .tt.fold:hover i { color: var(--ink); }
+.tfail { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 36px; gap: 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--body); }
+.tfail .t { grid-column: 2; overflow-wrap: anywhere; } .tfail b { color: var(--err); font-weight: 600; }
+.tfail button { min-height: 36px; padding: 0 10px; font-size: 13px; }
 .tstate { white-space: nowrap; color: var(--dim); } .tstate.err { color: var(--err); }
 .tstate.orch { color: var(--blue); }
 .tfold { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; font-size: 13px; color: var(--body); max-width: 760px; }
@@ -418,6 +421,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
       <section aria-labelledby="h-todos">
         <div class="sec-h" style="margin-bottom:10px"><h2 id="h-todos">Your to-dos</h2><span class="note" id="todoNote"></span></div>
         <div class="tadd"><span class="plus" aria-hidden="true">+</span><input id="todoInput" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Write it down, Enter adds" aria-label="New to-do"><kbd class="keys" aria-hidden="true">n</kbd></div>
+        <div id="todoFailed" aria-live="polite"></div>
         <div class="todos" id="todos"></div>
         <div id="todoDone"></div>
       </section>
@@ -494,7 +498,7 @@ const S = {
   // skew: server clock minus this one, for the held countdown.
   skew: 0, panel: null, toast: null, tip: null,
   // To-dos on their way to the server, those whose context is unfolded, and whether "Done today" is unfolded.
-  todoGoing: new Set(), todoOpen: new Set(), doneOpen: false,
+  todoGoing: new Set(), todoOpen: new Set(), doneOpen: false, failed: JSON.parse(localStorage.getItem('orch.failedTodos') || '[]'),
 };
 const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
@@ -773,7 +777,7 @@ function todoRow(r, done) {
     : `<span class="tsrc" title="${esc(from)}">${esc(s.label)}</span>`;
   const meta = [
     r.owner === 'orch' ? '<span class="tstate orch" title="orch took this step on itself">orch is on it</span>' : '',
-    orchState(r),
+    done ? '' : orchState(r),
     r.topic ? `<button class="tchip" data-ttopic="${esc(r.topic.id)}" title="Open the topic ${esc(r.topic.title)}">${esc(r.topic.title)}</button>` : '',
     src,
     r.due ? `<span class="tdue${r.due.late ? ' late' : r.due.soon ? ' soon' : ''}">${esc(r.due.label)}</span>` : '',
@@ -807,7 +811,10 @@ function orchState(r) {
   return `<span class="tstate err" title="${esc(o.error ?? '')}. The hourly housekeeping picks it up.">not sent to orch</span>`;
 }
 function renderTodos() {
+  renderFailed();
   const t = S.data.todos ?? { open: [], doneToday: [] };
+  // Unfolded rows that left the board are forgotten.
+  for (const id of S.todoOpen) if (![...t.open, ...t.doneToday].some(r => r.id === id)) S.todoOpen.delete(id);
   patchList($('todos'), t.open.length ? t.open.map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id)]), html: todoRow(r, false) }))
     : [{ key: '-empty', sig: 'empty', html: '<div class="empty">Nothing on your desk. orch adds what only you can do; write your own above.</div>' }]);
   const late = t.open.filter(r => r.due?.late).length;
@@ -817,31 +824,41 @@ function renderTodos() {
     ? `<button class="tdone-t" data-tdoneall="1" aria-expanded="${S.doneOpen}">Done today · ${d.length}</button>${S.doneOpen ? `<div class="todos donelist">${d.map(r => todoRow(r, true)).join('')}</div>` : ''}` : '');
 }
 const clip = (s, n = 60) => s.length > n ? s.slice(0, n - 1) + '…' : s;
-async function todoOp(id, op) {
-  const r = [...S.data.todos.open, ...S.data.todos.doneToday].find(x => x.id === id);
-  if (!r || S.todoGoing.has(id)) return;
+// By id alone: the row may be gone already (a dropped one after the refresh, a new one before it), and Undo still has
+// to reach the server.
+async function todoOp(id, op, text) {
+  if (S.todoGoing.has(id)) return;
+  const r = [...(S.data?.todos.open ?? []), ...(S.data?.todos.doneToday ?? [])].find(x => x.id === id);
+  const what = clip(r?.text ?? text ?? id);
   S.todoGoing.add(id); render();
   try {
     await post('/api/todo', { op, id });
-    if (op !== 'reopen') toast(`${op === 'done' ? 'Done' : 'Dropped'}: ${clip(r.text)}`, { label: 'Undo', run: () => todoOp(id, 'reopen') });
+    if (op !== 'reopen') toast(`${op === 'done' ? 'Done' : 'Dropped'}: ${what}`, { label: 'Undo', run: () => todoOp(id, 'reopen', what) });
   } catch (e) { toast(`Not ${{ done: 'ticked', drop: 'dropped', reopen: 'reopened' }[op]}: ${e.message}`); }
   S.todoGoing.delete(id);
   await load(true);
 }
-// Quick capture: Enter adds, the box empties at once and keeps focus for the next one. The words come back only when
-// the server refused them (empty box only, so nothing typed since is lost).
-async function addTodo() {
-  const box = $('todoInput'), text = box.value.trim();
+// Quick capture: Enter adds, the box empties at once and keeps focus for the next one. A capture that did not go in
+// keeps its words in a strip under the box (S.failed, also in localStorage) until Retry adds it or × lets it go, so a
+// second line typed meanwhile never costs the first.
+async function addTodo(words) {
+  const box = $('todoInput'), text = (words ?? box.value).trim();
   if (!text) return;
-  box.value = '';
+  if (words === undefined) box.value = '';
   try {
     const d = await post('/api/todo', { op: 'add', text });
-    toast(`Added ${d.id}. orch connects it to what it knows.`, { label: 'Undo', run: () => todoOp(d.id, 'drop') });
+    setFailed(S.failed.filter(f => f.text !== text));
+    toast(`Added ${d.id}. orch connects it to what it knows.`, { label: 'Undo', run: () => todoOp(d.id, 'drop', text) });
   } catch (e) {
-    if (!box.value.trim()) box.value = text;
-    toast(`Not added: ${e.message}`);
+    // The same words are on the list already: nothing is lost.
+    if (/is open and says the same/.test(e.message)) { setFailed(S.failed.filter(f => f.text !== text)); toast(`Already on your list: ${e.message.split(' ')[0]}.`); }
+    else setFailed([...S.failed.filter(f => f.text !== text), { text, error: e.message }]);
   }
   await load(true);
+}
+function setFailed(list) { S.failed = list; localStorage.setItem('orch.failedTodos', JSON.stringify(list)); render(); }
+function renderFailed() {
+  patchHtml($('todoFailed'), JSON.stringify(S.failed), S.failed.map((f, i) => `<div class="tfail"><span class="t"><b>Not added:</b> ${esc(f.text)} <span class="dim">(${esc(f.error)})</span></span><button class="ghost" data-tretry="${i}">Retry</button><button class="ghost x" data-tforget="${i}" aria-label="Let it go: ${esc(f.text)}">${CROSS}</button></div>`).join(''));
 }
 $('todoInput').addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTodo(); }
@@ -1439,6 +1456,8 @@ document.addEventListener('click', e => {
   if (d.treopen) return void todoOp(d.treopen, 'reopen');
   if (d.ttopic) return openTopicFromTalk(d.ttopic);
   if (d.tdoneall) { S.doneOpen = !S.doneOpen; render(); return; }
+  if (d.tretry !== undefined) { const f = S.failed[+d.tretry]; if (f) addTodo(f.text); return; }
+  if (d.tforget !== undefined) return setFailed(S.failed.filter((_, i) => i !== +d.tforget));
   if (d.tfold) { S.todoOpen.has(d.tfold) ? S.todoOpen.delete(d.tfold) : S.todoOpen.add(d.tfold); render(); return; }
   if (d.worker) return openWorker(d.worker);
   if (d.open) return openUrl(d.open, d.label, d.ctx);
