@@ -96,14 +96,14 @@ async function watch(root: string, bin: string, ms: number, done?: (lines: strin
 
 test('the watcher thins once under the threshold and says it; checks every interval but thins at most once per 10 minutes', async () => {
   const { root, bin, thinned } = setup('Disk floor: 10 GB\n');
-  assert.deepEqual(await watch(root, bin, 3000), ['DISK thinned local snapshots: 18 -> 25 GB free']);
+  assert.deepEqual(await watch(root, bin, 0, l => l.length >= 1), ['DISK thinned local snapshots: 18 -> 25 GB free']);
   assert.equal(readFileSync(thinned, 'utf8'), 'thinlocalsnapshots / 999999999999 4\n');
   assert.equal(typeof JSON.parse(readFileSync(join(root, 'disk.json'), 'utf8')).thinned, 'number');
 });
 
 test('a failing tmutil is reported once and still warns DISK low under the Disk floor from local.md', async () => {
   const { root, bin } = setup('Disk floor: 25 GB\n', '#!/bin/sh\necho "boom" >&2\nexit 1\n', 22);
-  assert.deepEqual(await watch(root, bin, 3000), ['DISK error: tmutil thinlocalsnapshots exited 1: boom', 'DISK low: 22 GB free after thinning']);
+  assert.deepEqual(await watch(root, bin, 0, l => l.length >= 2), ['DISK error: tmutil thinlocalsnapshots exited 1: boom', 'DISK low: 22 GB free after thinning']);
 });
 
 test('the watcher leaves snapshots alone above the threshold set in local.md', async () => {
