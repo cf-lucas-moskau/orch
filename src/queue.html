@@ -116,6 +116,51 @@ details.full pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.
 .done button { min-height: 36px; padding: 0 10px; font-size: 13px; }
 .empty { padding: 22px 0; color: var(--dim); font-size: 15px; border-bottom: 1px solid var(--line); }
 
+/* Your to-dos */
+.todos { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+.todo { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 36px; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); transition: opacity .25s; }
+.todo .tt { font-size: 15px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.todo .tm { display: flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 0; font-size: 12px; color: var(--dim); }
+.todo .x { opacity: .55; } .todo:hover .x, .todo .x:focus-visible { opacity: 1; }
+.todo.going { opacity: .35; pointer-events: none; }
+.tick { width: 28px; height: 36px; padding: 0; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--dim); }
+.tick span { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); display: flex; align-items: center; justify-content: center; transition: border-color .15s, background .15s; }
+.tick svg { opacity: 0; transition: opacity .15s; }
+.tick:hover span { border-color: var(--green); } .tick:hover svg { opacity: .8; }
+.tick.on span { background: var(--green); border-color: var(--green); } .tick.on svg { opacity: 1; color: var(--bg); }
+.tchip { border: 0; font-size: 12px; padding: 2px 8px; border-radius: 999px; background: #23221E; color: var(--body); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.tchip:hover { background: #2E2C27; color: var(--ink); }
+.tsrc { color: var(--dim); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.tsrc { color: var(--link); text-decoration: none; } a.tsrc:hover { text-decoration: underline; }
+.tdue { font-family: var(--mono); white-space: nowrap; }
+.tdue.soon { color: var(--ink); } .tdue.late { color: var(--amber); }
+.tadd { display: flex; align-items: center; gap: 12px; padding: 4px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.tadd + .todos { border-top: 0; }
+.tadd .plus { width: 28px; text-align: center; color: var(--amber); font-size: 20px; line-height: 1; }
+.tadd input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--ink); font: 15px Inter, system-ui, sans-serif; outline: none; }
+.tadd input::placeholder { color: var(--dim); }
+.tadd:focus-within { border-bottom-color: var(--dim); }
+.tadd:focus-within kbd { display: none; }
+.tadd kbd { font: 11px var(--mono); color: var(--dim); border: 1px solid var(--muted); border-radius: 4px; padding: 0 4px; }
+.todo .tt.fold { border: 0; background: none; padding: 0; text-align: left; cursor: pointer; font: inherit; font-size: 15px; color: var(--ink); display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.todo .tt.fold span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo .tt.fold i { font-style: normal; color: var(--dim); flex-shrink: 0; transition: transform .15s; }
+.todo.open .tt.fold i { transform: rotate(90deg); }
+.todo .tt.fold:hover i { color: var(--ink); }
+.tstate { white-space: nowrap; color: var(--dim); } .tstate.err { color: var(--err); }
+.tstate.orch { color: var(--blue); }
+.tfold { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; font-size: 13px; color: var(--body); max-width: 760px; }
+.tfold .tnext { color: var(--ink); } .tfold .tnext b { color: var(--amber); font-weight: 600; margin-right: 6px; }
+.tfold .tlinks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.tfold .tlinks a { color: var(--link); text-decoration: none; } .tfold .tlinks a:hover { text-decoration: underline; }
+.tdone-t { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0; border: 0; background: none; color: var(--dim); font-size: 13px; }
+.tdone-t:hover { color: var(--ink); }
+.tdone-t::before { content: '+'; width: 28px; text-align: center; }
+.tdone-t[aria-expanded="true"]::before { content: '−'; }
+.todos.donelist .todo { opacity: .5; } .todos.donelist .todo:hover { opacity: .8; }
+.todos.donelist .tt { text-decoration: line-through; text-decoration-color: var(--muted); color: var(--dim); }
+.todos.donelist { border-top: 0; }
+
 /* Topics */
 .seg { display: flex; gap: 2px; background: var(--well); border-radius: 10px; padding: 3px; }
 .seg button { min-height: 36px; padding: 0 14px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; background: transparent; color: var(--dim); }
@@ -313,6 +358,16 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
   .opts .opt { flex: 1 1 140px; min-height: 48px; font-size: 15px; }
   .later { flex: 0 0 auto; }
   .row, .done { grid-template-columns: 8px 56px minmax(0, 1fr) auto; gap: 10px; padding: 14px 0; }
+  .todo { grid-template-columns: 28px minmax(0, 1fr) 36px; gap: 2px 10px; padding: 8px 0; }
+  .todo .tick { grid-row: 1 / span 2; align-self: start; }
+  .todo .tt { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; padding-top: 7px; }
+  .todo .tm { grid-column: 2; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; }
+  .todo .tm:empty { display: none; }
+  .todo .x { grid-column: 3; grid-row: 1; opacity: 1; }
+  .todo .tm { gap: 6px; row-gap: 4px; }
+  .todo .tt.fold span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .todo .tdue { order: -1; }
+  .tchip { max-width: 130px; } .tsrc { max-width: 110px; }
   .tag { font-size: 11px; }
   .thead { display: none; }
   .tgrid { grid-template-columns: minmax(0, 1fr) 84px 36px; gap: 12px; }
@@ -359,6 +414,12 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
       <section aria-labelledby="h-you">
         <div class="sec-h" style="margin-bottom:14px"><h2 id="h-you" class="amber">Your call</h2><span class="note">One answer each. orch takes it to the session. <span class="keys"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> orch's pick · <kbd>r</kbd> reply · <kbd>l</kbd> later</span></span></div>
         <div class="asks" id="asks"></div>
+      </section>
+      <section aria-labelledby="h-todos">
+        <div class="sec-h" style="margin-bottom:10px"><h2 id="h-todos">Your to-dos</h2><span class="note" id="todoNote"></span></div>
+        <div class="tadd"><span class="plus" aria-hidden="true">+</span><input id="todoInput" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Write it down, Enter adds" aria-label="New to-do"><kbd class="keys" aria-hidden="true">n</kbd></div>
+        <div class="todos" id="todos"></div>
+        <div id="todoDone"></div>
       </section>
       <section aria-labelledby="h-topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
@@ -432,6 +493,8 @@ const S = {
   draftRev: {}, dismissed: {}, storyAll: {}, tellLocal: {}, givenBack: new Set(),
   // skew: server clock minus this one, for the held countdown.
   skew: 0, panel: null, toast: null, tip: null,
+  // To-dos on their way to the server, those whose context is unfolded, and whether "Done today" is unfolded.
+  todoGoing: new Set(), todoOpen: new Set(), doneOpen: false,
 };
 const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
@@ -483,7 +546,7 @@ function render() {
   const a = document.activeElement;
   const typing = a?.tagName === 'TEXTAREA' ? { id: a.id, s: a.selectionStart, e: a.selectionEnd } : null;
   const cell = a?.dataset?.worker;
-  renderHeader(); renderAsks(); renderTopics(); renderAside(); renderTalkChips();
+  renderHeader(); renderAsks(); renderTodos(); renderTopics(); renderAside(); renderTalkChips();
   if (typing && document.activeElement?.id !== typing.id) { const t = $(typing.id); if (t) { t.focus(); t.setSelectionRange(typing.s, typing.e); } }
   // A worker square rebuilt under keyboard focus gets it back.
   if (cell && document.activeElement !== a) document.querySelector(`.cell[data-worker="${CSS.escape(cell)}"]`)?.focus({ preventScroll: true });
@@ -498,7 +561,8 @@ function tick() {
   if ($('now').innerHTML !== clock) $('now').innerHTML = clock;
   for (const el of document.querySelectorAll('[data-age]')) { const t = (el.dataset.pre ?? '') + age(el.dataset.age); if (el.textContent !== t) el.textContent = t; }
   for (const el of document.querySelectorAll('[data-until]')) {
-    const t = `sending in ${Math.max(1, Math.ceil((+el.dataset.until - Date.now()) / 1000))} s.`;
+    const n = Math.max(1, Math.ceil((+el.dataset.until - Date.now()) / 1000));
+    const t = el.dataset.short ? `in ${n} s` : `sending in ${n} s.`;
     if (el.textContent !== t) el.textContent = t;
   }
 }
@@ -508,10 +572,12 @@ function renderHeader() {
   const n = askState().ordered.length;
   const moving = d.topics.filter(t => ['new', 'plan', 'build', 'check'].includes(t.stage)).length;
   const run = d.workers.running.length;
-  const calls = n === 0 ? 'Nothing needs you' : n === 1 ? '1 call is yours' : `${n} calls are yours`;
+  const desk = d.todos?.open.length ?? 0;
+  const calls = n === 1 ? '1 call is yours' : n > 1 ? `${n} calls are yours`
+    : desk ? `${desk} to-do${desk === 1 ? '' : 's'} on your desk` : 'Nothing needs you';
   const topics = moving === 1 ? '1 topic moving' : `${moving} topics moving`;
   const runs = run === 0 ? '<span class="dim">nothing running</span>' : `${run} running`;
-  patchHtml($('headline'), `${n}|${moving}|${run}`, `<span class="nw" style="color:${n ? 'var(--amber)' : 'var(--ink)'}">${calls}</span> <span class="sep first">·</span><span class="rest"> <span class="nw">${topics}</span> <span class="sep">·</span> <span class="nw">${runs}</span></span>`);
+  patchHtml($('headline'), `${calls}|${moving}|${run}`, `<span class="nw" style="color:${n ? 'var(--amber)' : 'var(--ink)'}">${calls}</span> <span class="sep first">·</span><span class="rest"> <span class="nw">${topics}</span> <span class="sep">·</span> <span class="nw">${runs}</span></span>`);
   const w = d.workers, cards = w.cards ?? [];
   const on = cards.filter(c => c.stage !== 'parked'), off = cards.filter(c => c.stage === 'parked');
   const cells = [...on.map(c => cellButton(c, on.indexOf(c) >= w.cap ? 'over' : 'run')), ...off.map(c => cellButton(c, 'park'))];
@@ -694,6 +760,93 @@ function later(key) {
   S.focus = next?.key ?? key; render();
 }
 
+// Your to-dos: one keyed row each, open ones by due day; the ones done today fold under a toggle. A tick, a drop or an
+// add writes the list on the server at once and logs it; Undo in the toast reopens.
+const CHECK = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
+const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>';
+const KIND_WORD = { topic: 'topic', decision: 'decision', meeting: 'meeting', mail: 'mail', note: 'note' };
+function todoRow(r, done) {
+  const s = r.source, from = `From the ${KIND_WORD[s.kind] ?? s.kind}: ${s.label}`;
+  const src = s.kind === 'you' ? ''
+    : s.doc ? `<a class="tsrc" href="${esc(s.doc)}" data-open="${esc(s.doc)}" data-label="${esc(s.label)}" data-ctx="todo:${esc(r.id)}" title="${esc(from)}">${esc(s.label)}</a>`
+    : s.href ? `<a class="tsrc" href="${esc(s.href)}" target="_blank" rel="noreferrer" title="${esc(from)}">${esc(s.label)}</a>`
+    : `<span class="tsrc" title="${esc(from)}">${esc(s.label)}</span>`;
+  const meta = [
+    r.owner === 'orch' ? '<span class="tstate orch" title="orch took this step on itself">orch is on it</span>' : '',
+    orchState(r),
+    r.topic ? `<button class="tchip" data-ttopic="${esc(r.topic.id)}" title="Open the topic ${esc(r.topic.title)}">${esc(r.topic.title)}</button>` : '',
+    src,
+    r.due ? `<span class="tdue${r.due.late ? ' late' : r.due.soon ? ' soon' : ''}">${esc(r.due.label)}</span>` : '',
+  ].join('');
+  const rich = !!(r.context || r.next || r.links.length), open = rich && S.todoOpen.has(r.id);
+  const text = rich
+    ? `<button class="tt fold" data-tfold="${esc(r.id)}" aria-expanded="${open}" title="${esc(r.text)}"><span>${esc(r.text)}</span><i aria-hidden="true">›</i></button>`
+    : `<span class="tt" title="${esc(r.text)}">${esc(r.text)}</span>`;
+  return `<div class="todo${S.todoGoing.has(r.id) ? ' going' : ''}${open ? ' open' : ''}">
+    <button class="tick${done ? ' on' : ''}" ${done ? 'data-treopen' : 'data-tdone'}="${esc(r.id)}" aria-label="${done ? 'Not done after all' : 'Done'}: ${esc(r.text)}"><span>${CHECK}</span></button>
+    ${text}
+    <span class="tm">${meta}</span>
+    ${done ? '<span></span>' : `<button class="ghost x" data-tdrop="${esc(r.id)}" aria-label="Drop: ${esc(r.text)}" title="Drop: not yours, or not needed any more">${CROSS}</button>`}
+    ${open ? fold(r) : ''}
+  </div>`;
+}
+// orch's context, its proposed next step and what it linked, under the line.
+function fold(r) {
+  const links = r.links.map(l => /^https?:/.test(l.url)
+    ? `<a href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)}</a>`
+    : `<a href="${esc(l.url)}" data-open="${esc(l.url)}" data-label="${esc(l.label)}" data-ctx="todo:${esc(r.id)}">${esc(l.label)}</a>`).join('');
+  return `<div class="tfold">${r.context ? `<div>${esc(r.context)}</div>` : ''}${r.next ? `<div class="tnext"><b>Next</b>${esc(r.next)}</div>` : ''}${links ? `<div class="tlinks">${links}</div>` : ''}</div>`;
+}
+// Where Lucas's words for orch stand until orch has written its context.
+function orchState(r) {
+  const o = r.orch;
+  if (!o || r.context) return '';
+  if (o.phase === 'held') return `<span class="tstate">to orch <span data-until="${o.until - S.skew}" data-short="1"></span></span>`;
+  if (o.phase === 'sending') return '<span class="tstate">to orch…</span>';
+  if (o.phase === 'sent') return '<span class="tstate">orch is looking</span>';
+  return `<span class="tstate err" title="${esc(o.error ?? '')}. The hourly housekeeping picks it up.">not sent to orch</span>`;
+}
+function renderTodos() {
+  const t = S.data.todos ?? { open: [], doneToday: [] };
+  patchList($('todos'), t.open.length ? t.open.map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id)]), html: todoRow(r, false) }))
+    : [{ key: '-empty', sig: 'empty', html: '<div class="empty">Nothing on your desk. orch adds what only you can do; write your own above.</div>' }]);
+  const late = t.open.filter(r => r.due?.late).length;
+  patchHtml($('todoNote'), `${t.open.length}|${late}`, t.open.length ? `${t.open.length} open${late ? ` · <span style="color:var(--amber)">${late} overdue</span>` : ''}` : '');
+  const d = t.doneToday;
+  patchHtml($('todoDone'), JSON.stringify([d, S.doneOpen, d.filter(r => S.todoGoing.has(r.id) || S.todoOpen.has(r.id)).map(r => r.id)]), d.length
+    ? `<button class="tdone-t" data-tdoneall="1" aria-expanded="${S.doneOpen}">Done today · ${d.length}</button>${S.doneOpen ? `<div class="todos donelist">${d.map(r => todoRow(r, true)).join('')}</div>` : ''}` : '');
+}
+const clip = (s, n = 60) => s.length > n ? s.slice(0, n - 1) + '…' : s;
+async function todoOp(id, op) {
+  const r = [...S.data.todos.open, ...S.data.todos.doneToday].find(x => x.id === id);
+  if (!r || S.todoGoing.has(id)) return;
+  S.todoGoing.add(id); render();
+  try {
+    await post('/api/todo', { op, id });
+    if (op !== 'reopen') toast(`${op === 'done' ? 'Done' : 'Dropped'}: ${clip(r.text)}`, { label: 'Undo', run: () => todoOp(id, 'reopen') });
+  } catch (e) { toast(`Not ${{ done: 'ticked', drop: 'dropped', reopen: 'reopened' }[op]}: ${e.message}`); }
+  S.todoGoing.delete(id);
+  await load(true);
+}
+// Quick capture: Enter adds, the box empties at once and keeps focus for the next one. The words come back only when
+// the server refused them (empty box only, so nothing typed since is lost).
+async function addTodo() {
+  const box = $('todoInput'), text = box.value.trim();
+  if (!text) return;
+  box.value = '';
+  try {
+    const d = await post('/api/todo', { op: 'add', text });
+    toast(`Added ${d.id}. orch connects it to what it knows.`, { label: 'Undo', run: () => todoOp(d.id, 'drop') });
+  } catch (e) {
+    if (!box.value.trim()) box.value = text;
+    toast(`Not added: ${e.message}`);
+  }
+  await load(true);
+}
+$('todoInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addTodo(); }
+});
+
 // The topics: a fixed header, one keyed row per topic (its deep dive inside it), the parked line, and the archive.
 // A row is rebuilt only when what it shows changed; ages tick as text.
 function renderTopics() {
@@ -791,6 +944,7 @@ function renderAside() {
 // The side panel: a gallery, a markdown file, a live page in an iframe, or a plain link.
 function gallery(ctx) {
   if (ctx.startsWith('ask:')) return S.data.asks.find(a => 'ask:' + a.key === ctx)?.media ?? [];
+  if (ctx.startsWith('todo:')) return [...S.data.todos.open, ...S.data.todos.doneToday].find(r => 'todo:' + r.id === ctx)?.links.map(l => l.url).filter(isMedia) ?? [];
   return S.data.topics.concat(S.data.archive).find(t => 'topic:' + t.id === ctx)?.media ?? [];
 }
 function openPanel(p) { S.panel = p; paintPanel(); }
@@ -1059,7 +1213,7 @@ function talkRow(r, prev) {
   }
   const title = r.topic ? topicTitle(r.topic.id) ?? r.topic.title : '';
   const sig = JSON.stringify([r, when, title]);
-  if (r.kind === 'you') return memo(r.key, sig, () => `<li><div class="tk-meta"><span class="who me">You</span><span class="when">${esc(when)}</span>${tkTag(r.topic)}${r.decision && !r.topic ? `<span class="tag">${esc(r.decision)}</span>` : ''}${r.how === 'new' ? '<span>new topic</span>' : ''}</div><div class="tk-you">${youText(r.text)}</div>${r.warn ? `<div class="tk-state"><span class="err">${esc(r.warn)}</span></div>` : ''}</li>`);
+  if (r.kind === 'you') return memo(r.key, sig, () => `<li><div class="tk-meta"><span class="who me">You</span><span class="when">${esc(when)}</span>${tkTag(r.topic)}${r.decision && !r.topic ? `<span class="tag">${esc(r.decision)}</span>` : ''}${r.how === 'new' ? '<span>new topic</span>' : ''}${r.todo ? `<span class="tag">to-do ${esc(r.todo)}</span>` : ''}</div><div class="tk-you">${youText(r.text)}</div>${r.warn ? `<div class="tk-state"><span class="err">${esc(r.warn)}</span></div>` : ''}</li>`);
   return memo(r.key, sig, () => `<li><div class="tk-meta"><span class="who">orch</span><span class="when">${esc(when)}</span>${tkTag(r.topic)}${r.unasked ? '<span>on its own</span>' : ''}</div><div class="tk-orch md">${markdown(r.text)}</div></li>`);
 }
 const targetLabel = (t, made) => t.kind === 'new' ? (made ? topicTitle(made) ?? made : 'New topic') : t.kind === 'talk' ? '' : topicTitle(t.id) ?? t.id;
@@ -1257,8 +1411,7 @@ function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scr
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.say !== undefined) { const k = t.dataset.say; S.drafts[k] = t.value; if (t.value) S.draftRev[k] ??= S.data.asks.find(a => a.key === k)?.rev; else delete S.draftRev[k]; t.nextElementSibling.disabled = !t.value.trim(); }
-  if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
-  if (t === tkInput) { saveTalkDraft(); updateSend(); }
+  if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }  if (t === tkInput) { saveTalkDraft(); updateSend(); }
   if (t.tagName === 'TEXTAREA') grow(t);
 });
 function sendSay(key) {
@@ -1281,6 +1434,12 @@ document.addEventListener('click', e => {
   if (d.storyall) { S.storyAll[d.storyall] = true; render(); return; }
   if (d.tellsend) return void tell(d.tellsend);
   if (d.tellundo) return void tellUndo(d.tellundo);
+  if (d.tdone) return void todoOp(d.tdone, 'done');
+  if (d.tdrop) return void todoOp(d.tdrop, 'drop');
+  if (d.treopen) return void todoOp(d.treopen, 'reopen');
+  if (d.ttopic) return openTopicFromTalk(d.ttopic);
+  if (d.tdoneall) { S.doneOpen = !S.doneOpen; render(); return; }
+  if (d.tfold) { S.todoOpen.has(d.tfold) ? S.todoOpen.delete(d.tfold) : S.todoOpen.add(d.tfold); render(); return; }
   if (d.worker) return openWorker(d.worker);
   if (d.open) return openUrl(d.open, d.label, d.ctx);
   if (d.gal) return openPanel({ kind: 'gallery', ctx: d.gal, i: +d.i });
@@ -1312,6 +1471,8 @@ window.addEventListener('scroll', () => { if (S.tip) showTip(S.tip); }, { passiv
 document.addEventListener('keydown', e => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === 'Escape' && S.tip) { hideTip(); return; }
+  // The capture box types letters; only Escape leaves it. Enter adds (its own listener).
+  if (e.target.tagName === 'INPUT') { if (e.key === 'Escape') e.target.blur(); return; }
   // A held key repeats keydown; only the first press counts, so holding a never answers twice or more.
   if (e.repeat && e.target.tagName !== 'TEXTAREA') { e.preventDefault(); return; }
   const t = e.target;
@@ -1341,6 +1502,7 @@ document.addEventListener('keydown', e => {
     a: () => document.querySelector('[data-pick="0"]')?.focus(),
     r: () => document.querySelector('[data-say]')?.focus(), e: () => document.querySelector('[data-say]')?.focus(),
     l: () => S.focus && later(S.focus),
+    n: () => $('todoInput').focus(),
   }[e.key];
   if (k) { e.preventDefault(); k(); }
 });

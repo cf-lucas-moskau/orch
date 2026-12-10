@@ -19,6 +19,8 @@ import { orchPane, parseRoutine, type Routine, type RoutineState } from './routi
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
+import { todoBoard, todoMessage, validTodoId, type TodoRow } from './todos.ts';
+import { addTodoAsync, changeTodoAsync, loadTodos, todoLog } from './todos-io.ts';
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
 import { parseCap } from './dispatch.ts';
@@ -172,7 +174,7 @@ function routines(): Routine[] {
 function fingerprint(): string {
   const st = (p: string) => { try { const s = statSync(join(root, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
   const parts: string[] = ['workers.json', 'log.md', 'local.md', 'policies.md', 'routines/state.json', 'accounts/state.json', 'accounts/config.json'].map(st);
-  for (const d of ['decisions', 'topics', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
+  for (const d of ['decisions', 'topics', 'todos', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
     for (const f of list(d)) parts.push(`${d}/${f}=${st(join(d, f))}`);
   // From the feed only what the page shows: each running worker's newest event (its question, what it last said, its
   // screenshots) and orch's own turns (the quiet events). Other sessions' hooks write there all the time; they don't count.
@@ -223,9 +225,20 @@ function build() {
   const accounts = json<{ accounts?: Account[] }>('accounts/config.json', {}).accounts ?? [];
   const roots = rootsOf();
   const orchEvents = l.feed.filter(e => inFolder(e.cwd, roots));
+  // A to-do whose source file is gone shows its source as a plain label, a local link that is gone is left out. orch:
+  // where Lucas's words for orch stand (held, sending, sent, failed).
+  const listed = todoBoard(loadTodos(root), topics, root, now);
+  const local = (u: string) => u.startsWith('/');
+  const shape = (r: TodoRow) => {
+    const o = outboxView(`todo:${r.id}`);
+    return { ...r, ...(r.source.doc && !existsSync(r.source.doc) ? { source: { ...r.source, doc: undefined } } : {}),
+      links: r.links.filter(l => !local(l.url) || existsSync(l.url)), ...(o ? { orch: o } : {}) };
+  };
+  const todos = { open: listed.open.map(shape), doneToday: listed.doneToday.map(shape) };
+  const todoFiles = [...todos.open, ...todos.doneToday].flatMap(r => [...(r.source.doc ? [r.source.doc] : []), ...r.links.map(l => l.url).filter(local)]);
   allowed = {
-    media: new Set([...items.flatMap(i => i.media), ...views.flatMap(v => v.media)]),
-    docs: new Set([...items.flatMap(i => i.docs), ...views.flatMap(v => v.docs)]),
+    media: new Set([...items.flatMap(i => i.media), ...views.flatMap(v => v.media), ...todoFiles.filter(p => MEDIA_EXT.test(p))]),
+    docs: new Set([...items.flatMap(i => i.docs), ...views.flatMap(v => v.docs), ...todoFiles.filter(p => /\.(md|markdown|txt)$/i.test(p))]),
     // Only topic links, never event refs or ask links: the probe's allowlist.
     urls: new Set(views.flatMap(v => v.links.map(k => k.url))),
   };
@@ -237,7 +250,7 @@ function build() {
     [w.name, workerNow(l.feed.filter(e => (w.sid ? e.sid === w.sid : e.cwd === w.worktree)))]));
   const cards = workerCards(l.workers, livePanes, { log: l.log, now: nowOf, topicOf, asks: askers, parkedOn });
   const shown = {
-    asks,
+    asks, todos,
     topics: views, archive, unsorted: unsorted(cards),
     tells: Object.fromEntries(views.flatMap(v => { const o = outboxView(`topic:${v.id}`); return o ? [[v.id, o]] : []; })),
     workers: { ...workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))), cards },
@@ -328,7 +341,7 @@ function pruneOutbox(keys: string[]): boolean {
   for (const [k, o] of outbox) {
     // The talk panel's messages leave when orch's transcript has them (talk()).
     if (k.startsWith('talk:')) continue;
-    const old = k.startsWith('topic:') ? o.phase !== 'held' && o.phase !== 'sending' && Date.now() - o.until > 10 * 60_000 : !live.has(k) && o.phase !== 'held' && o.phase !== 'sending';
+    const old = k.startsWith('topic:') || k.startsWith('todo:') ? o.phase !== 'held' && o.phase !== 'sending' && Date.now() - o.until > 10 * 60_000 : !live.has(k) && o.phase !== 'held' && o.phase !== 'sending';
     if (old) { outbox.delete(k); gone = true; }
   }
   if (gone) touch();
@@ -638,6 +651,34 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
     }
     return reply(res, 400, { error: 'op is close, reopen or tell' });
+  }
+  // A to-do on the page. Added: written at once under the list's lock and logged, so it shows on every device, then
+  // sent to orch as Lucas's words through the outbox like a topic note (`To-do T-<n>: Lucas wrote: "..."`), so orch
+  // links it to what it knows and proposes the next step. Dropped while its words still wait: nothing goes to orch.
+  // Ticked, dropped or reopened: written and logged, as `orch todo` does; orch is not interrupted for those.
+  if (req.method === 'POST' && url.pathname === '/api/todo') {
+    if (forged()) return reply(res, 403, { error: 'forbidden' });
+    let a: { op?: string; id?: string; text?: string };
+    try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
+    if (a.op === 'add') {
+      const r = await addTodoAsync(root, { text: String(a.text ?? '') }, stamp());
+      if (typeof r === 'string') return reply(res, 400, { error: r });
+      if (!r.made) return reply(res, 409, { error: `${r.todo.id} is open and says the same` });
+      logLine(todoLog('add', r.todo));
+      const t = r.todo, key = `todo:${t.id}`;
+      const sent = await hold(key, todoMessage(t), () => tellOrch(todoMessage(t), () =>
+        loadTodos(root).find(x => x.id === t.id)?.status === 'open' ? undefined : `${t.id} is no longer open`), t.text);
+      if (sent && !sent.ok) return reply(res, 502, { error: `${t.id} is on your list, but orch did not get it: ${sent.msg}`, id: t.id });
+      return reply(res, 200, { ok: true, id: t.id, sent: outboxView(key) });
+    }
+    if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, done, drop or reopen' });
+    if (!validTodoId(String(a.id))) return reply(res, 400, { error: 'id is T-<n>' });
+    const r = await changeTodoAsync(root, String(a.id), { op: a.op }, stamp());
+    if (typeof r === 'string') return reply(res, /no such/.test(r) ? 404 : 409, { error: `${a.id}: ${r}` });
+    logLine(todoLog(a.op, r));
+    const o = outbox.get(`todo:${r.id}`);
+    if (a.op !== 'reopen' && o?.phase === 'held') { clearTimeout(o.timer); outbox.delete(`todo:${r.id}`); touch(); }
+    return reply(res, 200, { ok: true });
   }
   // A screenshot for the next talk message: the image bytes as the body, its type as content-type.
   if (req.method === 'POST' && url.pathname === '/api/talk/shot') {

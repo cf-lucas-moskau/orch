@@ -26,6 +26,7 @@ import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
 import { tempo as tempoCmd } from './tempo-io.ts';
 import { attachTopic, topic as topicCmd } from './topics-io.ts';
+import { todo as todoCmd } from './todos-io.ts';
 import { cleanTitle } from './topics.ts';
 import { statusLines } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState as loadSeats } from './accounts-io.ts';
@@ -1222,5 +1223,5 @@ async function diskReport() {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }) };
+const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }), todo: a => todoCmd(root, a, { log, die, now: stamp() }) };
 (cmds[cmd] ?? (() => die(`commands: ${Object.keys(cmds).join(', ')}`)))(args);

@@ -63,6 +63,7 @@ test('who a prompt is from: Lucas from the pane or the cockpit (topic, new topic
   assert.deepEqual(promptSource('Topic cockpit (title, not Lucas\'s words: "orch \\"cockpit\\""): Lucas wrote: "where is the input?"'), { from: 'lucas', words: 'where is the input?', topic: 'cockpit', how: 'topic' });
   assert.deepEqual(promptSource('New Topic warema-story (title, not Lucas\'s words: "Warema story"): Lucas wrote: "plan it"'), { from: 'lucas', words: 'plan it', topic: 'warema-story', how: 'new' });
   assert.deepEqual(promptSource('D-157: Lucas wrote: "reboot tonight"'), { from: 'lucas', words: 'reboot tonight', decision: 'D-157', how: 'decision' });
+  assert.deepEqual(promptSource('To-do T-12: Lucas wrote: "questions for Andreas"'), { from: 'lucas', words: 'questions for Andreas', todo: 'T-12', how: 'todo' });
   assert.deepEqual(promptSource('D-157: yes, go with your recommendation.'), { from: 'lucas', words: 'D-157: yes, go with your recommendation.', decision: 'D-157', how: 'decision' });
   assert.deepEqual(promptSource('what is going on?'), { from: 'lucas', words: 'what is going on?', how: 'pane' });
   assert.deepEqual(promptSource('<task-notification>…'), { from: 'watcher' });

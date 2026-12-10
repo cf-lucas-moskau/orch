@@ -1,0 +1,152 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { applyTodo, dueLabel, newTodo, parseSource, parseTodo, todoBoard, todoMessage, type Todo } from '../src/todos.ts';
+
+const todo = (id: string, text: string, extra: Partial<Todo> = {}): Todo =>
+  ({ id, text, source: { kind: 'you', ref: '' }, status: 'open', owner: 'lucas', links: [], created: '2026-12-09 10:00', updated: '2026-12-09 10:00', ...extra });
+const NOW = '2026-12-10 09:00';
+
+test('a new to-do takes the next id, cleans its text, and the same words give back the open one', () => {
+  const have = [todo('T-1', 'Write the questions for Andreas'), todo('T-4', 'Old one', { status: 'done' })];
+  const r = newTodo(have, { text: '  Book\nthe  room ', topic: 'ask', source: { kind: 'decision', ref: 'D-12' }, due: '2026-12-12' }, NOW, ['T-7']);
+  assert.deepEqual(r, { todo: { id: 'T-8', text: 'Book the room', topic: 'ask', source: { kind: 'decision', ref: 'D-12' }, due: '2026-12-12', status: 'open', owner: 'lucas', links: [], created: NOW, updated: NOW } },
+    'an unreadable T-7 on disk is never reused');
+  assert.deepEqual(newTodo(have, { text: 'write the questions for ANDREAS!' }, NOW), { exists: have[0] });
+  assert.equal((newTodo(have, { text: 'Old one' }, NOW) as { todo: Todo }).todo.id, 'T-5', 'a done to-do with the same words is no duplicate');
+  assert.equal(newTodo(have, { text: '   ' }, NOW), 'a to-do needs text');
+  assert.equal(newTodo(have, { text: 'x', due: '2026-02-30' }, NOW), '2026-02-30: a due date is YYYY-MM-DD');
+  assert.equal(newTodo(have, { text: 'x'.repeat(301) }, NOW), 'a to-do is at most 300 characters');
+});
+
+test('done, drop, reopen and edit change a to-do and refuse what makes no sense', () => {
+  const a = todo('T-1', 'Send the questions'), b = todo('T-2', 'Call Andreas', { due: '2026-12-11', topic: 'ask' });
+  const done = applyTodo(a, { op: 'done' }, NOW) as Todo;
+  assert.deepEqual([done.status, done.updated], ['done', NOW]);
+  assert.equal(applyTodo(done, { op: 'done' }, NOW), 'already done');
+  assert.equal(applyTodo(a, { op: 'reopen' }, NOW), 'already open');
+  assert.equal(applyTodo(done, { op: 'reopen' }, NOW, [done, todo('T-3', 'send the questions')]), 'T-3 is open and says the same');
+  assert.equal((applyTodo(done, { op: 'reopen' }, NOW, [done]) as Todo).status, 'open');
+  assert.equal((applyTodo(b, { op: 'drop' }, NOW) as Todo).status, 'dropped');
+  const edited = applyTodo(b, { op: 'edit', text: 'Call Andreas about VPN', due: null, topic: null, source: { kind: 'mail', ref: 'AAMk1' } }, NOW, [a, b]) as Todo;
+  assert.deepEqual(edited, { id: 'T-2', text: 'Call Andreas about VPN', source: { kind: 'mail', ref: 'AAMk1' }, status: 'open', owner: 'lucas', links: [], created: b.created, updated: NOW });
+  assert.equal(applyTodo(b, { op: 'edit', text: 'send the Questions' }, NOW, [a, b]), 'T-1 is open and says the same');
+  assert.equal(applyTodo(b, { op: 'edit', due: 'friday' }, NOW), 'friday: a due date is YYYY-MM-DD');
+});
+
+test('orch enriches a to-do: context, next step, owner and links; none clears, the same url is relabelled', () => {
+  const a = todo('T-1', 'Questions for Andreas');
+  const rich = applyTodo(a, { op: 'edit', context: ' Andreas runs IT at ASK;\nVPN still pending. ', next: 'Draft five questions', owner: 'orch' }, NOW) as Todo;
+  assert.deepEqual([rich.context, rich.next, rich.owner], ['Andreas runs IT at ASK; VPN still pending.', 'Draft five questions', 'orch']);
+  assert.equal(applyTodo(a, { op: 'edit', owner: 'pia' }, NOW), 'pia: owner is lucas or orch');
+  assert.equal(applyTodo(a, { op: 'edit', context: 'x'.repeat(601) }, NOW), 'context is at most 600 characters');
+  const cleared = applyTodo(rich, { op: 'edit', context: null, next: '' }, NOW) as Todo;
+  assert.deepEqual([cleared.context, cleared.next], [undefined, undefined]);
+  const linked = applyTodo(applyTodo(a, { op: 'link', label: 'Sync', url: '/v/ASK.md' }, NOW) as Todo, { op: 'link', label: 'ASK sync 09.12.', url: '/v/ASK.md' }, NOW) as Todo;
+  assert.deepEqual(linked.links, [{ label: 'ASK sync 09.12.', url: '/v/ASK.md' }]);
+  assert.equal(applyTodo(a, { op: 'link', label: 'x', url: 'ASK.md' }, NOW), 'a link is an http(s) url or an absolute path');
+  assert.deepEqual((applyTodo(linked, { op: 'unlink', url: '/v/ASK.md' }, NOW) as Todo).links, []);
+  assert.equal(applyTodo(a, { op: 'unlink', url: '/v/ASK.md' }, NOW), 'no such link');
+  assert.equal(todoMessage(a), 'To-do T-1: Lucas wrote: "Questions for Andreas"');
+});
+
+test('sources parse from the CLI form, and a broken file reads as nothing', () => {
+  assert.deepEqual(parseSource('D-12'), { kind: 'decision', ref: 'D-12' });
+  assert.deepEqual(parseSource('mail:AAMk:x=='), { kind: 'mail', ref: 'AAMk:x==' });
+  assert.deepEqual(parseSource('meeting:/v/Meetings/2026-12-09 ASK.md'), { kind: 'meeting', ref: '/v/Meetings/2026-12-09 ASK.md' });
+  assert.deepEqual(parseSource('you'), { kind: 'you', ref: '' });
+  assert.equal(parseSource('slack:x'), null);
+  assert.equal(parseSource('nothing'), null);
+  assert.equal(parseTodo('{'), null);
+  assert.equal(parseTodo(JSON.stringify({ id: 'T-1', text: 'x', status: 'later' })), null);
+  assert.deepEqual(parseTodo(JSON.stringify({ id: 'T-1', text: 'x', status: 'open', due: 'soon', created: NOW })),
+    { id: 'T-1', text: 'x', source: { kind: 'you', ref: '' }, status: 'open', owner: 'lucas', links: [], created: NOW, updated: NOW });
+});
+
+test('the board: open by due day, overdue first; done today newest first; dropped and older done gone', () => {
+  const now = new Date(2026, 11, 10, 9, 0);
+  const todos = [
+    todo('T-1', 'No day, older', { created: '2026-12-01 10:00' }),
+    todo('T-2', 'Due Friday', { due: '2026-12-11', topic: 'ask' }),
+    todo('T-3', 'Overdue', { due: '2026-12-08', source: { kind: 'decision', ref: 'D-12' } }),
+    todo('T-4', 'No day, newer', { created: '2026-12-09 10:00', topic: 'gone', source: { kind: 'meeting', ref: '/v/Meetings/2026-12-09 ASK Sync.md' } }),
+    todo('T-5', 'Done earlier today', { status: 'done', updated: '2026-12-10 08:00' }),
+    todo('T-6', 'Done just now', { status: 'done', updated: '2026-12-10 08:50', source: { kind: 'mail', ref: 'https://outlook.office.com/mail/x' } }),
+    todo('T-7', 'Done yesterday', { status: 'done', updated: '2026-12-09 18:00' }),
+    todo('T-8', 'Dropped', { status: 'dropped', updated: '2026-12-10 08:00' }),
+  ];
+  const b = todoBoard(todos, [{ id: 'ask', title: 'ASK handover' }, { id: 'gone', title: 'Old', closed: '2026-12-09 12:00' }], '/orch', now);
+  assert.deepEqual(b.open.map(r => r.id), ['T-3', 'T-2', 'T-1', 'T-4']);
+  assert.deepEqual(b.doneToday.map(r => r.id), ['T-6', 'T-5']);
+  assert.deepEqual(b.open[0].due, { day: '2026-12-08', label: 'overdue, 08.12.', late: true, soon: false });
+  assert.deepEqual(b.open[0].source, { kind: 'decision', label: 'D-12', doc: '/orch/decisions/D-12.md' });
+  assert.deepEqual(b.open[1].topic, { id: 'ask', title: 'ASK handover' });
+  assert.equal(b.open[3].topic, undefined, 'a closed topic gives no chip');
+  assert.deepEqual(b.open[3].source, { kind: 'meeting', label: '2026-12-09 ASK Sync', doc: '/v/Meetings/2026-12-09 ASK Sync.md' });
+  assert.deepEqual(b.doneToday[0].source, { kind: 'mail', label: 'mail', href: 'https://outlook.office.com/mail/x' });
+  assert.deepEqual(['2026-12-10', '2026-12-11', '2026-12-09', '2026-12-14', '2026-12-24'].map(d => dueLabel(d, now).label),
+    ['today', 'tomorrow', 'overdue, yesterday', 'Mon', '24.12.']);
+});
+
+const orch = (dir: string, ...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+  { encoding: 'utf8', env: { ...process.env, ORCH_DIR: dir } });
+
+test('orch todo adds once, ticks, drops, reopens and edits, logging each change', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-todo-'));
+  try {
+    mkdirSync(join(dir, 'topics'));
+    writeFileSync(join(dir, 'topics', 'ask.json'), JSON.stringify({ id: 'ask', title: 'ASK handover', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-12-01 10:00' }));
+    const a = orch(dir, 'add', 'Write the questions for Andreas', '--topic', 'ask', '--source', 'meeting:/v/Meetings/ASK.md', '--due', '2026-12-12');
+    assert.equal(a.status, 0, a.stderr);
+    assert.match(a.stdout, /^added T-1 +open +due 2026-12-12 \[ask\] Write the questions for Andreas  \(from meeting:\/v\/Meetings\/ASK\.md\)  \[no context\]$/m);
+    const again = orch(dir, 'add', 'write the questions for andreas.');
+    assert.deepEqual([again.status, again.stdout.split(' ').slice(0, 3).join(' ')], [0, 'already open T-1'], 'the same words add nothing');
+    assert.equal(orch(dir, 'add', 'Reply to Pia', '--source', 'D-3').status, 0);
+    assert.match(orch(dir, 'add', 'x', '--topic', 'nope').stderr, /no open topic nope/);
+    assert.match(orch(dir, 'add', 'x', '--source', 'slack:1').stderr, /--source slack:1: D-NN/);
+    assert.match(orch(dir, 'add', 'x', '--due', 'friday').stderr, /friday: a due date is YYYY-MM-DD/);
+    assert.equal(orch(dir, 'done', 'T-1').status, 0);
+    assert.match(orch(dir, 'done', 'T-1').stderr, /todo T-1: already done/);
+    assert.match(orch(dir, 'drop', 'T-9').stderr, /todo T-9: no such to-do/);
+    assert.equal(orch(dir, 'edit', 'T-2', '--text', 'Reply to Pia about the date', '--due', '2026-12-11', '--topic', 'ask').status, 0);
+    assert.equal(orch(dir, 'drop', 'T-2').status, 0);
+    assert.equal(orch(dir, 'reopen', 'T-2').status, 0);
+    assert.equal(orch(dir, 'edit', 'T-2', '--due', 'none').status, 0);
+    assert.match(orch(dir, 'list').stdout, /^T-2 +open +\[ask\] Reply to Pia about the date  \(from D-3\)  \[no context\]\n$/);
+    assert.match(orch(dir, 'list', '--all').stdout, /^T-1 +done /m);
+    assert.equal(orch(dir, 'add', 'Sign the form').status, 0);
+    assert.equal(orch(dir, 'edit', 'T-2', '--context', 'Pia asked twice for the date.', '--next', 'Mail her the 17th', '--owner', 'orch').status, 0);
+    assert.equal(orch(dir, 'link', 'T-2', 'Pia\'s mail', 'https://outlook.office.com/mail/x').status, 0);
+    assert.match(orch(dir, 'link', 'T-2', 'x', 'relative.md').stderr, /todo T-2: a link is an http\(s\) url or an absolute path/);
+    assert.match(orch(dir, 'edit', 'T-2', '--owner', 'pia').stderr, /pia: owner is lucas or orch/);
+    assert.equal(orch(dir, 'show', 'T-2').stdout, 'T-2   open    orch: [ask] Reply to Pia about the date  (from D-3)\n  context: Pia asked twice for the date.\n  next: Mail her the 17th\n  link: Pia\'s mail https://outlook.office.com/mail/x\n');
+    assert.match(orch(dir, 'list', '--bare').stdout, /^T-3 +open +Sign the form  \(from you\)  \[no context\]\n$/, 'only the ones still to enrich');
+    assert.equal(orch(dir, 'edit', 'T-3', '--context', 'Travel form for the offsite.').status, 0);
+    assert.equal(orch(dir, 'list', '--bare').stdout, 'every open to-do has context\n');
+    assert.equal(orch(dir, 'edit', 'T-3', '--context', 'none').status, 0);
+    assert.match(orch(dir, 'list', '--bare').stdout, /^T-3 /);
+    const log = readFileSync(join(dir, 'log.md'), 'utf8').split('\n').filter(Boolean).map(l => l.replace(/^- \S+ \S+ /, ''));
+    assert.deepEqual(log, ['todo add T-1: Write the questions for Andreas', 'todo add T-2: Reply to Pia', 'todo done T-1: Write the questions for Andreas',
+      'todo edit T-2: Reply to Pia about the date', 'todo drop T-2: Reply to Pia about the date', 'todo reopen T-2: Reply to Pia about the date', 'todo edit T-2: Reply to Pia about the date',
+      'todo add T-3: Sign the form', 'todo edit T-2: Reply to Pia about the date', 'todo link T-2: Reply to Pia about the date', 'todo edit T-3: Sign the form', 'todo edit T-3: Sign the form']);
+    writeFileSync(join(dir, 'todos', 'T-4.json'), '{');
+    assert.match(orch(dir, 'add', 'Next').stdout, /^added T-5 /, 'a broken file keeps its id');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('concurrent adds of the same words make one to-do; different words never share an id', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-todo-race-'));
+  try {
+    const run = (text: string) => new Promise<number>(res => spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', 'add', text],
+      { env: { ...process.env, ORCH_DIR: dir }, stdio: 'ignore' }).on('exit', c => res(c ?? 1)));
+    const codes = await Promise.all([run('Same thing'), run('same thing'), run('Same  thing!'), run('Other A'), run('Other B'), run('Other C')]);
+    assert.deepEqual(codes, [0, 0, 0, 0, 0, 0]);
+    const ids = readdirSync(join(dir, 'todos')).filter(f => f.endsWith('.json')).sort();
+    assert.deepEqual(ids, ['T-1.json', 'T-2.json', 'T-3.json', 'T-4.json']);
+    const texts = ids.map(f => parseTodo(readFileSync(join(dir, 'todos', f), 'utf8'))!.text.toLowerCase().replace(/[^a-z ]/g, '').replace(/ +/g, ' '));
+    assert.deepEqual(texts.sort(), ['other a', 'other b', 'other c', 'same thing']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

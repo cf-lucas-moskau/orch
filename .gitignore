@@ -29,6 +29,7 @@ learned/
 ideas/*
 !ideas/README.md
 topics/
+todos/
 talk/
 accounts/*
 !accounts/README.md

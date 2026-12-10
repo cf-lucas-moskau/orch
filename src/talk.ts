@@ -44,7 +44,7 @@ export function parseEntry(line: string, off = 0): Entry | null {
 // a decision, Just talk). watcher: a task notification (watcher lines, finished background tasks) or a harness tag.
 // routine: "Routine <name> (<schedule>): ...", as launchd hands it over (sometimes inside a pasted_content block).
 export type Source =
-  | { from: 'lucas'; words: string; topic?: string; decision?: string; how: 'talk' | 'topic' | 'new' | 'decision' | 'pane' }
+  | { from: 'lucas'; words: string; topic?: string; decision?: string; todo?: string; how: 'talk' | 'topic' | 'new' | 'decision' | 'todo' | 'pane' }
   | { from: 'watcher' }
   | { from: 'routine'; name: string };
 
@@ -61,6 +61,8 @@ export function promptSource(text: string, origin?: string): Source {
   // The title in brackets is data: "title, not Lucas's words: "...""; older messages carry it bare.
   m = t.match(/^(New Topic|Topic) ([a-z0-9][a-z0-9-]*) \(.*?\): Lucas wrote: "([\s\S]*)"$/);
   if (m) return { from: 'lucas', words: m[3], topic: m[2], how: m[1] === 'Topic' ? 'topic' : 'new' };
+  m = t.match(/^To-do (T-\d+): Lucas wrote: "([\s\S]*)"$/);
+  if (m) return { from: 'lucas', words: m[2], todo: m[1], how: 'todo' };
   m = t.match(/^(D-\d+): (?:Lucas wrote: "([\s\S]*)"|([\s\S]*))$/);
   if (m) return { from: 'lucas', words: m[2] ?? t, decision: m[1], how: 'decision' };
   return { from: 'lucas', words: t, how: 'pane' };
@@ -96,7 +98,7 @@ export function addressesLucas(said: string): boolean {
 
 export type TopicRef = { id: string; title: string };
 export type Row =
-  | { key: string; kind: 'you'; off: number; ts: string; text: string; how: Extract<Source, { from: 'lucas' }>['how']; topic?: TopicRef; decision?: string }
+  | { key: string; kind: 'you'; off: number; ts: string; text: string; how: Extract<Source, { from: 'lucas' }>['how']; topic?: TopicRef; decision?: string; todo?: string }
   | { key: string; kind: 'orch'; ts: string; text: string; topic?: TopicRef; unasked?: boolean }
   | { key: string; kind: 'quiet'; ts: string; until: string; lines: { ts: string; text: string }[] };
 
@@ -131,7 +133,7 @@ export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], deci
     for (const p of lucas) {
       const s = p.source as Extract<Source, { from: 'lucas' }>;
       topic = ref(s.topic ?? (s.decision ? decisionTopic(s.decision) : undefined));
-      rows.push({ key: `y:${p.off}`, kind: 'you', off: p.off, ts: p.ts, text: s.words, how: s.how, ...(topic ? { topic } : {}), ...(s.decision ? { decision: s.decision } : {}) });
+      rows.push({ key: `y:${p.off}`, kind: 'you', off: p.off, ts: p.ts, text: s.words, how: s.how, ...(topic ? { topic } : {}), ...(s.decision ? { decision: s.decision } : {}), ...(s.todo ? { todo: s.todo } : {}) });
     }
     if (said) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, ...(topic ? { topic } : {}) });
   }

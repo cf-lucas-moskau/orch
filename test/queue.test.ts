@@ -457,7 +457,7 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'topics', 'unsorted', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'workers']);
   // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
   const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
   assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);
@@ -494,6 +494,67 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   const changed = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
   assert.notEqual(changed.rev, c.rev, 'a note, a close and an answer change the rev');
   assert.equal(changed.same, undefined);
+});
+
+test('to-dos on the cockpit: orch\'s and the page\'s show by due day, tick, drop and reopen from the page, every change logged', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'ask.json'), JSON.stringify({ id: 'ask', title: 'ASK handover', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  const transcript = join(p.dir, 'meeting.md');
+  writeFileSync(transcript, '# ASK sync\n\nLucas writes the questions for Andreas.\n');
+  assert.equal(cli('add', 'Write the questions for Andreas', '--topic', 'ask', '--source', `meeting:${transcript}`, '--due', '2000-01-03').status, 0);
+  assert.equal(cli('add', 'Answer Pia', '--source', 'D-7').status, 0);
+  const cockpit = async () => (await (await fetch(`${p.base}/api/cockpit`)).json());
+  const todo = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }) =>
+    fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+  const c = await cockpit();
+  assert.deepEqual(c.todos.open.map((r: { id: string; topic?: { id: string }; source: { label: string }; due?: { late: boolean } }) => [r.id, r.topic?.id, r.source.label, r.due?.late]),
+    [['T-1', 'ask', 'meeting', true], ['T-2', undefined, 'D-7', undefined]], 'an overdue one first, with its topic and source');
+  assert.equal((await fetch(`${p.base}/doc?p=${encodeURIComponent(transcript)}`)).status, 200, 'a to-do\'s source file opens in the panel');
+
+  assert.equal((await todo({ op: 'add', text: 'Book the train' }, {})).status, 403, 'no custom header, no change');
+  assert.equal((await todo({ op: 'add', text: '  ' })).status, 400);
+  const added = await (await todo({ op: 'add', text: 'Book the\ntrain' })).json();
+  assert.deepEqual([added.ok, added.id, added.sent.phase], [true, 'T-3', 'sent']);
+  assert.equal(p.prompts(), 'w1:p1 To-do T-3: Lucas wrote: "Book the train"\n', 'Lucas\'s own to-do goes to orch as his words');
+  assert.equal((await cockpit()).todos.open.find((r: { id: string }) => r.id === 'T-3').orch.phase, 'sent', 'the row shows orch has the words');
+  assert.equal(cli('edit', 'T-3', '--context', 'Offsite in Hamburg on the 17th.', '--next', 'Book the 07:12 ICE').status, 0);
+  assert.equal(cli('link', 'T-3', 'Offsite notes', transcript).status, 0);
+  const rich = (await cockpit()).todos.open.find((r: { id: string }) => r.id === 'T-3');
+  assert.deepEqual([rich.context, rich.next, rich.links, rich.owner], ['Offsite in Hamburg on the 17th.', 'Book the 07:12 ICE', [{ label: 'Offsite notes', url: transcript }], 'lucas']);
+  assert.equal((await todo({ op: 'add', text: 'book the TRAIN' })).status, 409, 'the same words twice make one to-do');
+  assert.equal((await todo({ op: 'done', id: 'T-1' })).status, 200);
+  assert.equal((await todo({ op: 'done', id: 'T-1' })).status, 409, 'ticking twice is refused');
+  assert.equal((await todo({ op: 'drop', id: 'T-2' })).status, 200);
+  assert.equal((await todo({ op: 'drop', id: 'T-9' })).status, 404);
+  assert.equal((await todo({ op: 'done', id: '../x' })).status, 400);
+  const after = await cockpit();
+  assert.deepEqual([after.todos.open.map((r: { id: string }) => r.id), after.todos.doneToday.map((r: { id: string }) => r.id)], [['T-3'], ['T-1']]);
+  assert.notEqual(after.rev, c.rev);
+  assert.equal((await todo({ op: 'reopen', id: 'T-1' })).status, 200, 'Undo');
+  assert.deepEqual((await cockpit()).todos.open.map((r: { id: string }) => r.id), ['T-1', 'T-3']);
+  assert.match(cli('list').stdout, /^T-1 .*\nT-3 .*Book the train  \(from you\)\n$/, 'the page and orch read one list');
+  const log = readFileSync(join(p.dir, 'log.md'), 'utf8').split('\n').filter(Boolean).map(l => l.replace(/^- \S+ \S+ /, '')).filter(l => l.startsWith('todo'));
+  assert.deepEqual(log, ['todo add T-1: Write the questions for Andreas', 'todo add T-2: Answer Pia', 'todo add T-3: Book the train',
+    'todo edit T-3: Book the train', 'todo link T-3: Book the train',
+    'todo done T-1: Write the questions for Andreas', 'todo drop T-2: Answer Pia', 'todo reopen T-1: Write the questions for Andreas']);
+  assert.equal(p.prompts().split('\n').filter(Boolean).length, 1, 'ticks, drops and reopens never interrupt orch');
+});
+
+test('a to-do dropped while its words still wait on the server never reaches orch', async t => {
+  const p = await page(t, 1500);
+  const todo = (body: unknown) => fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+  const a = await (await todo({ op: 'add', text: 'Call the bank' })).json();
+  assert.deepEqual([a.id, a.sent.phase], ['T-1', 'held']);
+  const held = (await (await fetch(`${p.base}/api/cockpit`)).json()).todos.open[0];
+  assert.deepEqual([held.id, held.orch.phase], ['T-1', 'held'], 'the row says the words wait');
+  assert.equal((await todo({ op: 'drop', id: 'T-1' })).status, 200, 'Undo');
+  await todo({ op: 'add', text: 'Call the dentist' });
+  await new Promise(r => setTimeout(r, 4000));
+  assert.equal(p.prompts(), 'w1:p1 To-do T-2: Lucas wrote: "Call the dentist"\n');
 });
 
 test('an answer and a topic note wait on the server; Undo cancels them there, once sending it is too late', async t => {

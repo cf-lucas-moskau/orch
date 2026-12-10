@@ -58,24 +58,23 @@ function unlock(lock: string, token: string) {
   try { owner = readFileSync(join(lock, 'owner'), 'utf8'); } catch { /* taken over, or gone */ }
   if (owner === token) rmSync(lock, { recursive: true, force: true });
 }
-const lockOf = (root: string, id: string) => { mkdirSync(topicsDir(root), { recursive: true }); return join(topicsDir(root), `.${id}.lock`); };
+// The lock of one record in dir: dir/.<id>.lock. what names it in errors ("topic ask", "to-do T-3").
+export const lockIn = (dir: string, id: string) => { mkdirSync(dir, { recursive: true }); return join(dir, `.${id}.lock`); };
 
 // The CLI waits up to 10 s; it is its own process, so blocking it stops nothing else.
-function locked<T>(root: string, id: string, fn: () => T): T {
-  const lock = lockOf(root, id);
+export function locked<T>(lock: string, what: string, fn: () => T): T {
   let token: string | null;
   for (const start = Date.now(); !(token = tryLock(lock));) {
-    if (Date.now() - start > 10_000) throw new Error(`topic ${id} stayed locked for 10 s`);
+    if (Date.now() - start > 10_000) throw new Error(`${what} stayed locked for 10 s`);
     sleepSync(10 + Math.random() * 30);
   }
   try { return fn(); } finally { unlock(lock, token); }
 }
 // The cockpit server never blocks its event loop on a lock: it retries on timers for up to waitMs, then says busy.
-async function lockedAsync<T>(root: string, id: string, fn: () => T, waitMs = 2000): Promise<T> {
-  const lock = lockOf(root, id);
+export async function lockedAsync<T>(lock: string, what: string, fn: () => T, waitMs = 2000): Promise<T> {
   let token: string | null;
   for (const start = Date.now(); !(token = tryLock(lock));) {
-    if (Date.now() - start > waitMs) throw new Error(`topic ${id} is busy (another write holds it); try again`);
+    if (Date.now() - start > waitMs) throw new Error(`${what} is busy (another write holds it); try again`);
     await new Promise(r => setTimeout(r, 15 + Math.random() * 35));
   }
   try { return fn(); } finally { unlock(lock, token); }
@@ -90,11 +89,11 @@ const change = (root: string, id: string, op: Op, now: string) => () => {
   return next;
 };
 export function changeTopic(root: string, id: string, op: Op, now: string): Topic | string {
-  return locked(root, id, change(root, id, op, now));
+  return locked(lockIn(topicsDir(root), id), `topic ${id}`, change(root, id, op, now));
 }
 // The same for the server: a busy lock comes back as the reason, never as a wait on the event loop.
 export async function changeTopicAsync(root: string, id: string, op: Op, now: string, waitMs?: number): Promise<Topic | string> {
-  try { return await lockedAsync(root, id, change(root, id, op, now), waitMs); } catch (e) { return (e as Error).message; }
+  try { return await lockedAsync(lockIn(topicsDir(root), id), `topic ${id}`, change(root, id, op, now), waitMs); } catch (e) { return (e as Error).message; }
 }
 
 // The topic a new worker joins (placeWorker), made when none fits. A concurrent dispatch that made the same topic
