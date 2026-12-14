@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Weekly disk hygiene for the Mac orch runs on. Dry run by default; --apply deletes.
+# Nightly disk hygiene for the Mac orch runs on. Dry run by default; --apply deletes.
+# Steps 9-12 (orphan worktrees, evrloot-next data runs, VM sizes, top folders) live in src/hygiene.ts.
 # Never touches ~/Movies, ~/Downloads, Go's cache, or named Docker volumes outside orch-*, pulse-* and pulsedev* compose projects.
 set -uo pipefail
 
@@ -217,6 +218,17 @@ for d in "${ship[@]}"; do
 done
 step "ShipIt caches" "$VERB $(gb "$ship_kb") ($ship_n folders)"
 
+# 9-12. Orphan worktrees, evrloot-next data runs, Docker.raw and swap, and the top 10 folders with their growth
+# (src/hygiene.ts). Each delete is named with its size.
+if [ -f "$ROOT/src/hygiene-run.ts" ]; then
+  HYG="$(DISK_HYGIENE_ORCH="${DISK_HYGIENE_ORCH:-$ROOT}" node --experimental-strip-types --no-warnings "$ROOT/src/hygiene-run.ts" \
+    "$([ "$APPLY" = 1 ] && echo --apply || echo --dry-run)" 2>&1)"; HYG_RC=$?
+  while IFS= read -r l; do SUMMARY+=("$l"); done <<<"$HYG"
+  [ "$HYG_RC" -ne 0 ] && SUMMARY+=("ERROR: src/hygiene-run.ts exited $HYG_RC")
+else
+  SUMMARY+=("ERROR: $ROOT/src/hygiene-run.ts missing; orphan worktrees, data runs and top folders not checked")
+fi
+
 AFTER=$(free_kb)
 [ "$AFTER" -lt $((30 * 1048576)) ] && SUMMARY+=("WARNING: only $(gb "$AFTER") free after cleanup (under 30 GB); look at Docker.raw, worktrees and ~/code by hand")
 echo "disk-hygiene ($([ "$APPLY" = 1 ] && echo apply || echo dry-run)): free $(gb "$BEFORE") before, $(gb "$AFTER") after"
@@ -224,4 +236,4 @@ printf '  %s\n' "${SUMMARY[@]}"
 if [ "$APPLY" = 1 ]; then
   { echo "- $(date '+%Y-%m-%d %H:%M') disk-hygiene: free $(gb "$BEFORE") before, $(gb "$AFTER") after"; printf '  - %s\n' "${SUMMARY[@]}"; } >>"$ROOT/log.md"
 fi
-exit 0
+exit "${HYG_RC:-0}"

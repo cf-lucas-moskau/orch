@@ -20,3 +20,5 @@ Mode:
 - `headless`: `claude -p` in the repo (or here) with read-only tools (`Tools:` overrides, e.g. `Read Grep Glob Bash(gh pr list:*)`). The answer goes to `notes/routines/<date>-<name>.md` and orch is told.
 
 A slot missed by more than 12h (Mac asleep or off) is skipped, not run late. `state.json` holds each routine's last run and result.
+
+`disk-hygiene` (daily 03:00, Mode orch) runs `scripts/disk-hygiene.sh --apply` in the background (the du for the top 10 takes ten minutes or more). Its output names every delete with its size and ends with Docker.raw, swap and the top 10 folders with their growth since last night (CLAUDE.md, disk section). orch tells Lucas the freed total, the biggest grower and anything kept by hand ("look by hand", ERROR) in two or three lines; a WARNING line (under 30 GB free after cleanup) becomes a decision and a push.

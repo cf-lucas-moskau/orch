@@ -15,6 +15,7 @@ overlap.json
 stalled.json
 done.json
 disk.json
+disk-hygiene.json
 leads/
 log.md
 decisions/*
