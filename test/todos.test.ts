@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyTodo, dueLabel, newTodo, parseSource, parseTodo, todoBoard, todoMessage, type Todo } from '../src/todos.ts';
+import { applyTodo, dueLabel, newTodo, parseSource, parseTodo, todoBoard, todoMessage, todoSay, type Todo } from '../src/todos.ts';
 
 const todo = (id: string, text: string, extra: Partial<Todo> = {}): Todo =>
   ({ id, text, source: { kind: 'you', ref: '' }, status: 'open', owner: 'lucas', links: [], created: '2026-12-09 10:00', updated: '2026-12-09 10:00', ...extra });
@@ -38,6 +38,20 @@ test('done, drop, reopen and edit change a to-do and refuse what makes no sense'
   assert.deepEqual(edited, { id: 'T-2', text: 'Call Andreas about VPN', source: { kind: 'mail', ref: 'AAMk1' }, status: 'open', owner: 'lucas', links: [], created: b.created, updated: NOW });
   assert.equal(applyTodo(b, { op: 'edit', text: 'send the Questions' }, NOW, [a, b]), 'T-1 is open and says the same');
   assert.equal(applyTodo(b, { op: 'edit', due: 'friday' }, NOW), 'friday: a due date is YYYY-MM-DD');
+});
+
+test('doing: Lucas wrote to orch about it; it stays on the board, first, and reopen takes it back to open', () => {
+  const a = todo('T-1', 'Send the questions'), b = todo('T-2', 'Call Andreas', { due: '2026-12-11' });
+  const doing = applyTodo(a, { op: 'doing' }, NOW) as Todo;
+  assert.deepEqual([doing.status, doing.updated, doing.closed], ['doing', NOW, undefined]);
+  assert.equal(applyTodo(doing, { op: 'doing' }, NOW), 'already doing');
+  assert.equal(applyTodo(applyTodo(a, { op: 'done' }, NOW) as Todo, { op: 'doing' }, NOW), 'done; reopen it first');
+  assert.equal((applyTodo(doing, { op: 'reopen' }, NOW) as Todo).status, 'open');
+  assert.equal((applyTodo(doing, { op: 'done' }, NOW) as Todo).closed, NOW);
+  assert.deepEqual(newTodo([doing], { text: 'send the questions' }, NOW), { exists: doing }, 'a doing to-do counts as open for twins');
+  assert.equal(parseTodo(JSON.stringify(doing))?.status, 'doing');
+  assert.deepEqual(todoBoard([b, doing], [], '/orch', new Date(2026, 11, 10, 9)).open.map(r => [r.id, r.status]), [['T-1', 'doing'], ['T-2', 'open']], 'doing first, before an earlier due day');
+  assert.equal(todoSay(a, ' draft them now '), 'To-do T-1 (to-do, not Lucas\'s words: "Send the questions"): Lucas wrote: "draft them now"');
 });
 
 test('orch enriches a to-do: context, next step, owner and links; none clears, the same url is relabelled', () => {

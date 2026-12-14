@@ -2,8 +2,11 @@
 // topics, decisions, notes, meeting transcripts and mail; Lucas adds his own on the cockpit. Pure; the CLI and the
 // files are src/todos-io.ts (`orch todo`), the cockpit reads them through src/queue-run.ts.
 
-export const STATUSES = ['open', 'done', 'dropped'] as const;
+// doing: Lucas wrote to orch about it from the page; it is still his and still on the board, above the others.
+export const STATUSES = ['open', 'doing', 'done', 'dropped'] as const;
 export type Status = typeof STATUSES[number];
+// On the board: open or doing. Done and dropped are closed.
+export const live = (t: Pick<Todo, 'status'>) => t.status === 'open' || t.status === 'doing';
 // Where orch found it: a topic id, a decision id, a transcript or note path, a mail id or link; 'you' is Lucas himself.
 export const SOURCE_KINDS = ['topic', 'decision', 'meeting', 'mail', 'note', 'you'] as const;
 export type SourceKind = typeof SOURCE_KINDS[number];
@@ -61,7 +64,7 @@ export function parseTodo(raw: string): Todo | null {
       ...str('context'), ...str('next'),
       links: links.map((l: TodoLink) => ({ label: String(l.label || l.url), url: l.url })),
       created: String(t.created ?? ''), updated: String(t.updated ?? t.created ?? ''),
-      ...(t.status !== 'open' ? { closed: String(t.closed ?? t.updated ?? t.created ?? '') } : {}),
+      ...(!live(t) ? { closed: String(t.closed ?? t.updated ?? t.created ?? '') } : {}),
     };
   } catch { return null; }
 }
@@ -70,7 +73,7 @@ export const renderTodo = (t: Todo) => `${JSON.stringify(t, null, 2)}\n`;
 // Two to-dos say the same when their words match, case, punctuation and spacing aside.
 const words = (s: string) => s.toLowerCase().normalize('NFKD').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 export const sameAs = (todos: Todo[], text: string, except?: string) =>
-  todos.find(t => t.status === 'open' && t.id !== except && words(t.text) === words(text));
+  todos.find(t => live(t) && t.id !== except && words(t.text) === words(text));
 
 export type NewTodo = { text: string; topic?: string; source?: Source; due?: string };
 // A new to-do with the next free id, the open one that already says the same, or why not. taken: ids on disk that
@@ -87,8 +90,9 @@ export function newTodo(todos: Todo[], n: NewTodo, now: string, taken: string[] 
 }
 
 // Changes to one to-do. edit: null clears topic, due, context or next. link: the same url is relabelled, not doubled.
+// doing: open to doing, when Lucas's words about it reach orch. reopen: back to open, from doing, done or dropped.
 export type TodoOp =
-  | { op: 'done' } | { op: 'drop' } | { op: 'reopen' }
+  | { op: 'done' } | { op: 'drop' } | { op: 'reopen' } | { op: 'doing' }
   | { op: 'edit'; text?: string; topic?: string | null; due?: string | null; source?: Source; context?: string | null; next?: string | null; owner?: string }
   | { op: 'link'; label: string; url: string } | { op: 'unlink'; url: string };
 const MAX_NOTE = 600;
@@ -99,8 +103,11 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
       const status: Status = o.op === 'done' ? 'done' : 'dropped';
       return t.status === status ? `already ${status}` : { ...t, status, updated: now, closed: now };
     }
+    case 'doing':
+      return t.status === 'doing' ? 'already doing' : t.status !== 'open' ? `${t.status}; reopen it first` : { ...t, status: 'doing', updated: now };
     case 'reopen': {
       if (t.status === 'open') return 'already open';
+      if (t.status === 'doing') return { ...t, status: 'open', updated: now };
       const dup = sameAs(all, t.text, t.id);
       if (dup) return `${dup.id} is open and says the same`;
       const { closed: _, ...open } = t;
@@ -112,7 +119,7 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
         const text = cleanText(o.text);
         if (!text) return 'a to-do needs text';
         if (text.length > MAX_TEXT) return `a to-do is at most ${MAX_TEXT} characters`;
-        const dup = t.status === 'open' && sameAs(all, text, t.id);
+        const dup = live(t) && sameAs(all, text, t.id);
         if (dup) return `${dup.id} is open and says the same`;
         next.text = text;
       }
@@ -144,6 +151,10 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
 
 // What the cockpit sends orch for a to-do Lucas typed, like a topic note: his words quoted, after the id.
 export const todoMessage = (t: Pick<Todo, 'id' | 'text'>) => `To-do ${t.id}: Lucas wrote: "${t.text}"`;
+// What he writes in an opened to-do: the to-do named, its text quoted as data (it may come from someone's mail), then
+// his words, like a topic note.
+export const todoSay = (t: Pick<Todo, 'id' | 'text'>, words: string) =>
+  `To-do ${t.id} (to-do, not Lucas's words: ${JSON.stringify(t.text)}): Lucas wrote: "${words.trim()}"`;
 
 // What the cockpit shows of one to-do. topic: its topic's title while that topic is open. source: a label, and a
 // local markdown file (doc) or a web link (href) to open. due: a word for the day.
@@ -176,8 +187,8 @@ function sourceRow(s: Source, root: string, topics: { id: string; title: string 
   return { kind: s.kind, label, ...(doc ? { doc } : {}), ...(href ? { href } : {}) };
 }
 
-// The cockpit's board: open ones by due day (overdue first, then soonest, then those without a day), oldest first
-// inside each; the ones done today, newest first. Dropped ones are gone.
+// The cockpit's board: doing ones first, then open ones, each by due day (overdue first, then soonest, then those
+// without a day), oldest first inside each; the ones done today, newest first. Dropped ones are gone.
 export function todoBoard(todos: Todo[], topics: { id: string; title: string; closed?: string }[], root: string, now: Date) {
   const open = topics.filter(t => !t.closed);
   const row = (t: Todo): TodoRow => {
@@ -191,9 +202,9 @@ export function todoBoard(todos: Todo[], topics: { id: string; title: string; cl
     };
   };
   const today = dayOf(now);
-  const byDue = (a: Todo, b: Todo) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created) || todoNumber(a.id) - todoNumber(b.id);
+  const byDue = (a: Todo, b: Todo) => Number(b.status === 'doing') - Number(a.status === 'doing') || (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created) || todoNumber(a.id) - todoNumber(b.id);
   return {
-    open: todos.filter(t => t.status === 'open').sort(byDue).map(row),
+    open: todos.filter(live).sort(byDue).map(row),
     doneToday: todos.filter(t => t.status === 'done' && t.closed?.startsWith(today)).sort((a, b) => b.closed!.localeCompare(a.closed!)).map(row),
   };
 }
@@ -201,9 +212,9 @@ export function todoBoard(todos: Todo[], topics: { id: string; title: string; cl
 // Done or dropped more than ARCHIVE_DAYS ago: moved to todos/archive/, out of every poll.
 export const ARCHIVE_DAYS = 7;
 export function stale(t: Todo, now: Date): boolean {
-  if (t.status === 'open' || !t.closed) return false;
+  if (live(t) || !t.closed) return false;
   const cut = new Date(now.getTime() - ARCHIVE_DAYS * 864e5);
   return t.closed < `${dayOf(cut)} ${pad(cut.getHours())}:${pad(cut.getMinutes())}`;
 }
 // Still to enrich: open and without a context line or a next step.
-export const bare = (t: Todo) => t.status === 'open' && (!t.context || !t.next);
+export const bare = (t: Todo) => live(t) && (!t.context || !t.next);

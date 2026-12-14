@@ -22,6 +22,17 @@ test('appends one compact line per event', () => {
   assert.equal(a.sid, 's1'); assert.equal(a.event, 'UserPromptSubmit'); assert.equal(a.prompt, 'first line');
   assert.match(a.ts, /^\d{4}-\d\d-\d\dT/);
   assert.equal(b.msg, 'needs permission');
+  assert.equal(a.head, 'first line second', 'a prompt keeps its head on one line, for its topic tag');
+  assert.equal('head' in b, false, 'only prompts have a head');
+});
+
+test('a watcher prompt keeps the event its first line hides, cut at 1000 characters', () => {
+  const d = fresh();
+  run(d, { session_id: 's1', hook_event_name: 'UserPromptSubmit', cwd: '/x', prompt: `<task-notification>\n<event>DONE worker todo-open [w1:p1] ab: ${'x'.repeat(2000)}</event>` });
+  const [a] = lines(d);
+  assert.equal(a.prompt, '<task-notification>');
+  assert.equal(a.head.length, 1000);
+  assert.match(a.head, /^<task-notification> <event>DONE worker todo-open \[w1:p1\]/);
 });
 
 test('Stop takes the last assistant text from the transcript', () => {

@@ -163,6 +163,17 @@ a.tsrc { color: var(--link); text-decoration: none; } a.tsrc:hover { text-decora
 .todos.donelist .todo { opacity: .5; } .todos.donelist .todo:hover { opacity: .8; }
 .todos.donelist .tt { text-decoration: line-through; text-decoration-color: var(--muted); color: var(--dim); }
 .todos.donelist { border-top: 0; }
+.tdoing { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--blue); border: 1px solid #2B3A55; border-radius: 999px; padding: 1px 7px; white-space: nowrap; }
+.tthread { list-style: none; margin: 2px 0; padding: 0 0 0 10px; border-left: 2px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.tthread li { overflow-wrap: anywhere; }
+.tthread .w { color: var(--dim); font: 11px var(--mono); margin-right: 6px; }
+.tthread b { font-weight: 600; margin-right: 6px; } .tthread b.you { color: var(--amber); } .tthread b.orch { color: var(--blue); }
+.tfold .say { margin-top: 4px; }
+.tk-said { color: var(--body); }
+.secmin { border: 0; background: none; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; display: inline-flex; align-items: baseline; gap: 8px; }
+.secmin i { font-style: normal; color: var(--dim); display: inline-block; transform: rotate(90deg); transition: transform .15s; width: 10px; }
+.secmin[aria-expanded="false"] i { transform: none; }
+.secmin:hover i { color: var(--ink); }
 
 /* Topics */
 .seg { display: flex; gap: 2px; background: var(--well); border-radius: 10px; padding: 3px; }
@@ -419,11 +430,13 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
         <div class="asks" id="asks"></div>
       </section>
       <section aria-labelledby="h-todos">
-        <div class="sec-h" style="margin-bottom:10px"><h2 id="h-todos">Your to-dos</h2><span class="note" id="todoNote"></span></div>
+        <div class="sec-h" style="margin-bottom:10px"><h2 id="h-todos"><button class="secmin" id="todoMin" aria-controls="todoBody" aria-expanded="true" title="Fold the to-dos away (this browser remembers)"><i aria-hidden="true">›</i>Your to-dos</button></h2><span class="note" id="todoNote"></span></div>
+        <div id="todoBody">
         <div class="tadd"><span class="plus" aria-hidden="true">+</span><input id="todoInput" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Write it down, Enter adds" aria-label="New to-do"><kbd class="keys" aria-hidden="true">n</kbd></div>
         <div id="todoFailed" aria-live="polite"></div>
         <div class="todos" id="todos"></div>
         <div id="todoDone"></div>
+        </div>
       </section>
       <section aria-labelledby="h-topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
@@ -499,6 +512,8 @@ const S = {
   skew: 0, panel: null, toast: null, tip: null,
   // To-dos on their way to the server, those whose context is unfolded, and whether "Done today" is unfolded.
   todoGoing: new Set(), todoOpen: new Set(), doneOpen: false, failed: JSON.parse(localStorage.getItem('orch.failedTodos') || '[]'),
+  // todoSay: a message from an opened to-do on its way to the server, or refused. todoMin: the board folded away.
+  todoSay: {}, todoMin: localStorage.getItem('orch.todosMin') === '1',
 };
 const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
@@ -526,9 +541,10 @@ function prune() {
   const keys = new Set(S.data.asks.map(a => a.key));
   for (const k of [...S.later]) if (!keys.has(k)) S.later.delete(k);
   saveLater();
-  for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:')) delete m[k];
-  // A topic note that failed gives its words back once.
+  for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:') && !k.startsWith('todo:')) delete m[k];
+  // A topic note or a to-do message that failed gives its words back once.
   for (const [id, t] of Object.entries(S.data.tells ?? {})) if (t.phase === 'failed' && !S.givenBack.has(t.id)) { S.givenBack.add(t.id); giveBack(id, t.words); }
+  for (const r of S.data.todos?.open ?? []) if (r.orch?.phase === 'failed' && r.orch.text.startsWith(`To-do ${r.id} (`) && !S.givenBack.has(r.orch.id)) { S.givenBack.add(r.orch.id); giveBack(r.id, r.orch.words, 'todo'); }
   // Once orch has an answer its draft is done.
   for (const a of S.data.asks) if (a.sent?.phase === 'sent') { delete S.drafts[a.key]; delete S.draftRev[a.key]; }
 }
@@ -771,19 +787,23 @@ const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true
 const KIND_WORD = { topic: 'topic', decision: 'decision', meeting: 'meeting', mail: 'mail', note: 'note' };
 function todoRow(r, done) {
   const s = r.source, from = `From the ${KIND_WORD[s.kind] ?? s.kind}: ${s.label}`;
-  const src = s.kind === 'you' ? ''
+  // A topic source the chip already shows is not said twice.
+  const src = s.kind === 'you' || (s.kind === 'topic' && s.label === r.topic?.title) ? ''
     : s.doc ? `<a class="tsrc" href="${esc(s.doc)}" data-open="${esc(s.doc)}" data-label="${esc(s.label)}" data-ctx="todo:${esc(r.id)}" title="${esc(from)}">${esc(s.label)}</a>`
     : s.href ? `<a class="tsrc" href="${esc(s.href)}" target="_blank" rel="noreferrer" title="${esc(from)}">${esc(s.label)}</a>`
     : `<span class="tsrc" title="${esc(from)}">${esc(s.label)}</span>`;
   const meta = [
+    r.status === 'doing' ? '<span class="tdoing" title="You wrote to orch about it">doing</span>' : '',
     r.owner === 'orch' ? '<span class="tstate orch" title="orch took this step on itself">orch is on it</span>' : '',
     done ? '' : orchState(r),
     r.topic ? `<button class="tchip" data-ttopic="${esc(r.topic.id)}" title="Open the topic ${esc(r.topic.title)}">${esc(r.topic.title)}</button>` : '',
     src,
     r.due ? `<span class="tdue${r.due.late ? ' late' : r.due.soon ? ' soon' : ''}">${esc(r.due.label)}</span>` : '',
   ].join('');
-  const rich = !!(r.context || r.next || r.links.length), open = rich && S.todoOpen.has(r.id);
-  const text = rich
+  // A live to-do always opens: its context, the exchange with orch and a box to write to orch. A done one opens when
+  // there is something to read.
+  const opens = !done || !!(r.context || r.next || r.links.length || r.thread?.length), open = opens && S.todoOpen.has(r.id);
+  const text = opens
     ? `<button class="tt fold" data-tfold="${esc(r.id)}" aria-expanded="${open}" title="${esc(r.text)}"><span>${esc(r.text)}</span><i aria-hidden="true">›</i></button>`
     : `<span class="tt" title="${esc(r.text)}">${esc(r.text)}</span>`;
   return `<div class="todo${S.todoGoing.has(r.id) ? ' going' : ''}${open ? ' open' : ''}">
@@ -791,15 +811,33 @@ function todoRow(r, done) {
     ${text}
     <span class="tm">${meta}</span>
     ${done ? '<span></span>' : `<button class="ghost x" data-tdrop="${esc(r.id)}" aria-label="Drop: ${esc(r.text)}" title="Drop: not yours, or not needed any more">${CROSS}</button>`}
-    ${open ? fold(r) : ''}
+    ${open ? fold(r, done) : ''}
   </div>`;
 }
-// orch's context, its proposed next step and what it linked, under the line.
-function fold(r) {
+// The opened to-do: orch's context, its proposed next step and what it linked, the exchange about it (Lucas's
+// messages and orch's replies, from orch's feed), and for a live one the box that writes to orch.
+function fold(r, done) {
   const links = r.links.map(l => /^https?:/.test(l.url)
     ? `<a href="${esc(l.url)}" target="_blank" rel="noreferrer">${esc(l.label)}</a>`
     : `<a href="${esc(l.url)}" data-open="${esc(l.url)}" data-label="${esc(l.label)}" data-ctx="todo:${esc(r.id)}">${esc(l.label)}</a>`).join('');
-  return `<div class="tfold">${r.context ? `<div>${esc(r.context)}</div>` : ''}${r.next ? `<div class="tnext"><b>Next</b>${esc(r.next)}</div>` : ''}${links ? `<div class="tlinks">${links}</div>` : ''}</div>`;
+  let prev = null;
+  const thread = (r.thread ?? []).map(m => { const w = shortWhen(m.ts, prev); prev = m.ts;
+    return `<li><span class="w">${esc(w)}</span><b class="${m.who}">${m.who === 'you' ? 'You' : 'orch'}</b>${esc(m.text)}</li>`; }).join('');
+  const k = 'todo:' + r.id, busy = S.todoSay[r.id]?.phase === 'post' || r.orch?.phase === 'held' || r.orch?.phase === 'sending';
+  const box = done ? '' : `<div class="say"><textarea id="todo-${esc(r.id)}" data-todo="${esc(r.id)}" rows="1" placeholder="Write to orch about this to-do">${esc(S.drafts[k] ?? '')}</textarea><button data-tsay="${esc(r.id)}" ${S.drafts[k]?.trim() && !busy ? '' : 'disabled'}>Send</button></div>${sayState(r)}`;
+  return `<div class="tfold">${r.context ? `<div>${esc(r.context)}</div>` : ''}${r.next ? `<div class="tnext"><b>Next</b>${esc(r.next)}</div>` : ''}${links ? `<div class="tlinks">${links}</div>` : ''}${thread ? `<ol class="tthread">${thread}</ol>` : ''}${box}</div>`;
+}
+// Where a message from the opened to-do stands: this page's post or its refusal, else the server's outbox entry.
+function sayState(r) {
+  // Only a message from this box; the add's own words show as the row's state.
+  const loc = S.todoSay[r.id], o = r.orch?.text.startsWith(`To-do ${r.id} (`) ? r.orch : null;
+  const said = o?.words ? `<span class="tk-said">“${esc(clip(o.words, 80))}”</span> ` : '';
+  if (loc?.phase === 'error') return `<span class="status err">Not sent: ${esc(loc.error)}</span>`;
+  if (loc?.phase === 'post' || o?.phase === 'sending') return `<span class="status">${said}Sending…</span>`;
+  if (o?.phase === 'held') return `<span class="status">${said}<span data-until="${o.until - S.skew}"></span> <button class="ghost" data-tsayundo="${esc(r.id)}">Undo</button></span>`;
+  if (o?.phase === 'sent' && r.thread?.at(-1)?.who !== 'orch') return `<span class="status ok">${said}Sent to orch ${esc(o.at)}. Its reply shows here.</span>${o.warn ? ` <span class="status err">${esc(o.warn)}</span>` : ''}`;
+  if (o?.phase === 'failed') return `<span class="status err">Not sent: ${esc(o.error ?? '')}</span>`;
+  return '';
 }
 // Where Lucas's words for orch stand until orch has written its context.
 function orchState(r) {
@@ -815,10 +853,12 @@ function renderTodos() {
   const t = S.data.todos ?? { open: [], doneToday: [] };
   // Unfolded rows that left the board are forgotten.
   for (const id of S.todoOpen) if (![...t.open, ...t.doneToday].some(r => r.id === id)) S.todoOpen.delete(id);
-  patchList($('todos'), t.open.length ? t.open.map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id)]), html: todoRow(r, false) }))
+  patchList($('todos'), t.open.length ? t.open.map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id), S.todoSay[r.id]]), html: todoRow(r, false) }))
     : [{ key: '-empty', sig: 'empty', html: '<div class="empty">Nothing on your desk. orch adds what only you can do; write your own above.</div>' }]);
-  const late = t.open.filter(r => r.due?.late).length;
-  patchHtml($('todoNote'), `${t.open.length}|${late}`, t.open.length ? `${t.open.length} open${late ? ` · <span style="color:var(--amber)">${late} overdue</span>` : ''}` : '');
+  const late = t.open.filter(r => r.due?.late).length, doing = t.open.filter(r => r.status === 'doing').length;
+  patchHtml($('todoNote'), `${t.open.length}|${late}|${doing}`, t.open.length ? `${t.open.length} open${doing ? ` · ${doing} doing` : ''}${late ? ` · <span style="color:var(--amber)">${late} overdue</span>` : ''}` : '');
+  $('todoBody').hidden = S.todoMin;
+  if ($('todoMin').getAttribute('aria-expanded') !== String(!S.todoMin)) $('todoMin').setAttribute('aria-expanded', String(!S.todoMin));
   const d = t.doneToday;
   patchHtml($('todoDone'), JSON.stringify([d, S.doneOpen, d.filter(r => S.todoGoing.has(r.id) || S.todoOpen.has(r.id)).map(r => r.id)]), d.length
     ? `<button class="tdone-t" data-tdoneall="1" aria-expanded="${S.doneOpen}">Done today · ${d.length}</button>${S.doneOpen ? `<div class="todos donelist">${d.map(r => todoRow(r, true)).join('')}</div>` : ''}` : '');
@@ -855,6 +895,33 @@ async function addTodo(words) {
     else setFailed([...S.failed.filter(f => f.text !== text), { text, error: e.message }]);
   }
   await load(true);
+}
+// A message from an opened to-do: to the server at once, held there a few seconds (Undo), then to orch; the box empties
+// and the server gives the words back on Undo or a failure.
+async function todoSend(id) {
+  const k = 'todo:' + id, words = (S.drafts[k] ?? '').trim(); if (!words) return;
+  const r = S.data.todos.open.find(x => x.id === id);
+  if (S.todoSay[id]?.phase === 'post' || r?.orch?.phase === 'held' || r?.orch?.phase === 'sending') return;
+  S.todoSay[id] = { phase: 'post' }; render();
+  try {
+    await post('/api/todo', { op: 'say', id, text: words });
+    delete S.todoSay[id]; delete S.drafts[k];
+    const box = document.querySelector(`[data-todo="${CSS.escape(id)}"]`); if (box) box.value = '';
+  } catch (e) { S.todoSay[id] = { phase: 'error', error: e.message }; }
+  render(); load(true);
+}
+async function todoUndo(id) {
+  const o = S.data.todos.open.find(x => x.id === id)?.orch;
+  try {
+    await post('/api/cancel', { key: 'todo:' + id, id: o?.id });
+    giveBack(id, o?.words, 'todo');
+    toast(S.drafts['todo:' + id] === o?.words ? 'Not sent. Your words are back in the box.' : 'Not sent. You had started a new message, so it stays in the box.');
+  } catch (e) { toast(`Not undone: ${e.message}`); }
+  load(true);
+}
+// Folds the whole board away, or opens it; this browser remembers.
+function todoFold(min = !S.todoMin) {
+  S.todoMin = min; localStorage.setItem('orch.todosMin', min ? '1' : '0'); render();
 }
 function setFailed(list) { S.failed = list; localStorage.setItem('orch.failedTodos', JSON.stringify(list)); render(); }
 function renderFailed() {
@@ -1122,11 +1189,11 @@ async function tell(id) {
   render(); load(true);
 }
 // A note that was undone or failed puts its words back, unless a new note is already being typed in the box.
-function giveBack(id, words) {
-  const k = 'tell:' + id;
+function giveBack(id, words, kind = 'tell') {
+  const k = `${kind}:${id}`;
   if (!words || S.drafts[k]?.trim()) return;
   S.drafts[k] = words;
-  const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`);
+  const box = document.querySelector(`[data-${kind}="${CSS.escape(id)}"]`);
   if (box) { box.value = words; box.nextElementSibling.disabled = false; grow(box); }
 }
 async function tellUndo(id) {
@@ -1423,12 +1490,15 @@ document.addEventListener('keydown', e => {
 }, true);
 // A draft and screenshot kept from the last visit can be sent as they are.
 renderShot(); updateSend();
+$("todoBody").hidden = S.todoMin; $("todoMin").setAttribute("aria-expanded", String(!S.todoMin));
 
 function grow(t) { t.style.height = 'auto'; t.style.height = Math.min(220, t.scrollHeight + 2) + 'px'; }
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.dataset.say !== undefined) { const k = t.dataset.say; S.drafts[k] = t.value; if (t.value) S.draftRev[k] ??= S.data.asks.find(a => a.key === k)?.rev; else delete S.draftRev[k]; t.nextElementSibling.disabled = !t.value.trim(); }
-  if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }  if (t === tkInput) { saveTalkDraft(); updateSend(); }
+  if (t.dataset.tell !== undefined) { S.drafts['tell:' + t.dataset.tell] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t.dataset.todo !== undefined) { S.drafts['todo:' + t.dataset.todo] = t.value; t.nextElementSibling.disabled = !t.value.trim(); }
+  if (t === tkInput) { saveTalkDraft(); updateSend(); }
   if (t.tagName === 'TEXTAREA') grow(t);
 });
 function sendSay(key) {
@@ -1458,6 +1528,9 @@ document.addEventListener('click', e => {
   if (d.tdoneall) { S.doneOpen = !S.doneOpen; render(); return; }
   if (d.tretry !== undefined) { const f = S.failed[+d.tretry]; if (f) addTodo(f.text); return; }
   if (d.tforget !== undefined) return setFailed(S.failed.filter((_, i) => i !== +d.tforget));
+  if (d.tsay) return void todoSend(d.tsay);
+  if (d.tsayundo) return void todoUndo(d.tsayundo);
+  if (b.id === 'todoMin') return todoFold();
   if (d.tfold) { S.todoOpen.has(d.tfold) ? S.todoOpen.delete(d.tfold) : S.todoOpen.add(d.tfold); render(); return; }
   if (d.worker) return openWorker(d.worker);
   if (d.open) return openUrl(d.open, d.label, d.ctx);
@@ -1500,6 +1573,7 @@ document.addEventListener('keydown', e => {
       e.preventDefault();
       if (t.dataset.say !== undefined) sendSay(t.dataset.say);
       if (t.dataset.tell !== undefined) tell(t.dataset.tell);
+      if (t.dataset.todo !== undefined) todoSend(t.dataset.todo);
       if (t === tkInput) talkSend();
     } else if (e.key === 'Escape' && t === tkInput) { closeTalk(); $('talkBtn').focus(); }
     else if (e.key === 'Escape') t.blur();
@@ -1521,7 +1595,7 @@ document.addEventListener('keydown', e => {
     a: () => document.querySelector('[data-pick="0"]')?.focus(),
     r: () => document.querySelector('[data-say]')?.focus(), e: () => document.querySelector('[data-say]')?.focus(),
     l: () => S.focus && later(S.focus),
-    n: () => $('todoInput').focus(),
+    n: () => { if (S.todoMin) todoFold(false); $('todoInput').focus(); },
   }[e.key];
   if (k) { e.preventDefault(); k(); }
 });

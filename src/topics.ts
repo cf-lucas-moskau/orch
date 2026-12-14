@@ -3,6 +3,7 @@
 import type { Worker } from './dispatch.ts';
 import type { Item } from './queue.ts';
 import type { RoutineState } from './routines.ts';
+import type { Ref, Turn } from './tags.ts';
 
 export const STAGES = ['new', 'plan', 'build', 'check', 'you', 'shipped'] as const;
 export type Stage = typeof STAGES[number];
@@ -135,6 +136,10 @@ export type Signals = {
   results?: Record<string, string>;
   // herdr's live panes; a running worker whose pane is gone is parked and moves no topic. Absent: all count.
   live?: { has(pane: string): boolean } | null;
+  // orch's own turns from the feed, each with the refs its prompts and reply carry (src/tags.ts), and each to-do's
+  // topic, so a to-do's messages join its topic.
+  turns?: Turn[];
+  todoTopic?: (id: string) => string | undefined;
 };
 
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
@@ -255,6 +260,35 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
   return out;
 }
 
+// Whether a ref points at this topic: its id, a to-do on it, a decision of it, or a worker, routine or idea it has.
+export function refersTo(t: Topic, r: Ref, s: Signals): boolean {
+  if (r.kind === 'topic') return r.id === t.id;
+  if (r.kind === 'todo') return s.todoTopic?.(r.id) === t.id;
+  if (r.kind === 'decision') { const d = s.decisions.find(x => x.id === r.id); return !!d && decisionOf(t, d, s.workers); }
+  const w = currentWorker(s.workers, r.id);
+  return w ? workerOf(t, w) : names(t).has(r.id);
+}
+const stampOf = (iso: string) => {
+  const d = new Date(iso), p = (n: number) => String(n).padStart(2, '0');
+  return isNaN(d.getTime()) ? iso.slice(0, 16).replace('T', ' ') : `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+// The events orch's tagged turns give a topic, from its opening on: Lucas's words that are not on it yet (a decision
+// answer, a to-do message, an answer to a worker; a topic note from the cockpit is stored already) and orch's reply.
+// A stored event with the same words stands for it.
+export function turnEvents(t: Topic, s: Signals): TopicEvent[] {
+  const out: TopicEvent[] = [];
+  const since = t.opened.slice(0, 16);
+  const stored = new Set(t.events.map(e => `${e.who}\n${e.text}`));
+  const add = (e: TopicEvent) => { if (e.ts >= since && !stored.has(`${e.who}\n${e.text}`)) out.push(e); };
+  for (const turn of s.turns ?? []) {
+    if (!turn.refs.some(r => refersTo(t, r, s))) continue;
+    for (const p of turn.prompts)
+      if (p.lucas && p.lucas.how !== 'topic' && p.lucas.how !== 'new' && p.refs.some(r => refersTo(t, r, s))) add({ ts: stampOf(p.ts), who: 'you', text: short(p.lucas.words, 300) });
+    if (turn.reply && turn.end) add({ ts: stampOf(turn.end), who: 'orch', text: short(turn.reply, 300) });
+  }
+  return out;
+}
+
 export type TopicView = Topic & {
   // The stage derived from what runs and waits now, else the latest move.
   stage: Stage; live: boolean; moved: string; asks: string[]; workers: string[]; decisions: string[];
@@ -263,7 +297,7 @@ export type TopicView = Topic & {
 // Live signals first: an open ask makes it yours, a running worker builds or is in check (its gates passed, a review
 // ran or a PR opened since it started). Without one, the newest event that moved the topic, stored or from the log.
 export function deriveTopic(t: Topic, s: Signals): TopicView {
-  const events = [...t.events, ...logEvents(t, s)].sort((a, b) => a.ts.localeCompare(b.ts));
+  const events = [...t.events, ...logEvents(t, s), ...turnEvents(t, s)].sort((a, b) => a.ts.localeCompare(b.ts));
   const asks = s.items.filter(i => askTopic([t], i, s)?.id === t.id).map(i => i.key);
   const running = s.workers.filter(w => w.status === 'running' && (!s.live || s.live.has(w.pane)) && workerOf(t, w));
   const checking = running.some(w => events.some(e => e.stage === 'check' && e.ts >= (w.started ?? '').slice(0, 16)

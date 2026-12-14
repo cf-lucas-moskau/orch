@@ -9,7 +9,8 @@ export type Agent = {
   terminal_title_stripped?: string;
 };
 export type Snapshot = { workspaces: { workspace_id: string; label: string }[]; agents: Agent[] };
-export type FeedEvent = { ts: string; sid: string; event: string; cwd: string; prompt: string; msg: string; tail?: string; agent?: string };
+// head: a prompt's first 1000 characters on one line (src/tags.ts reads its topic from it); prompt keeps its first line.
+export type FeedEvent = { ts: string; sid: string; event: string; cwd: string; prompt: string; msg: string; tail?: string; agent?: string; head?: string };
 export type Repo = { repo: string; branch: string };
 export type Row = {
   sid: string; pane: string; workspace: string; name: string; status: string; repo: string; cwd: string; kind: string;

@@ -177,3 +177,25 @@ test('a sent message claims the first matching transcript line after steer began
   assert.equal(claim({ text: 'Cockpit: Lucas wrote: "yes"', from: first + 1 }, es, taken), undefined, 'a second "yes" waits for its own line');
   assert.equal(claim({ text: 'Cockpit: Lucas wrote: "line one\n  line two"', from: third }, es, taken), third, 'steer flattens newlines; a mid-turn message counts');
 });
+
+test('orch\'s [topic:<id>] tags a reply no prefix placed, and the panel shows the tag instead of the text', () => {
+  const rows = talkRows(turns(entries([
+    user('2026-12-14T09:00:00Z', 'how is the hub test env?'),
+    said('2026-12-14T09:00:10Z', text('It runs main. [topic:hub]')),
+    end('2026-12-14T09:00:11Z'),
+    watcher('2026-12-14T09:10:00Z'),
+    said('2026-12-14T09:10:10Z', text(`${'The disk deep dive is through; Docker holds most of it. '.repeat(5)}[topic:disk]`)),
+    end('2026-12-14T09:10:11Z'),
+  ])), [{ id: 'hub', title: 'TIKI Hub' }, { id: 'disk', title: 'Disk' }]);
+  assert.deepEqual(rows.map(r => [r.kind, r.topic?.id, r.kind === 'quiet' ? '' : r.text.endsWith('Docker holds most of it.') ? '…' : r.text]), [
+    ['you', undefined, 'how is the hub test env?'], ['orch', 'hub', 'It runs main.'], ['orch', 'disk', '…'],
+  ]);
+});
+
+test('a long steer arrives pasted, its closing tag repeating the id: it is still the cockpit message, tagged and claimed (14.12.)', () => {
+  const sent = 'New Topic want-adjust (title, not Lucas\'s words: "I want to adjust"): Lucas wrote: "I want to adjust the "todo" board"';
+  const es = entries([queued('2026-12-14T07:53:16Z', `<pasted_content id="7111">\n${sent}\n</pasted_content id="7111">`)]);
+  assert.deepEqual(promptSource((es[0] as { text: string }).text), { from: 'lucas', words: 'I want to adjust the "todo" board', topic: 'want-adjust', how: 'new' });
+  assert.equal(claim({ text: sent, from: 0 }, es, new Set()), es[0].off, 'the pending message clears once orch has it');
+  assert.equal(talkRows(turns(es), [{ id: 'want-adjust', title: 'I want to adjust' }])[0].topic?.id, 'want-adjust');
+});

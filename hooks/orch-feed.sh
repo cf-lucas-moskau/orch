@@ -27,6 +27,6 @@ if [ "${ORCH_AGENT:-claude}" = claude ]; then case "${CLAUDE_CODE_ENTRYPOINT:-}"
     prompt: ((.prompt // "") | split("\n")[0] | .[0:300]),
     msg: ((.last_assistant_message // (if $last == "" then null else $last end) // .message // "") | .[0:400]),
     tail: ((.last_assistant_message // (if $last == "" then null else $last end) // .message // "") | .[-300:])
-  }' >> "$dir/feed/$(date +%F).jsonl"
+  } + (if .hook_event_name == "UserPromptSubmit" then { head: ((.prompt // "") | gsub("\\s+"; " ") | .[0:1000]) } else {} end)' >> "$dir/feed/$(date +%F).jsonl"
 } 2>/dev/null
 exit 0

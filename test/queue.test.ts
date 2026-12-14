@@ -544,6 +544,78 @@ test('to-dos on the cockpit: orch\'s and the page\'s show by due day, tick, drop
   assert.equal(p.prompts().split('\n').filter(Boolean).length, 1, 'ticks, drops and reopens never interrupt orch');
 });
 
+test('an opened to-do writes to orch: it goes as his words with the to-do named, the to-do is doing, and orch\'s reply shows on it and its topic', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics'));
+  writeFileSync(join(p.dir, 'topics', 'hw.json'), JSON.stringify({ id: 'hw', title: 'Hardware', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  assert.equal(cli('add', 'Write the doc for Tobi', '--topic', 'hw').status, 0);
+  const todo = (body: unknown) => fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+  assert.equal((await todo({ op: 'say', id: 'T-1', text: '  ' })).status, 400);
+  assert.equal((await todo({ op: 'say', id: 'T-9', text: 'x' })).status, 404);
+  const said = await todo({ op: 'say', id: 'T-1', text: 'draft it\nfrom the Alex call' });
+  assert.equal(said.status, 200);
+  assert.equal((await said.json()).phase, 'sent');
+  assert.equal(p.prompts(), 'w1:p1 To-do T-1 (to-do, not Lucas\'s words: "Write the doc for Tobi"): Lucas wrote: "draft it from the Alex call"\n');
+  assert.match(cli('list').stdout, /^T-1 +doing /, 'once orch has the words it is doing');
+  assert.match(readFileSync(join(p.dir, 'log.md'), 'utf8'), /todo doing T-1: Write the doc for Tobi\n$/);
+  // What the hook writes for orch's turn: the prompt's head, then the reply.
+  const now = new Date();
+  mkdirSync(join(p.dir, 'feed'));
+  appendFileSync(join(p.dir, 'feed', `${now.toISOString().slice(0, 10)}.jsonl`), [
+    { ts: new Date(now.getTime() - 60_000).toISOString(), sid: 'orch-sid', event: 'UserPromptSubmit', cwd: p.dir, prompt: 'To-do T-1 (to-do', head: 'To-do T-1 (to-do, not Lucas\'s words: "Write the doc for Tobi"): Lucas wrote: "draft it from the Alex call"' },
+    { ts: now.toISOString(), sid: 'orch-sid', event: 'Stop', cwd: p.dir, msg: 'The draft is in notes/tobi.md.' },
+    // Another session started in orch's folder: never shown as Lucas's or orch's words.
+    { ts: now.toISOString(), sid: 'side-sid', event: 'UserPromptSubmit', cwd: p.dir, prompt: 'To-do T-1: Lucas wrote: "private"', head: 'To-do T-1: Lucas wrote: "private"' },
+    { ts: now.toISOString(), sid: 'side-sid', event: 'Stop', cwd: p.dir, msg: 'side reply' },
+  ].map(e => JSON.stringify(e)).join('\n') + '\n');
+  const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+  const row = c.todos.open[0];
+  assert.deepEqual([row.status, row.thread.map((m: { who: string; text: string }) => [m.who, m.text])], ['doing', [['you', 'draft it from the Alex call'], ['orch', 'The draft is in notes/tobi.md.']]]);
+  assert.deepEqual(c.topics[0].events.map((e: { who: string; text: string }) => [e.who, e.text]), [['you', 'draft it from the Alex call'], ['orch', 'The draft is in notes/tobi.md.']], 'the to-do\'s topic shows the exchange');
+  assert.equal((await todo({ op: 'done', id: 'T-1' })).status, 200);
+  assert.equal((await todo({ op: 'say', id: 'T-1', text: 'more' })).status, 409, 'a closed to-do takes no message');
+});
+
+test('a message from an opened to-do waits on the server: one at a time, Undo leaves the to-do as it was, then it goes and the to-do is doing', async t => {
+  const p = await page(t, 1500);
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  assert.equal(cli('add', 'Write the doc for Tobi').status, 0);
+  const todo = (body: unknown) => fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+  const cancel = (id?: string) => fetch(`${p.base}/api/cancel`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ key: 'todo:T-1', id }) });
+  const first = await todo({ op: 'say', id: 'T-1', text: 'use the Alex call' });
+  assert.equal(first.status, 202, 'accepted and held');
+  const held = await first.json();
+  assert.deepEqual([held.phase, held.words], ['held', 'use the Alex call']);
+  assert.equal((await todo({ op: 'say', id: 'T-1', text: 'and keep it short' })).status, 409, 'a second message waits until the first went');
+  const row = (await (await fetch(`${p.base}/api/cockpit`)).json()).todos.open[0];
+  assert.deepEqual([row.status, row.orch.phase, row.orch.words], ['open', 'held', 'use the Alex call'], 'every device sees it waiting, with the words to give back');
+  assert.equal((await cancel()).status, 404, 'no id, no cancel');
+  assert.equal((await cancel(held.id)).status, 200, 'Undo');
+  await new Promise(r => setTimeout(r, 2500));
+  assert.equal(p.prompts(), '', 'nothing reached orch');
+  assert.match(cli('list').stdout, /^T-1 +open /, 'an undone message leaves the to-do open');
+  const again = await (await todo({ op: 'say', id: 'T-1', text: 'use the Alex call' })).json();
+  assert.equal((await cancel(held.id)).status, 404, 'an older Undo cancels nothing newer');
+  assert.equal(again.phase, 'held');
+  await new Promise(r => setTimeout(r, 4000));
+  assert.equal(p.prompts(), 'w1:p1 To-do T-1 (to-do, not Lucas\'s words: "Write the doc for Tobi"): Lucas wrote: "use the Alex call"\n');
+  assert.match(cli('list').stdout, /^T-1 +doing /);
+});
+
+test('a topic or to-do without a readable stamp never breaks the cockpit', async t => {
+  const p = await page(t);
+  mkdirSync(join(p.dir, 'topics')); mkdirSync(join(p.dir, 'todos'));
+  writeFileSync(join(p.dir, 'topics', 'odd.json'), JSON.stringify({ id: 'odd', title: 'Odd', stage: 'build', line: '', summary: '', links: [], events: [] }));
+  writeFileSync(join(p.dir, 'todos', 'T-1.json'), JSON.stringify({ id: 'T-1', text: 'No stamp', status: 'open', source: { kind: 'you', ref: '' }, links: [] }));
+  const r = await fetch(`${p.base}/api/cockpit`);
+  assert.equal(r.status, 200);
+  const c = await r.json();
+  assert.deepEqual([c.topics.map((x: { id: string }) => x.id), c.todos.open.map((x: { id: string }) => x.id)], [['odd'], ['T-1']]);
+});
+
 test('a to-do dropped while its words still wait on the server never reaches orch', async t => {
   const p = await page(t, 1500);
   const todo = (body: unknown) => fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });

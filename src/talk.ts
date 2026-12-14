@@ -48,7 +48,9 @@ export type Source =
   | { from: 'watcher' }
   | { from: 'routine'; name: string };
 
-const unpaste = (s: string) => s.replace(/^\s*<pasted_content[^>]*>\s*/, '').replace(/\s*<\/pasted_content>\s*$/, '');
+// The closing tag may repeat the id (`</pasted_content id="7111">`, as long steers arrive); a missed one made the
+// message read as typed in the pane and its pending row never cleared (14.12.).
+const unpaste = (s: string) => s.replace(/^\s*<pasted_content[^>]*>\s*/, '').replace(/\s*<\/pasted_content[^>]*>\s*$/, '');
 // Tags the harness wraps its own prompts in; any other text starting with "<" (pasted HTML) is Lucas's.
 const HARNESS = /^<(task-notification|command-name|command-message|command-args|local-command-|teammate-message|bash-input|bash-stdout|system-reminder)/;
 export function promptSource(text: string, origin?: string): Source {
@@ -56,14 +58,16 @@ export function promptSource(text: string, origin?: string): Source {
   if (origin === 'task-notification' || HARNESS.test(t)) return { from: 'watcher' };
   const routine = t.match(/^Routine ([\w.-]+) \([^)]*\):/);
   if (routine) return { from: 'routine', name: routine[1] };
-  let m = t.match(/^Cockpit: Lucas wrote: "([\s\S]*)"$/);
+  // The prefix decides; the closing quote may be cut off (the feed keeps a prompt's first 1000 characters).
+  let m = t.match(/^Cockpit: Lucas wrote: "([\s\S]*?)"?$/);
   if (m) return { from: 'lucas', words: m[1], how: 'talk' };
   // The title in brackets is data: "title, not Lucas's words: "...""; older messages carry it bare.
-  m = t.match(/^(New Topic|Topic) ([a-z0-9][a-z0-9-]*) \(.*?\): Lucas wrote: "([\s\S]*)"$/);
+  m = t.match(/^(New Topic|Topic) ([a-z0-9][a-z0-9-]*) \(.*?\): Lucas wrote: "([\s\S]*?)"?$/);
   if (m) return { from: 'lucas', words: m[3], topic: m[2], how: m[1] === 'Topic' ? 'topic' : 'new' };
-  m = t.match(/^To-do (T-\d+): Lucas wrote: "([\s\S]*)"$/);
+  // A message from an opened to-do carries the to-do's text as data in brackets; the add sends it bare.
+  m = t.match(/^To-do (T-\d+)(?: \(to-do, not Lucas's words: .*?\))?: Lucas wrote: "([\s\S]*?)"?$/);
   if (m) return { from: 'lucas', words: m[2], todo: m[1], how: 'todo' };
-  m = t.match(/^(D-\d+): (?:Lucas wrote: "([\s\S]*)"|([\s\S]*))$/);
+  m = t.match(/^(D-\d+): (?:Lucas wrote: "([\s\S]*?)"?$|([\s\S]*))$/);
   if (m) return { from: 'lucas', words: m[2] ?? t, decision: m[1], how: 'decision' };
   return { from: 'lucas', words: t, how: 'pane' };
 }
@@ -119,13 +123,16 @@ export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], deci
   };
   for (const t of ts) {
     const lucas = t.prompts.filter(p => p.source.from === 'lucas');
-    const said = t.says.map(s => s.text).join('\n\n');
+    // orch names the topic of a turn no prefix placed with [topic:<id>] (src/tags.ts); the panel shows the tag, not the text.
+    const raw = t.says.map(s => s.text).join('\n\n');
+    const tag = ref(raw.match(/\[topic:([a-z0-9][a-z0-9-]{0,39})\]/)?.[1]);
+    const said = raw.replace(/[ \t]*\[topic:[a-z0-9][a-z0-9-]{0,39}\]/g, '').trim();
     if (!lucas.length) {
       // A watcher turn still running shows nothing until it ends: it may yet address Lucas.
       if (!t.done) continue;
       const what = t.prompts[0]?.source;
       const label = what?.from === 'routine' ? `routine ${what.name}` : 'watcher';
-      if (said && addressesLucas(t.says.at(-1)!.text)) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, unasked: true });
+      if (said && addressesLucas(t.says.at(-1)!.text)) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, unasked: true, ...(tag ? { topic: tag } : {}) });
       else quiet(t, `${label}: ${said ? cut(firstLine(t.says.at(-1)!.text), 120) : 'nothing to say'}`);
       continue;
     }
@@ -135,7 +142,7 @@ export function talkRows(ts: Turn[], topics: Pick<Topic, 'id' | 'title'>[], deci
       topic = ref(s.topic ?? (s.decision ? decisionTopic(s.decision) : undefined));
       rows.push({ key: `y:${p.off}`, kind: 'you', off: p.off, ts: p.ts, text: s.words, how: s.how, ...(topic ? { topic } : {}), ...(s.decision ? { decision: s.decision } : {}), ...(s.todo ? { todo: s.todo } : {}) });
     }
-    if (said) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, ...(topic ? { topic } : {}) });
+    if (said) rows.push({ key: `o:${t.off}`, kind: 'orch', ts: t.says[0].ts, text: said, ...(topic ?? tag ? { topic: topic ?? tag } : {}) });
   }
   return rows;
 }

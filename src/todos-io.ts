@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyTodo, bare, newTodo, parseSource, parseTodo, renderTodo, showSource, stale, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
+import { applyTodo, bare, live, newTodo, parseSource, parseTodo, renderTodo, showSource, stale, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
 import { loadTopics, lockIn, locked, lockedAsync } from './topics-io.ts';
 
 export const todosDir = (root: string) => join(root, 'todos');
@@ -66,7 +66,7 @@ export async function changeTodoAsync(root: string, id: string, op: TodoOp, now:
 export const todoLog = (verb: string, t: Pick<Todo, 'id' | 'text'>) => `todo ${verb} ${t.id}: ${t.text.length > 120 ? `${t.text.slice(0, 119)}…` : t.text}`;
 
 const USAGE = `usage: orch todo add "<text>" [--topic <id>] [--source D-NN|mail:<id or link>|meeting:<path>|note:<path>|topic:<id>|you] [--due YYYY-MM-DD]
-       orch todo done <T-n> | drop <T-n> | reopen <T-n>
+       orch todo done <T-n> | drop <T-n> | doing <T-n> | reopen <T-n>   (reopen: back to open, from doing too)
        orch todo edit <T-n> [--text "<text>"] [--topic <id>|none] [--due YYYY-MM-DD|none] [--source ...]
                             [--context "<what orch knows>"|none] [--next "<the step it proposes>"|none] [--owner lucas|orch]
        orch todo link <T-n> "<label>" <url|path> | unlink <T-n> <url|path>
@@ -92,7 +92,7 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
   const topic = got.topic;
   if (topic && topic !== 'none' && !loadTopics(root).some(t => t.id === topic && !t.closed)) io.die(`no open topic ${topic} (orch topic list)`);
   if (sub === 'list') {
-    const all = loadTodos(root).filter(t => rest[0] === '--all' || (t.status === 'open' && (rest[0] !== '--bare' || bare(t))))
+    const all = loadTodos(root).filter(t => rest[0] === '--all' || (live(t) && (rest[0] !== '--bare' || bare(t))))
       .sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created));
     if (!all.length) return console.log(rest[0] === '--all' ? 'no to-dos' : rest[0] === '--bare' ? 'every open to-do has context and a next step' : 'no open to-dos');
     for (const t of all) console.log(line(t));
@@ -109,7 +109,7 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
     return console.log(`${r.made ? 'added' : 'already open'} ${line(r.todo)}`);
   }
   const id = rest[0];
-  if (!id || !validTodoId(id) || !['done', 'drop', 'reopen', 'edit', 'link', 'unlink'].includes(sub)) return io.die(USAGE);
+  if (!id || !validTodoId(id) || !['done', 'drop', 'doing', 'reopen', 'edit', 'link', 'unlink'].includes(sub)) return io.die(USAGE);
   // none clears a field.
   const field = (k: 'topic' | 'due' | 'context' | 'next') => got[k] === undefined ? {} : { [k]: got[k] === 'none' ? null : got[k] };
   const op: TodoOp = sub === 'edit'
@@ -117,7 +117,7 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
       ...(source ? { source } : {}), ...(got.owner !== undefined ? { owner: got.owner } : {}) }
     : sub === 'link' ? { op: 'link', label: rest[1] ?? '', url: rest.slice(2).join(' ') }
     : sub === 'unlink' ? { op: 'unlink', url: rest.slice(1).join(' ') }
-    : { op: sub as 'done' | 'drop' | 'reopen' };
+    : { op: sub as 'done' | 'drop' | 'doing' | 'reopen' };
   const next = changeTodo(root, id, op, io.now);
   if (typeof next === 'string') return io.die(`todo ${id}: ${next}`);
   io.log(todoLog(sub, next));

@@ -19,7 +19,8 @@ import { orchPane, parseRoutine, type Routine, type RoutineState } from './routi
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
-import { todoBoard, todoMessage, validTodoId, type TodoRow } from './todos.ts';
+import { live, todoBoard, todoMessage, todoSay, validTodoId, type TodoRow } from './todos.ts';
+import { feedTurns, todoThread, type Turn } from './tags.ts';
 import { addTodoAsync, changeTodoAsync, loadTodos, todoLog } from './todos-io.ts';
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
@@ -44,20 +45,42 @@ function feed(workers: Worker[]): FeedEvent[] {
   const roots = rootsOf();
   const out: FeedEvent[] = [];
   for (const f of files.filter((f, i) => i >= files.length - 2 || f.slice(0, 10) >= since))
-    for (const e of feedFile(f)) if (sids.has(e.sid) || trees.has(e.cwd) || inFolder(e.cwd, roots)) out.push(e);
+    for (const e of feedFile(f)) if (sids.has(e.sid) || trees.has(e.cwd) || inFolder(e.cwd, roots) || (!!orchSid && e.sid === orchSid)) out.push(e);
   return out;
 }
 const rootsOf = () => { try { return [root, realpathSync(root)]; } catch { return [root]; } };
 
+// orch's own turns (src/tags.ts) from the day the oldest open topic or live to-do began, at most TURN_DAYS back: the
+// topics' timelines and the to-dos' threads come from them. Only orch's session counts (its id as herdr shows it), not
+// every session started in this folder: another session's prompts never show as Lucas's or orch's words. Its own cache
+// keeps only those prompts and replies, per day, and lets go of the days that fell out of the window.
+const TURN_DAYS = 14;
+const turnFiles: FeedCache = new Map();
+let turnSid = '';
+const TURN_EVENTS = new Set(['UserPromptSubmit', 'Stop', 'StopFailure']);
+function orchTurns(since: string): Turn[] {
+  const sid = orchSid || process.env.ORCH_SID || '';
+  if (sid !== turnSid) { turnSid = sid; turnFiles.clear(); }
+  if (!sid) return [];
+  const floor = new Date(Date.now() - TURN_DAYS * 864e5).toISOString().slice(0, 10);
+  const from = since > floor ? since : floor;
+  const days = list('feed').filter(f => /^\d{4}-\d\d-\d\d\.jsonl$/.test(f) && f.slice(0, 10) >= from).sort();
+  for (const k of turnFiles.keys()) if (!days.includes(k)) turnFiles.delete(k);
+  return feedTurns(days.flatMap(f => readFeed(turnFiles, f, e => e.sid === sid && TURN_EVENTS.has(e.event), sid)));
+}
+
 // Every session's hook appends to feed/<date>.jsonl many times a minute. Each file is parsed once and then only its
 // new bytes (a partial last line waits for the rest); a file that shrank or was replaced is read again from the start.
-const feedFiles = new Map<string, { ino: number; size: number; rest: Buffer; events: FeedEvent[] }>();
-function feedFile(f: string): FeedEvent[] {
+// keep: which events the cache holds; mark: a string every kept line contains, so the others are never parsed.
+type FeedCache = Map<string, { ino: number; size: number; rest: Buffer; events: FeedEvent[] }>;
+const feedFiles: FeedCache = new Map();
+const feedFile = (f: string) => readFeed(feedFiles, f, () => true);
+function readFeed(cache: FeedCache, f: string, keep: (e: FeedEvent) => boolean, mark = ''): FeedEvent[] {
   const p = join(root, 'feed', f);
   let s: ReturnType<typeof statSync>;
-  try { s = statSync(p); } catch { feedFiles.delete(f); return []; }
-  let c = feedFiles.get(f);
-  if (!c || c.ino !== s.ino || s.size < c.size) feedFiles.set(f, c = { ino: s.ino, size: 0, rest: Buffer.alloc(0), events: [] });
+  try { s = statSync(p); } catch { cache.delete(f); return []; }
+  let c = cache.get(f);
+  if (!c || c.ino !== s.ino || s.size < c.size) cache.set(f, c = { ino: s.ino, size: 0, rest: Buffer.alloc(0), events: [] });
   if (s.size > c.size) {
     const fd = openSync(p, 'r');
     try {
@@ -69,14 +92,15 @@ function feedFile(f: string): FeedEvent[] {
       c.rest = Buffer.from(all.subarray(end));
       const lines = all.subarray(0, end).toString('utf8').split('\n');
       for (const line of lines) {
+        if (mark && !line.includes(mark)) continue;
         try {
           const e = JSON.parse(line);
-          if (e?.sid && e?.event) c.events.push({ ...e, msg: e.msg ?? '', prompt: e.prompt ?? '', cwd: e.cwd ?? '' });
+          if (e?.sid && e?.event) { const ev = { ...e, msg: e.msg ?? '', prompt: e.prompt ?? '', cwd: e.cwd ?? '' }; if (keep(ev)) c.events.push(ev); }
         } catch { /* not an event */ }
       }
     } finally { closeSync(fd); }
   }
-  for (const k of feedFiles.keys()) if (!existsSync(join(root, 'feed', k))) feedFiles.delete(k);
+  for (const k of cache.keys()) if (!existsSync(join(root, 'feed', k))) cache.delete(k);
   return c.events;
 }
 
@@ -182,7 +206,7 @@ function fingerprint(): string {
   // screenshots) and orch's own turns (the quiet events). Other sessions' hooks write there all the time; they don't count.
   const workers = json<Worker[]>('workers.json', []), ev = feed(workers), roots = rootsOf();
   const newest = new Map<string, string>();
-  for (const e of ev) { const k = inFolder(e.cwd, roots) ? `orch:${e.sid}` : e.sid || e.cwd; if ((newest.get(k) ?? '') < e.ts) newest.set(k, e.ts); }
+  for (const e of ev) { const k = inFolder(e.cwd, roots) || e.sid === orchSid ? `orch:${e.sid}` : e.sid || e.cwd; if ((newest.get(k) ?? '') < e.ts) newest.set(k, e.ts); }
   parts.push(JSON.stringify([...newest].sort()));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
@@ -210,8 +234,14 @@ function build() {
     const res = day ? routineResult(r.name, notesByDay[day] ?? '', l.log.split('\n').filter(x => x.startsWith(`- ${day} `)).join('\n')) : undefined;
     return res ? [[r.name, res]] : [];
   }));
-  const topics = loadTopics(root);
-  const signals: Signals = { root, workers: l.workers, items, decisions: l.decisions, log: l.log, routines: state, results, live: livePanes };
+  const topics = loadTopics(root), allTodos = loadTodos(root);
+  // The day before the oldest, so a UTC feed file never misses a local morning.
+  // A file without a readable stamp counts as today, never as a date that breaks the build.
+  const day = (s: string) => /^\d{4}-\d\d-\d\d/.test(s) && !isNaN(Date.parse(`${s.slice(0, 10)}T00:00:00Z`)) ? s.slice(0, 10) : localStamp(now).slice(0, 10);
+  const oldest = [...topics.filter(t => !t.closed).map(t => day(t.opened)), ...allTodos.filter(live).map(t => day(t.created))].sort()[0] ?? day('');
+  const turns = orchTurns(new Date(Date.parse(`${oldest}T00:00:00Z`) - 864e5).toISOString().slice(0, 10));
+  const signals: Signals = { root, workers: l.workers, items, decisions: l.decisions, log: l.log, routines: state, results, live: livePanes,
+    turns, todoTopic: id => allTodos.find(t => t.id === id)?.topic };
   const board = topicBoard(topics, signals);
   const stops = l.feed.filter(e => e.event === 'Stop');
   const views = board.open.map(t => {
@@ -229,12 +259,13 @@ function build() {
   const orchEvents = l.feed.filter(e => inFolder(e.cwd, roots));
   // A to-do whose source file is gone shows its source as a plain label, a local link that is gone is left out. orch:
   // where Lucas's words for orch stand (held, sending, sent, failed).
-  const listed = todoBoard(loadTodos(root), topics, root, now);
+  // thread: the exchange about it, Lucas's messages and orch's replies, newest 12.
+  const listed = todoBoard(allTodos, topics, root, now);
   const local = (u: string) => u.startsWith('/');
   const shape = (r: TodoRow) => {
     const o = outboxView(`todo:${r.id}`);
     return { ...r, ...(r.source.doc && !existsSync(r.source.doc) ? { source: { ...r.source, doc: undefined } } : {}),
-      links: r.links.filter(l => !local(l.url) || existsSync(l.url)), ...(o ? { orch: o } : {}) };
+      links: r.links.filter(l => !local(l.url) || existsSync(l.url)), ...(o ? { orch: o } : {}), thread: todoThread(r.id, turns).slice(-12) };
   };
   const todos = { open: listed.open.map(shape), doneToday: listed.doneToday.map(shape) };
   const todoFiles = [...todos.open, ...todos.doneToday].flatMap(r => [...(r.source.doc ? [r.source.doc] : []), ...r.links.map(l => l.url).filter(local)]);
@@ -673,10 +704,33 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       const t = r.todo, key = `todo:${t.id}`;
       const now = () => loadTodos(root).find(x => x.id === t.id);
       await hold(key, todoMessage(t), () => tellOrch(() => todoMessage(now() ?? t), () =>
-        now()?.status === 'open' ? undefined : `${t.id} is no longer open`), t.text);
+        now() && live(now()!) ? undefined : `${t.id} is no longer open`), t.text);
       return reply(res, 200, { ok: true, id: t.id, sent: outboxView(key) });
     }
-    if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, done, drop or reopen' });
+    // Lucas wrote in an opened to-do: his words wait in the outbox like a topic note, then go to orch with the to-do
+    // named; once orch has them an open to-do is doing. Undo while they wait leaves it as it was.
+    if (a.op === 'say') {
+      if (!validTodoId(String(a.id))) return reply(res, 400, { error: 'id is T-<n>' });
+      const id = String(a.id), words = String(a.text ?? '').trim();
+      if (!words) return reply(res, 400, { error: 'write something first' });
+      const t = loadTodos(root).find(x => x.id === id);
+      if (!t) return reply(res, 404, { error: `no to-do ${id}` });
+      if (!live(t)) return reply(res, 409, { error: `${id} is ${t.status}; reopen it first` });
+      const key = `todo:${id}`, o = outbox.get(key);
+      if (o && (o.phase === 'held' || o.phase === 'sending')) return reply(res, 409, { error: 'a message on this to-do is already on its way' });
+      const now = () => loadTodos(root).find(x => x.id === id);
+      const r = await hold(key, todoSay(t, words), async () => {
+        const sent = await tellOrch(() => todoSay(now() ?? t, words), () => now() && live(now()!) ? undefined : `${id} is no longer open`);
+        if (!sent.ok || now()?.status !== 'open') return sent;
+        const doing = await changeTodoAsync(root, id, { op: 'doing' }, stamp());
+        if (typeof doing === 'string') return { ...sent, warn: `sent to orch, but it did not move to doing: ${doing}` };
+        logLine(todoLog('doing', doing));
+        return sent;
+      }, words);
+      if (r && !r.ok) return reply(res, 502, { error: r.msg });
+      return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
+    }
+    if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, say, done, drop or reopen' });
     if (!validTodoId(String(a.id))) return reply(res, 400, { error: 'id is T-<n>' });
     const r = await changeTodoAsync(root, String(a.id), { op: a.op }, stamp());
     if (typeof r === 'string') return reply(res, /no such/.test(r) ? 404 : 409, { error: `${a.id}: ${r}` });
