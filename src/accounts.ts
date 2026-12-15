@@ -14,6 +14,7 @@ export type AccountsState = {
   fullSaid: number;
   loginSaid: Record<string, string>; // name -> day the login-due line was last said
   errorSaid: Record<string, number>; // error text -> when said
+  missed?: Record<string, number>; // seat -> usage reads failed in a row
 };
 export const EMPTY: AccountsState = { usage: {}, lastSwitch: 0, fullSaid: 0, loginSaid: {}, errorSaid: {} };
 
@@ -104,6 +105,12 @@ export function loginLines(expiries: Record<string, number>, s: AccountsState, n
     said[name] = today;
   }
   return { lines, said };
+}
+
+// A failed usage read counts against its seat; only the second in a row is worth a line (single blips are common at night).
+export function usageMiss(name: string, s: AccountsState): { report: boolean; missed: Record<string, number> } {
+  const n = (s.missed?.[name] ?? 0) + 1;
+  return { report: n >= 2, missed: { ...s.missed, [name]: n } };
 }
 
 // An error line at most once an hour per text, so a broken keychain or endpoint does not flood orch.

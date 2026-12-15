@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { decide, EMPTY, errorLine, GAP_MS, loginLines, loginUrl, parseLogin, parseUsage, pctNow, pollDue, serviceSuffix, statusLines, type Account, type AccountsState, type Usage } from '../src/accounts.ts';
+import { decide, EMPTY, errorLine, GAP_MS, loginLines, loginUrl, parseLogin, parseUsage, pctNow, pollDue, serviceSuffix, statusLines, type Account, type AccountsState, type Usage, usageMiss } from '../src/accounts.ts';
 
 const MIN = 60_000, H = 60 * MIN;
 const now = Date.parse('2026-11-25T12:00:00Z');
@@ -140,4 +140,12 @@ test('loginUrl takes the last authorize link a pane printed', () => {
   const out = 'Opening browser…\nIf the browser didn\'t open, visit:\nhttps://claude.ai/oauth/authorize?a=1\nPaste code here if prompted >\nvisit:\nhttps://claude.ai/oauth/authorize?b=2&login_hint=x%40y\n';
   assert.equal(loginUrl(out), 'https://claude.ai/oauth/authorize?b=2&login_hint=x%40y');
   assert.equal(loginUrl('nothing'), undefined);
+});
+
+test('a single failed usage read stays quiet, the second in a row reports', () => {
+  const a = usageMiss('x', EMPTY);
+  assert.equal(a.report, false);
+  const b = usageMiss('x', { ...EMPTY, missed: a.missed });
+  assert.equal(b.report, true);
+  assert.equal(usageMiss('x', { ...EMPTY, missed: { x: 0 } }).report, false);
 });

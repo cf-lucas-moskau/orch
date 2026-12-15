@@ -16,7 +16,7 @@ import { replay as replayStalls, stallLine, step as stepStall, tick as tickStall
 import { parseDiskFloor } from './dispatch.ts';
 import { afterThin, CHECK_MS, CLONE_SWEEP_MS, cloneLine, logLine, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
 import { capLogs, ownKb, swapGb, sweepChromeClones } from './disk-io.ts';
-import { decide, errorLine, loginLines, pollDue } from './accounts.ts';
+import { decide, errorLine, loginLines, pollDue, usageMiss } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState, readUsage, saveState, swap } from './accounts-io.ts';
 import { buildLimit, building, EMPTY, idleDue, idleLine, mergedNotCleaned, noteDone, prune as pruneDone, unshipped, unshippedDue, waitingWork, type CapacityState } from './capacity.ts';
 
@@ -331,8 +331,8 @@ async function checkAccounts() {
     for (const a of accounts) {
       if (!pollDue(a.name, active, s, Date.now())) continue;
       const r = await readUsage(a, active);
-      if (r.usage) s = { ...s, usage: { ...s.usage, [a.name]: r.usage } };
-      else if (r.error) fail(r.error);
+      if (r.usage) s = { ...s, usage: { ...s.usage, [a.name]: r.usage }, missed: { ...s.missed, [a.name]: 0 } };
+      else if (r.error) { const m = usageMiss(a.name, s); s = { ...s, missed: m.missed }; if (m.report) fail(r.error); }
     }
     const v = decide(accounts, active, s, Date.now());
     if (v.kind === 'switch') {
