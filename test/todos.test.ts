@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { applyTodo, dueLabel, newTodo, parseSource, parseTodo, todoBoard, todoMessage, todoSay, type Todo } from '../src/todos.ts';
+import { applyTodo, boardOrder, dueLabel, moveTodo, newTodo,parseSource, parseTodo, todoBoard, todoMessage, todoSay, type Todo } from '../src/todos.ts';
 
 const todo = (id: string, text: string, extra: Partial<Todo> = {}): Todo =>
   ({ id, text, source: { kind: 'you', ref: '' }, status: 'open', owner: 'lucas', links: [], created: '2026-12-09 10:00', updated: '2026-12-09 10:00', ...extra });
@@ -108,6 +108,64 @@ test('the board: open by due day, overdue first; done today newest first; droppe
     ['today', 'tomorrow', 'overdue, yesterday', 'Mon', '24.12.']);
 });
 
+test('Lucas drags the board into his order; a new to-do still lands where the default puts it', () => {
+  const ids = (ts: Todo[]) => ts.map(t => t.id);
+  const apply = (ts: Todo[], changed: Todo | Todo[] | string) => ts.map(t => (Array.isArray(changed) ? changed : typeof changed === 'object' ? [changed] : []).find(c => c.id === t.id) ?? t);
+  // Every to-do here was created in the same minute: the order must never hang on created.
+  const a = todo('T-1', 'Overdue', { due: '2026-12-08' }), b = todo('T-2', 'Soon', { due: '2026-12-11' });
+  const c = todo('T-3', 'No day'), d = todo('T-4', 'Done one', { status: 'done', closed: NOW });
+  let all = [a, b, c, d];
+  assert.deepEqual(ids(boardOrder(all)), ['T-1', 'T-2', 'T-3'], 'unranked: by due day, done ones off the board');
+
+  const moved = moveTodo(all, 'T-3', 'T-1') as Todo[];
+  assert.deepEqual(moved.map(t => [t.id, t.rank]), [['T-3', 1], ['T-1', 2], ['T-2', 3]]);
+  assert.equal(moved[0].updated, c.updated, 'a move never touches updated');
+  all = apply(all, moved);
+  assert.deepEqual(ids(boardOrder(all)), ['T-3', 'T-1', 'T-2']);
+  assert.deepEqual(ids(todoBoard(all, [], '/orch', new Date(2026, 11, 10, 9)).open), ['T-3', 'T-1', 'T-2'], 'the cockpit shows the dragged order');
+
+  const redated = applyTodo(all.find(t => t.id === 'T-2')!, { op: 'edit', due: '2026-12-01' }, NOW) as Todo;
+  assert.equal(redated.rank, undefined, 'a new due day gives up the dragged place');
+  assert.deepEqual(ids(boardOrder(apply(all, redated))), ['T-2', 'T-3', 'T-1'], 'so a to-do dated earlier after a drag climbs by its day');
+  assert.equal((applyTodo(all.find(t => t.id === 'T-3')!, { op: 'edit', due: null, context: 'x' }, NOW) as Todo).rank, 1, 'clearing a day it never had keeps the place');
+  assert.equal((applyTodo(all.find(t => t.id === 'T-1')!, { op: 'edit', due: '2026-12-08' }, NOW) as Todo).rank, 2, 'the same day again keeps the place');
+
+  all = apply(all, moveTodo(all, 'T-3', null));
+  assert.deepEqual(ids(boardOrder(all)), ['T-1', 'T-2', 'T-3'], 'before null: to the end');
+  for (let i = 0; i < 20; i++) all = apply(all, moveTodo(all, i % 2 ? 'T-3' : 'T-2', i % 2 ? 'T-2' : 'T-3'));
+  assert.deepEqual(ids(boardOrder(all)), ['T-1', 'T-3', 'T-2'], 'twenty swaps of two neighbours end where the last put them');
+  assert.deepEqual(moveTodo(all, 'T-3', 'T-2'), [], 'already there: nothing to save');
+  assert.deepEqual(moveTodo(all, 'T-2', 'T-2'), []);
+  all = apply(all, moveTodo(all, 'T-2', 'T-3'));
+
+  const late = todo('T-5', 'Due today', { due: '2026-12-10', created: '2026-12-10 08:00' });
+  const plain = todo('T-6', 'Typed just now', { created: '2026-12-10 08:30' });
+  assert.deepEqual(ids(boardOrder([...all, late, plain])), ['T-1', 'T-5', 'T-2', 'T-3', 'T-6'],
+    'new ones take their default place: a due day among the dated, an undated one at the end');
+
+  const working = todo('T-7', 'Doing', { status: 'doing' });
+  const withDoing = [...all, working];
+  assert.deepEqual(ids(boardOrder(withDoing)), ['T-7', 'T-1', 'T-2', 'T-3']);
+  const above = apply(withDoing, moveTodo(withDoing, 'T-3', 'T-7'));
+  assert.deepEqual(ids(boardOrder(above)), ['T-7', 'T-3', 'T-1', 'T-2'], 'an open one dropped above a doing one goes first after the doing ones');
+  assert.deepEqual(moveTodo(above, 'T-3', 'T-7'), [], 'the first open one dropped above the doing ones stays put');
+  assert.deepEqual(ids(boardOrder([todo('T-8', 'Doing, ranked last', { status: 'doing', rank: 9 }), todo('T-9', 'Open, ranked first', { rank: 1 })])), ['T-8', 'T-9'],
+    'a doing one stays on top whatever its rank');
+  const doing = applyTodo(all.find(t => t.id === 'T-3')!, { op: 'doing' }, NOW) as Todo;
+  assert.equal(doing.rank, undefined, 'turning doing gives up the dragged place');
+  assert.deepEqual(ids(boardOrder(apply(all, doing))), ['T-3', 'T-1', 'T-2'], 'so it goes up with the doing ones');
+
+  const ranked = all.find(t => t.id === 'T-3')!, ticked = applyTodo(ranked, { op: 'done' }, NOW) as Todo;
+  assert.equal((applyTodo(ticked, { op: 'reopen' }, '2026-12-10 18:00', [ticked]) as Todo).rank, ranked.rank, 'Undo the same day gets the place back');
+  assert.equal((applyTodo(ticked, { op: 'reopen' }, '2026-12-20 09:00', [ticked]) as Todo).rank, undefined, 'reopened days later: the default place');
+
+  assert.equal(moveTodo(all, 'T-4', 'T-1'), 'T-4 is closed');
+  assert.equal(moveTodo(all, 'T-9', null), 'no such to-do');
+  assert.equal(moveTodo(all, 'T-1', 'T-4'), 'T-4 is not on the board');
+  assert.equal(parseTodo(JSON.stringify({ ...a, rank: 2 }))?.rank, 2);
+  assert.equal(parseTodo(JSON.stringify({ ...a, rank: 'x' }))?.rank, undefined, 'a rank that is no number is ignored');
+});
+
 const orch = (dir: string, ...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
   { encoding: 'utf8', env: { ...process.env, ORCH_DIR: dir } });
 
@@ -153,6 +211,25 @@ test('orch todo adds once, ticks, drops, reopens and edits, logging each change'
       'todo add T-3: Sign the form', 'todo edit T-2: Reply to Pia about the date', 'todo link T-2: Reply to Pia about the date', 'todo edit T-3: Sign the form', 'todo edit T-3: Sign the form', 'todo edit T-3: Sign the form']);
     writeFileSync(join(dir, 'todos', 'T-4.json'), '{');
     assert.match(orch(dir, 'add', 'Next').stdout, /^added T-5 /, 'a broken file keeps its id');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('orch todo move puts a to-do before another or at the end, saves the ranks, logs it, and list follows', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-todo-move-'));
+  try {
+    for (const t of ['One', 'Two', 'Three']) assert.equal(orch(dir, 'add', t).status, 0);
+    const listed = () => orch(dir, 'list').stdout.split('\n').filter(Boolean).map(l => l.split(' ')[0]);
+    assert.deepEqual(listed(), ['T-1', 'T-2', 'T-3']);
+    assert.match(orch(dir, 'move', 'T-3', 'before', 'T-1').stdout, /^moved T-3 +open +Three/);
+    assert.deepEqual(listed(), ['T-3', 'T-1', 'T-2']);
+    assert.equal(orch(dir, 'move', 'T-3', 'end').status, 0);
+    assert.deepEqual(listed(), ['T-1', 'T-2', 'T-3']);
+    assert.deepEqual(['T-1', 'T-2', 'T-3'].map(id => typeof JSON.parse(readFileSync(join(dir, 'todos', `${id}.json`), 'utf8')).rank), ['number', 'number', 'number'], 'every live one gets its place');
+    assert.match(orch(dir, 'move', 'T-3', 'end').stdout, /^already there T-3 /, 'a move to where it is changes nothing and logs nothing');
+    assert.match(orch(dir, 'move', 'T-1', 'before', 'T-9').stderr, /todo T-1: T-9 is not on the board/);
+    assert.match(orch(dir, 'move', 'T-1').stderr, /usage: orch todo/);
+    assert.deepEqual(readFileSync(join(dir, 'log.md'), 'utf8').split('\n').filter(l => l.includes('move')).map(l => l.replace(/^- \S+ \S+ /, '')),
+      ['todo move T-3: Three', 'todo move T-3: Three']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

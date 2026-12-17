@@ -21,7 +21,7 @@ import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Sign
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
 import { live, todoBoard, todoMessage, todoSay, validTodoId, type TodoRow } from './todos.ts';
 import { feedTurns, todoThread, type Turn } from './tags.ts';
-import { addTodoAsync, changeTodoAsync, loadTodos, todoLog } from './todos-io.ts';
+import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from './todos-io.ts';
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
 import { parseCap } from './dispatch.ts';
@@ -692,7 +692,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   // Ticked, dropped or reopened: written and logged, as `orch todo` does; orch is not interrupted for those.
   if (req.method === 'POST' && url.pathname === '/api/todo') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
-    let a: { op?: string; id?: string; text?: string };
+    let a: { op?: string; id?: string; text?: string; before?: string | null };
     try { a = JSON.parse(await body(req)); } catch { return reply(res, 400, { error: 'bad body' }); }
     if (a.op === 'add') {
       const r = await addTodoAsync(root, { text: String(a.text ?? '') }, stamp());
@@ -730,7 +730,16 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       if (r && !r.ok) return reply(res, 502, { error: r.msg });
       return reply(res, r ? 200 : 202, { ok: true, ...outboxView(key) });
     }
-    if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, say, done, drop or reopen' });
+    // Dragged on the board: before another to-do, or to the end (before null).
+    if (a.op === 'move') {
+      const before = a.before === null || a.before === undefined ? null : String(a.before);
+      if (!validTodoId(String(a.id)) || (before !== null && !validTodoId(before))) return reply(res, 400, { error: 'id and before are T-<n>' });
+      const r = await moveTodoAsync(root, String(a.id), before);
+      if (typeof r === 'string') return reply(res, /no such/.test(r) ? 404 : 409, { error: `${a.id}: ${r}` });
+      if (r.moved) logLine(todoLog('move', r.todo));
+      return reply(res, 200, { ok: true });
+    }
+    if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, say, move, done, drop or reopen' });
     if (!validTodoId(String(a.id))) return reply(res, 400, { error: 'id is T-<n>' });
     const r = await changeTodoAsync(root, String(a.id), { op: a.op }, stamp());
     if (typeof r === 'string') return reply(res, /no such/.test(r) ? 404 : 409, { error: `${a.id}: ${r}` });
