@@ -3,7 +3,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyTodo, bare, live, newTodo, parseSource, parseTodo, renderTodo, showSource, stale, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
+import { applyTodo, bare, boardOrder, live, moveTodo, newTodo, parseSource, parseTodo, renderTodo, showSource, stale, validTodoId, type NewTodo, type Todo, type TodoOp } from './todos.ts';
 import { loadTopics, lockIn, locked, lockedAsync } from './topics-io.ts';
 
 export const todosDir = (root: string) => join(root, 'todos');
@@ -62,6 +62,18 @@ export async function changeTodoAsync(root: string, id: string, op: TodoOp, now:
   try { return await lockedAsync(listLock(root), LIST, change(root, id, op, now)); } catch (e) { return (e as Error).message; }
 }
 
+// Dragged on the board: the to-do comes back with every rank the move changed saved.
+const move = (root: string, id: string, before: string | null) => (): Todo | string => {
+  const all = archive(root, loadTodos(root)), r = moveTodo(all, id, before);
+  if (typeof r === 'string') return r;
+  for (const t of r) save(root, t);
+  return all.find(t => t.id === id)!;
+};
+export const moveTodoTo = (root: string, id: string, before: string | null) => locked(listLock(root), LIST, move(root, id, before));
+export async function moveTodoAsync(root: string, id: string, before: string | null): Promise<Todo | string> {
+  try { return await lockedAsync(listLock(root), LIST, move(root, id, before)); } catch (e) { return (e as Error).message; }
+}
+
 // The log line for a change: "todo done T-3: Send Andreas the questions".
 export const todoLog = (verb: string, t: Pick<Todo, 'id' | 'text'>) => `todo ${verb} ${t.id}: ${t.text.length > 120 ? `${t.text.slice(0, 119)}…` : t.text}`;
 
@@ -70,8 +82,9 @@ const USAGE = `usage: orch todo add "<text>" [--topic <id>] [--source D-NN|mail:
        orch todo edit <T-n> [--text "<text>"] [--topic <id>|none] [--due YYYY-MM-DD|none] [--source ...]
                             [--context "<what orch knows>"|none] [--next "<the step it proposes>"|none] [--owner lucas|orch]
        orch todo link <T-n> "<label>" <url|path> | unlink <T-n> <url|path>
+       orch todo move <T-n> before <T-m> | end   (the board's order, as Lucas drags it on the cockpit)
        orch todo show <T-n>
-       orch todo list [--all|--bare]   (--bare: open ones missing context or a next step, still to enrich)`;
+       orch todo list [--all|--bare]   (in the board's order; --bare: open ones missing context or a next step, still to enrich)`;
 
 function flags(args: string[], known: string[]) {
   const rest: string[] = [], got: Record<string, string> = {};
@@ -92,8 +105,9 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
   const topic = got.topic;
   if (topic && topic !== 'none' && !loadTopics(root).some(t => t.id === topic && !t.closed)) io.die(`no open topic ${topic} (orch topic list)`);
   if (sub === 'list') {
-    const all = loadTodos(root).filter(t => rest[0] === '--all' || (live(t) && (rest[0] !== '--bare' || bare(t))))
-      .sort((a, b) => (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created));
+    const todos = loadTodos(root);
+    const all = [...boardOrder(todos), ...todos.filter(t => !live(t)).sort((a, b) => a.created.localeCompare(b.created))]
+      .filter(t => rest[0] === '--all' || (live(t) && (rest[0] !== '--bare' || bare(t))));
     if (!all.length) return console.log(rest[0] === '--all' ? 'no to-dos' : rest[0] === '--bare' ? 'every open to-do has context and a next step' : 'no open to-dos');
     for (const t of all) console.log(line(t));
     return;
@@ -109,6 +123,12 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
     return console.log(`${r.made ? 'added' : 'already open'} ${line(r.todo)}`);
   }
   const id = rest[0];
+  if (sub === 'move' && id && validTodoId(id) && (rest[1] === 'end' || (rest[1] === 'before' && validTodoId(rest[2] ?? '')))) {
+    const t = moveTodoTo(root, id, rest[1] === 'end' ? null : rest[2]);
+    if (typeof t === 'string') return io.die(`todo ${id}: ${t}`);
+    io.log(todoLog('move', t));
+    return console.log(`moved ${line(t)}`);
+  }
   if (!id || !validTodoId(id) || !['done', 'drop', 'doing', 'reopen', 'edit', 'link', 'unlink'].includes(sub)) return io.die(USAGE);
   // none clears a field.
   const field = (k: 'topic' | 'due' | 'context' | 'next') => got[k] === undefined ? {} : { [k]: got[k] === 'none' ? null : got[k] };

@@ -118,11 +118,17 @@ details.full pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.
 
 /* Your to-dos */
 .todos { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
-.todo { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 36px; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); transition: opacity .25s; }
+.todo { display: grid; grid-template-columns: 14px 28px minmax(0, 1fr) auto 36px; gap: 4px 12px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); transition: opacity .25s; }
 .todo .tt { font-size: 15px; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .todo .tm { display: flex; align-items: center; gap: 8px; justify-content: flex-end; min-width: 0; font-size: 12px; color: var(--dim); }
 .todo .x { opacity: .55; } .todo:hover .x, .todo .x:focus-visible { opacity: 1; }
 .todo.going { opacity: .35; pointer-events: none; }
+.tgrip { position: relative; width: 14px; height: 36px; padding: 0; border: 0; background: none; color: var(--dim); opacity: .4; cursor: grab; touch-action: none; display: flex; align-items: center; justify-content: center; }
+.tgrip::before { content: ''; position: absolute; inset: -4px -10px -4px -12px; }
+.todo:hover .tgrip, .tgrip:focus-visible { opacity: 1; }
+.todo.lifted { position: relative; z-index: 5; background: var(--well); box-shadow: 0 6px 20px rgba(0,0,0,.45); border-radius: 6px; transition: none; }
+.todo.lifted .tgrip { cursor: grabbing; opacity: 1; color: var(--ink); }
+body.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
 .tick { width: 28px; height: 36px; padding: 0; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--dim); }
 .tick span { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--muted); display: flex; align-items: center; justify-content: center; transition: border-color .15s, background .15s; }
 .tick svg { opacity: 0; transition: opacity .15s; }
@@ -134,7 +140,7 @@ button.tchip:hover { background: #2E2C27; color: var(--ink); }
 a.tsrc { color: var(--link); text-decoration: none; } a.tsrc:hover { text-decoration: underline; }
 .tdue { font-family: var(--mono); white-space: nowrap; }
 .tdue.soon { color: var(--ink); } .tdue.late { color: var(--amber); }
-.tadd { display: flex; align-items: center; gap: 12px; padding: 4px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.tadd { display: flex; align-items: center; gap: 12px; padding: 4px 0 4px 26px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .tadd + .todos { border-top: 0; }
 .tadd .plus { width: 28px; text-align: center; color: var(--amber); font-size: 20px; line-height: 1; }
 .tadd input { flex: 1; min-width: 0; min-height: 44px; border: 0; background: transparent; color: var(--ink); font: 15px Inter, system-ui, sans-serif; outline: none; }
@@ -147,12 +153,12 @@ a.tsrc { color: var(--link); text-decoration: none; } a.tsrc:hover { text-decora
 .todo .tt.fold i { font-style: normal; color: var(--dim); flex-shrink: 0; transition: transform .15s; }
 .todo.open .tt.fold i { transform: rotate(90deg); }
 .todo .tt.fold:hover i { color: var(--ink); }
-.tfail { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto 36px; gap: 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--body); }
-.tfail .t { grid-column: 2; overflow-wrap: anywhere; } .tfail b { color: var(--err); font-weight: 600; }
+.tfail { display: grid; grid-template-columns: 14px 28px minmax(0, 1fr) auto 36px; gap: 12px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--line); font-size: 14px; color: var(--body); }
+.tfail .t { grid-column: 3; overflow-wrap: anywhere; } .tfail b { color: var(--err); font-weight: 600; }
 .tfail button { min-height: 36px; padding: 0 10px; font-size: 13px; }
 .tstate { white-space: nowrap; color: var(--dim); } .tstate.err { color: var(--err); }
 .tstate.orch { color: var(--blue); }
-.tfold { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; font-size: 13px; color: var(--body); max-width: 760px; }
+.tfold { grid-column: 3 / -1; display: flex; flex-direction: column; gap: 6px; padding: 0 0 10px; font-size: 13px; color: var(--body); max-width: 760px; }
 .tfold .tnext { color: var(--ink); } .tfold .tnext b { color: var(--amber); font-weight: 600; margin-right: 6px; }
 .tfold .tlinks { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .tfold .tlinks a { color: var(--link); text-decoration: none; } .tfold .tlinks a:hover { text-decoration: underline; }
@@ -372,12 +378,14 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
   .opts .opt { flex: 1 1 140px; min-height: 48px; font-size: 15px; }
   .later { flex: 0 0 auto; }
   .row, .done { grid-template-columns: 8px 56px minmax(0, 1fr) auto; gap: 10px; padding: 14px 0; }
-  .todo { grid-template-columns: 28px minmax(0, 1fr) 36px; gap: 2px 10px; padding: 8px 0; }
-  .todo .tick { grid-row: 1 / span 2; align-self: start; }
-  .todo .tt { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; padding-top: 7px; }
-  .todo .tm { grid-column: 2; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; }
+  .todo { grid-template-columns: 14px 28px minmax(0, 1fr) 36px; gap: 2px 10px; padding: 8px 0; }
+  .todo .tgrip { grid-column: 1; grid-row: 1 / span 2; align-self: start; opacity: .6; }
+  .todo .tick { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
+  .todo .tt { grid-column: 3; grid-row: 1; white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; padding-top: 7px; }
+  .todo .tm { grid-column: 3; grid-row: 2; justify-content: flex-start; flex-wrap: wrap; }
   .todo .tm:empty { display: none; }
-  .todo .x { grid-column: 3; grid-row: 1; opacity: 1; }
+  .todo .x { grid-column: 4; grid-row: 1; opacity: 1; }
+  .tadd { padding-left: 24px; }
   .todo .tm { gap: 6px; row-gap: 4px; }
   .todo .tt.fold span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .todo .tdue { order: -1; }
@@ -514,6 +522,8 @@ const S = {
   todoGoing: new Set(), todoOpen: new Set(), doneOpen: false, failed: JSON.parse(localStorage.getItem('orch.failedTodos') || '[]'),
   // todoSay: a message from an opened to-do on its way to the server, or refused. todoMin: the board folded away.
   todoSay: {}, todoMin: localStorage.getItem('orch.todosMin') === '1',
+  // todoOrder: the board's ids as this page last moved them, until the server has every move.
+  todoOrder: null,
 };
 const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
@@ -784,6 +794,7 @@ function later(key) {
 // add writes the list on the server at once and logs it; Undo in the toast reopens.
 const CHECK = '<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 5.2 4 7.5 8.5 2.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path></svg>';
 const CROSS = '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg>';
+const GRIP = '<svg width="8" height="14" viewBox="0 0 8 14" aria-hidden="true" fill="currentColor"><circle cx="2" cy="2" r="1.3"/><circle cx="6" cy="2" r="1.3"/><circle cx="2" cy="7" r="1.3"/><circle cx="6" cy="7" r="1.3"/><circle cx="2" cy="12" r="1.3"/><circle cx="6" cy="12" r="1.3"/></svg>';
 const KIND_WORD = { topic: 'topic', decision: 'decision', meeting: 'meeting', mail: 'mail', note: 'note' };
 function todoRow(r, done) {
   const s = r.source, from = `From the ${KIND_WORD[s.kind] ?? s.kind}: ${s.label}`;
@@ -807,6 +818,7 @@ function todoRow(r, done) {
     ? `<button class="tt fold" data-tfold="${esc(r.id)}" aria-expanded="${open}" title="${esc(r.text)}"><span>${esc(r.text)}</span><i aria-hidden="true">›</i></button>`
     : `<span class="tt" title="${esc(r.text)}">${esc(r.text)}</span>`;
   return `<div class="todo${S.todoGoing.has(r.id) ? ' going' : ''}${open ? ' open' : ''}">
+    ${done ? '<span></span>' : `<button class="tgrip" data-tgrip="${esc(r.id)}" aria-label="Move: ${esc(r.text)}" title="Drag to reorder, or arrow keys up and down">${GRIP}</button>`}
     <button class="tick${done ? ' on' : ''}" ${done ? 'data-treopen' : 'data-tdone'}="${esc(r.id)}" aria-label="${done ? 'Not done after all' : 'Done'}: ${esc(r.text)}"><span>${CHECK}</span></button>
     ${text}
     <span class="tm">${meta}</span>
@@ -853,7 +865,8 @@ function renderTodos() {
   const t = S.data.todos ?? { open: [], doneToday: [] };
   // Unfolded rows that left the board are forgotten.
   for (const id of S.todoOpen) if (![...t.open, ...t.doneToday].some(r => r.id === id)) S.todoOpen.delete(id);
-  patchList($('todos'), t.open.length ? t.open.map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id), S.todoSay[r.id]]), html: todoRow(r, false) }))
+  // A row being dragged stays where the pointer has it; a move on its way to the server shows its order meanwhile.
+  if (!drag?.on) patchList($('todos'), t.open.length ? todoOrder().map(id => t.open.find(r => r.id === id)).map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id), S.todoSay[r.id]]), html: todoRow(r, false) }))
     : [{ key: '-empty', sig: 'empty', html: '<div class="empty">Nothing on your desk. orch adds what only you can do; write your own above.</div>' }]);
   const late = t.open.filter(r => r.due?.late).length, doing = t.open.filter(r => r.status === 'doing').length;
   patchHtml($('todoNote'), `${t.open.length}|${late}|${doing}`, t.open.length ? `${t.open.length} open${doing ? ` · ${doing} doing` : ''}${late ? ` · <span style="color:var(--amber)">${late} overdue</span>` : ''}` : '');
@@ -919,6 +932,76 @@ async function todoUndo(id) {
   } catch (e) { toast(`Not undone: ${e.message}`); }
   load(true);
 }
+// Reordering: the grip on a row drags it (mouse, pen or finger, through pointer events), arrow keys on the grip move it
+// one place. The new order shows at once (S.todoOrder) and goes to the server as "before the next one"; moves go one
+// after another, and the board takes the server's order again once the last one is written.
+let drag = null, moves = Promise.resolve(), moving = 0;
+function todoOrder() {
+  const ids = S.data.todos.open.map(r => r.id);
+  if (!S.todoOrder) return ids;
+  return [...S.todoOrder.filter(id => ids.includes(id)), ...ids.filter(id => !S.todoOrder.includes(id))];
+}
+function todoMove(id, order) {
+  const before = order[order.indexOf(id) + 1] ?? null;
+  S.todoOrder = order; moving++; render();
+  moves = moves.then(async () => {
+    try { await post('/api/todo', { op: 'move', id, before }); }
+    catch (e) { toast(`Not moved: ${e.message}`); }
+    if (--moving === 0) { S.todoOrder = null; await load(true); }
+  });
+}
+function todoStep(id, d) {
+  const order = todoOrder(), i = order.indexOf(id), j = i + d;
+  if (i < 0 || j < 0 || j >= order.length) return;
+  order.splice(i, 1); order.splice(j, 0, id);
+  todoMove(id, order);
+  document.querySelector(`[data-tgrip="${CSS.escape(id)}"]`)?.focus();
+}
+const rowsOf = box => [...box.children].filter(el => el.dataset.key && !el.dataset.key.startsWith('-'));
+document.addEventListener('pointerdown', e => {
+  const g = e.target.closest?.('[data-tgrip]');
+  if (!g || e.button > 0 || drag) return;
+  e.preventDefault();
+  g.setPointerCapture(e.pointerId);
+  drag = { id: g.dataset.tgrip, row: g.closest('.todo'), grip: g, y0: e.clientY + scrollY, on: false };
+});
+document.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const y = e.clientY + scrollY;
+  if (!drag.on) {
+    if (Math.abs(y - drag.y0) < 4) return;
+    drag.on = true; drag.row.classList.add('lifted'); document.body.classList.add('dragging');
+  }
+  const box = drag.row.parentElement, mid = el => el.getBoundingClientRect().top + el.offsetHeight / 2;
+  const top = drag.row.offsetTop;
+  drag.row.style.transform = '';
+  for (let p = drag.row.previousElementSibling; p && rowsOf(box).includes(p) && e.clientY < mid(p); p = drag.row.previousElementSibling) box.insertBefore(drag.row, p);
+  for (let n = drag.row.nextElementSibling; n && rowsOf(box).includes(n) && e.clientY > mid(n); n = drag.row.nextElementSibling) box.insertBefore(n, drag.row);
+  drag.y0 += drag.row.offsetTop - top;
+  drag.row.style.transform = `translateY(${y - drag.y0}px)`;
+  // Near the window's edge the page scrolls, so a long list can be reordered on a phone.
+  const edge = e.clientY < 60 ? -12 : e.clientY > innerHeight - 60 ? 12 : 0;
+  if (edge) scrollBy(0, edge);
+});
+function endDrag(commit) {
+  if (!drag) return;
+  const { id, row, on } = drag;
+  row.classList.remove('lifted'); row.style.transform = ''; document.body.classList.remove('dragging');
+  drag = null;
+  if (!on) return;
+  const order = rowsOf(row.parentElement).map(el => el.dataset.key);
+  if (commit && order.join() !== todoOrder().join()) todoMove(id, order); else render();
+}
+document.addEventListener('pointerup', () => endDrag(true));
+document.addEventListener('pointercancel', () => endDrag(false));
+document.addEventListener('keydown', e => {
+  if (drag && e.key === 'Escape') { e.stopImmediatePropagation(); return endDrag(false); }
+  const g = e.target.closest?.('[data-tgrip]');
+  if (!g || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  todoStep(g.dataset.tgrip, e.key === 'ArrowUp' ? -1 : 1);
+});
+
 // Folds the whole board away, or opens it; this browser remembers.
 function todoFold(min = !S.todoMin) {
   S.todoMin = min; localStorage.setItem('orch.todosMin', min ? '1' : '0'); render();

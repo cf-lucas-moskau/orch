@@ -8,6 +8,7 @@ import { basename, join } from 'node:path';
 import { buildQueue, checkAnswer, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
 import type { Idea } from '../src/ideas.ts';
+import { openBrowser } from './fixtures/browser.ts';
 
 const decision = (id: string, status: string, opened: string, extra = '') => ({ id, md: `# ${id}: Push the fix?
 
@@ -542,6 +543,70 @@ test('to-dos on the cockpit: orch\'s and the page\'s show by due day, tick, drop
     'todo edit T-3: Book the train', 'todo link T-3: Book the train',
     'todo done T-1: Write the questions for Andreas', 'todo drop T-2: Answer Pia', 'todo reopen T-1: Write the questions for Andreas']);
   assert.equal(p.prompts().split('\n').filter(Boolean).length, 1, 'ticks, drops and reopens never interrupt orch');
+});
+
+test('to-dos reorder by dragging: mouse, finger and arrow keys; the order is written, logged, kept over a reload and a poll mid-drag', async t => {
+  const p = await page(t);
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  for (const text of ['One', 'Two', 'Three', 'Four']) assert.equal(cli('add', text).status, 0);
+  const todo = (body: unknown) => fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+  assert.equal((await todo({ op: 'move', id: 'T-1', before: '../x' })).status, 400);
+  assert.equal((await todo({ op: 'move', id: 'T-9', before: null })).status, 404);
+  assert.equal((await todo({ op: 'move', id: 'T-1', before: 'T-8' })).status, 409);
+
+  const b = await openBrowser(p.base);
+  if (!b) return t.skip('no Chromium on this machine');
+  t.after(() => b.close());
+  const server = async () => (await (await fetch(`${p.base}/api/cockpit`)).json()).todos.open.map((r: { id: string }) => r.id).join();
+  const shown = () => b.evaluate<string>(`[...document.querySelectorAll('#todos [data-key]')].map(e => e.dataset.key).join()`);
+  const serverIs = async (want: string, what: string) => {
+    for (let end = Date.now() + 5000; await server() !== want;) { if (Date.now() > end) assert.fail(`${what}: server has ${await server()}, wants ${want}`); await new Promise(r => setTimeout(r, 100)); }
+  };
+  const grip = (id: string) => b.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-tgrip="${id}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const mouse = (type: string, x: number, y: number) => b.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+  const steps = async (from: { x: number; y: number }, toY: number, move: (y: number) => Promise<unknown>) => {
+    for (let i = 1; i <= 8; i++) { await move(from.y + (toY - from.y) * i / 8); await new Promise(r => setTimeout(r, 16)); }
+  };
+  const onScreen = () => b.evaluate(`document.getElementById('todos').scrollIntoView({ block: 'center' })`);
+  await b.until(`document.querySelectorAll('#todos [data-tgrip]').length === 4`, 'four rows');
+  assert.equal(await shown(), 'T-1,T-2,T-3,T-4');
+  await onScreen();
+
+  const four = await grip('T-4'), one = await grip('T-1');
+  await mouse('mousePressed', four.x, four.y);
+  await steps(four, one.y - 12, y => mouse('mouseMoved', four.x, y));
+  assert.equal(await shown(), 'T-4,T-1,T-2,T-3', 'the other rows make room while it moves');
+  assert.equal(cli('edit', 'T-3', '--text', 'Three, edited').status, 0);
+  await new Promise(r => setTimeout(r, 5600));
+  assert.equal(await shown(), 'T-4,T-1,T-2,T-3', 'a poll mid-drag never puts the row back');
+  assert.equal(await b.evaluate(`!!document.querySelector('.todo.lifted [data-tgrip="T-4"]')`), true, 'and it stays lifted under the pointer');
+  await mouse('mouseReleased', four.x, one.y - 12);
+  await serverIs('T-4,T-1,T-2,T-3', 'mouse drag');
+  await b.until(`document.querySelector('[data-key="T-3"]').textContent.includes('Three, edited')`, 'the edit made mid-drag shows once it is dropped');
+  assert.equal(await shown(), 'T-4,T-1,T-2,T-3', 'the next refresh keeps the new order');
+  await b.reload();
+  await b.until(`document.querySelectorAll('#todos [data-tgrip]').length === 4`, 'rows after the reload');
+  assert.equal(await shown(), 'T-4,T-1,T-2,T-3', 'kept over a reload');
+
+  await onScreen();
+  await b.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  const first = await grip('T-1'), last = await grip('T-3');
+  const touch = (type: string, y: number) => b.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x: first.x, y }] });
+  await touch('touchStart', first.y);
+  await steps(first, last.y + 14, y => touch('touchMove', y));
+  await touch('touchEnd', last.y + 14);
+  await serverIs('T-4,T-2,T-3,T-1', 'finger drag to the end');
+
+  await b.evaluate(`document.querySelector('[data-tgrip="T-2"]').focus()`);
+  await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
+  await serverIs('T-2,T-4,T-3,T-1', 'arrow up');
+  assert.equal(await b.evaluate(`document.activeElement?.dataset.tgrip`), 'T-2', 'the grip keeps focus for the next key');
+  assert.equal(await shown(), 'T-2,T-4,T-3,T-1');
+
+  assert.match(cli('list').stdout, /^T-2 .*\nT-4 .*\nT-3 .*\nT-1 /, 'orch reads the same order');
+  const log = readFileSync(join(p.dir, 'log.md'), 'utf8').split('\n').filter(l => l.includes('todo move')).map(l => l.replace(/^- \S+ \S+ /, ''));
+  assert.deepEqual(log, ['todo move T-4: Four', 'todo move T-1: One', 'todo move T-2: Two']);
 });
 
 test('an opened to-do writes to orch: it goes as his words with the to-do named, the to-do is doing, and orch\'s reply shows on it and its topic', async t => {
