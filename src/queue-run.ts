@@ -736,7 +736,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
       if (!validTodoId(String(a.id)) || (before !== null && !validTodoId(before))) return reply(res, 400, { error: 'id and before are T-<n>' });
       const r = await moveTodoAsync(root, String(a.id), before);
       if (typeof r === 'string') return reply(res, /no such/.test(r) ? 404 : 409, { error: `${a.id}: ${r}` });
-      logLine(todoLog('move', r));
+      if (r.moved) logLine(todoLog('move', r.todo));
       return reply(res, 200, { ok: true });
     }
     if (a.op !== 'done' && a.op !== 'drop' && a.op !== 'reopen') return reply(res, 400, { error: 'op is add, say, move, done, drop or reopen' });

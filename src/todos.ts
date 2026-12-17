@@ -118,8 +118,9 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
       if (t.status === 'doing') return { ...t, status: 'open', updated: now };
       const dup = sameAs(all, t.text, t.id);
       if (dup) return `${dup.id} is open and says the same`;
-      const { closed: _, ...open } = t;
-      return { ...open, status: 'open', updated: now };
+      // Undo the same day gets the dragged place back; a to-do reopened later goes where the default puts it.
+      const { closed: _, rank, ...open } = t;
+      return { ...open, ...(rank !== undefined && t.closed?.slice(0, 10) === now.slice(0, 10) ? { rank } : {}), status: 'open', updated: now };
     }
     case 'edit': {
       const next: Todo = { ...t, updated: now };
@@ -131,6 +132,8 @@ export function applyTodo(t: Todo, o: TodoOp, now: string, all: Todo[] = []): To
         if (dup) return `${dup.id} is open and says the same`;
         next.text = text;
       }
+      // A new due day (or none) gives up the dragged place, so the to-do sorts by its day again.
+      if (o.due !== undefined && (o.due ?? undefined) !== t.due) delete next.rank;
       if (o.due === null) delete next.due;
       else if (o.due !== undefined) { if (!isDay(o.due)) return `${o.due}: a due date is YYYY-MM-DD`; next.due = o.due; }
       if (o.topic === null) delete next.topic;
@@ -197,17 +200,20 @@ function sourceRow(s: Source, root: string, topics: { id: string; title: string 
 
 // The live to-dos as the board lists them. By default doing ones first, then open ones, each by due day (overdue first,
 // then soonest, then those without a day), oldest first inside each. The ones Lucas dragged (with a rank) keep his
-// order among themselves in the places the default gives the ranked ones, so a new to-do lands where it always did.
-const byDefault = (a: Todo, b: Todo) => Number(b.status === 'doing') - Number(a.status === 'doing') || (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created) || todoNumber(a.id) - todoNumber(b.id);
+// order in the places the default gives the ranked ones of their group, so doing ones stay on top, a new to-do lands
+// where it always did, and one whose due day changes (its rank cleared) takes its place by that day again.
+const doing = (t: Todo) => t.status === 'doing';
+const byDefault = (a: Todo, b: Todo) => Number(doing(b)) - Number(doing(a)) || (a.due ?? '9999').localeCompare(b.due ?? '9999') || a.created.localeCompare(b.created) || todoNumber(a.id) - todoNumber(b.id);
 export function boardOrder(todos: Todo[]): Todo[] {
   const order = todos.filter(live).sort(byDefault);
-  const ranked = order.filter(t => t.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
-  let i = 0;
-  return order.map(t => t.rank === undefined ? t : ranked[i++]);
+  const ranked = (d: boolean) => order.filter(t => doing(t) === d && t.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
+  const fill = { true: ranked(true), false: ranked(false) };
+  return order.map(t => t.rank === undefined ? t : fill[`${doing(t)}`].shift()!);
 }
 
-// Lucas dragged id before another live to-do (null: to the end). Every live to-do gets its place as its rank; only the
-// ones whose rank changed come back, to save. updated stays: the order is the board's, not the to-do's.
+// Lucas dragged id before another live to-do (null: to the end). Every live to-do gets its place as its rank, doing
+// ones first (an open one dropped among them goes first after them); only the ones whose rank changed come back, to
+// save, none when nothing moved. updated stays: the order is the board's, not the to-do's.
 export function moveTodo(todos: Todo[], id: string, before: string | null): Todo[] | string {
   const order = boardOrder(todos), from = order.findIndex(t => t.id === id);
   if (from < 0) return todos.some(t => t.id === id) ? `${id} is closed` : 'no such to-do';
@@ -215,7 +221,9 @@ export function moveTodo(todos: Todo[], id: string, before: string | null): Todo
   const rest = order.filter(t => t.id !== id), to = before === null ? rest.length : rest.findIndex(t => t.id === before);
   if (to < 0) return `${before} is not on the board`;
   rest.splice(to, 0, order[from]);
-  return rest.flatMap((t, i) => t.rank === i + 1 ? [] : [{ ...t, rank: i + 1 }]);
+  const next = [...rest.filter(doing), ...rest.filter(t => !doing(t))];
+  if (next.every((t, i) => t === order[i])) return [];
+  return next.flatMap((t, i) => t.rank === i + 1 ? [] : [{ ...t, rank: i + 1 }]);
 }
 
 // The cockpit's board: the live to-dos in boardOrder; the ones done today, newest first. Dropped ones are gone.

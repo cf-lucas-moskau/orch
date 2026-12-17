@@ -27,15 +27,32 @@ export async function openBrowser(url: string, size = { width: 1200, height: 900
   const profile = mkdtempSync(join(tmpdir(), 'orch-chrome-'));
   const proc = spawn(bin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
     `--window-size=${size.width},${size.height}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
-  const port = await new Promise<string>((res, rej) => {
-    let err = '';
-    proc.stderr!.on('data', d => { err += d; const m = err.match(/DevTools listening on ws:\/\/[^:]+:(\d+)\//); if (m) res(m[1]); });
-    proc.on('exit', c => rej(new Error(`chrome exited ${c}: ${err}`)));
-  });
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
-  const ws = new WebSocket(pages.find(p => p.type === 'page')!.webSocketDebuggerUrl);
-  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
-  let n = 0;
+  let ws: WebSocket | undefined, n = 0;
+  // Every step below may fail or stall; close() then still quits the browser and removes its profile.
+  const close = async () => {
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: 0, method: 'Browser.close' }));
+    if (proc.exitCode === null && proc.signalCode === null) await new Promise(r => { const t = setTimeout(() => { proc.kill('SIGTERM'); r(null); }, 5000); proc.on('exit', () => { clearTimeout(t); r(null); }); });
+    ws?.close();
+    rmSync(profile, { recursive: true, force: true });
+  };
+  const wait = (ms: number) => new Promise(r => setTimeout(r, ms));
+  const within = <T>(p: Promise<T>, what: string, ms = 15000) =>
+    Promise.race([p, wait(ms).then(() => { throw new Error(`browser: no ${what} in ${ms / 1000} s`); })]);
+  try {
+    const port = await within(new Promise<string>((res, rej) => {
+      let err = '';
+      proc.stderr!.on('data', d => { err += d; const m = err.match(/DevTools listening on ws:\/\/[^:]+:(\d+)\//); if (m) res(m[1]); });
+      proc.on('exit', c => rej(new Error(`chrome exited ${c}: ${err}`)));
+    }), 'DevTools line');
+    const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
+    const target = pages.find(p => p.type === 'page');
+    if (!target) throw new Error('browser: no page target');
+    ws = new WebSocket(target.webSocketDebuggerUrl);
+    await within(new Promise((res, rej) => { ws!.onopen = res; ws!.onerror = rej; }), 'DevTools connection');
+    return await drive(ws);
+  } catch (e) { await close(); throw e; }
+
+  async function drive(ws: WebSocket): Promise<Browser> {
   const waiting = new Map<number, { res: (v: any) => void; rej: (e: Error) => void }>();
   const loads: (() => void)[] = [];
   ws.onmessage = e => {
@@ -65,14 +82,9 @@ export async function openBrowser(url: string, size = { width: 1200, height: 900
   };
   await send('Page.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: size.width, height: size.height, deviceScaleFactor: 1, mobile: false });
-  const go = async (method: string, params = {}) => { const loaded = new Promise<void>(r => loads.push(r)); await send(method, params); await loaded; };
+  const go = async (method: string, params = {}) => { const loaded = new Promise<void>(r => loads.push(r)); await send(method, params); await within(loaded, 'page load'); };
   await go('Page.navigate', { url });
   const reload = () => go('Page.reload');
-  const close = async () => {
-    await send('Browser.close').catch(() => {});
-    ws.close();
-    if (proc.exitCode === null) await new Promise(r => { const t = setTimeout(() => { proc.kill('SIGTERM'); r(null); }, 5000); proc.on('exit', () => { clearTimeout(t); r(null); }); });
-    rmSync(profile, { recursive: true, force: true });
-  };
   return { send, evaluate, until, reload, close };
+  }
 }

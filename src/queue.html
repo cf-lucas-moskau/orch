@@ -529,17 +529,22 @@ const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.
 
 // The poll sends the revision it shows; when nothing changed the server says so and the page is not touched.
 // force: after this page changed something itself, fetch the whole build.
-let loading = false, again = false;
+// loadSeq numbers the fetches; orderUntil: the last one started before the page's last to-do move was written, so only
+// a later answer replaces the order the page shows meanwhile (an earlier one would flash the old order back).
+let loading = false, again = false, loadSeq = 0, orderUntil = Infinity;
 async function load(force = false) {
   if (loading) { again ||= force; return; }
   loading = true;
+  const seq = ++loadSeq;
   try {
     const r = await fetch(`/api/cockpit${S.data && !force ? `?rev=${encodeURIComponent(S.data.rev)}` : ''}`, { cache: 'no-store' });
     if (!r.ok) throw new Error((await r.json()).error || r.statusText);
     const d = await r.json();
     if ($('conn').textContent) $('conn').textContent = '';
     S.skew = Date.parse(d.at) - Date.now();
-    if (d.same) return;
+    const settled = S.todoOrder && seq > orderUntil;
+    if (settled) { S.todoOrder = null; orderUntil = Infinity; }
+    if (d.same) { if (settled) render(); return; }
     S.data = d;
     prune();
     render();
@@ -745,8 +750,9 @@ function labelFor(a, text) {
   return m ? `“${m[1].length > 60 ? m[1].slice(0, 59) + '…' : m[1]}”` : String(text).slice(0, 60);
 }
 
-const post = async (path, body) => {
-  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) });
+// ms: give up after that long (a TimeoutError).
+const post = async (path, body, ms) => {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body), ...(ms ? { signal: AbortSignal.timeout(ms) } : {}) });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || r.statusText);
   return d;
@@ -865,8 +871,9 @@ function renderTodos() {
   const t = S.data.todos ?? { open: [], doneToday: [] };
   // Unfolded rows that left the board are forgotten.
   for (const id of S.todoOpen) if (![...t.open, ...t.doneToday].some(r => r.id === id)) S.todoOpen.delete(id);
-  // A row being dragged stays where the pointer has it; a move on its way to the server shows its order meanwhile.
-  if (!drag?.on) patchList($('todos'), t.open.length ? todoOrder().map(id => t.open.find(r => r.id === id)).map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id), S.todoSay[r.id]]), html: todoRow(r, false) }))
+  // From the press on, a row being dragged stays where the pointer has it (a rebuild would detach it); a move on its way
+  // to the server shows its order meanwhile.
+  if (!drag) patchList($('todos'), t.open.length ? todoOrder().map(id => t.open.find(r => r.id === id)).map(r => ({ key: r.id, sig: JSON.stringify([r, S.todoGoing.has(r.id), S.todoOpen.has(r.id), S.todoSay[r.id]]), html: todoRow(r, false) }))
     : [{ key: '-empty', sig: 'empty', html: '<div class="empty">Nothing on your desk. orch adds what only you can do; write your own above.</div>' }]);
   const late = t.open.filter(r => r.due?.late).length, doing = t.open.filter(r => r.status === 'doing').length;
   patchHtml($('todoNote'), `${t.open.length}|${late}|${doing}`, t.open.length ? `${t.open.length} open${doing ? ` · ${doing} doing` : ''}${late ? ` · <span style="color:var(--amber)">${late} overdue</span>` : ''}` : '');
@@ -936,6 +943,7 @@ async function todoUndo(id) {
 // one place. The new order shows at once (S.todoOrder) and goes to the server as "before the next one"; moves go one
 // after another, and the board takes the server's order again once the last one is written.
 let drag = null, moves = Promise.resolve(), moving = 0;
+const MOVE_MS = 10000;
 function todoOrder() {
   const ids = S.data.todos.open.map(r => r.id);
   if (!S.todoOrder) return ids;
@@ -943,11 +951,12 @@ function todoOrder() {
 }
 function todoMove(id, order) {
   const before = order[order.indexOf(id) + 1] ?? null;
-  S.todoOrder = order; moving++; render();
+  S.todoOrder = order; moving++; orderUntil = Infinity; render();
   moves = moves.then(async () => {
-    try { await post('/api/todo', { op: 'move', id, before }); }
-    catch (e) { toast(`Not moved: ${e.message}`); }
-    if (--moving === 0) { S.todoOrder = null; await load(true); }
+    // A request that never answers (a phone asleep, a stalled network) gives up, so later moves and the board go on.
+    try { await post('/api/todo', { op: 'move', id, before }, MOVE_MS); }
+    catch (e) { toast(`Not moved: ${e.name === 'TimeoutError' ? `no answer in ${MOVE_MS / 1000} s` : e.message}`); }
+    if (--moving === 0) { orderUntil = loadSeq; await load(true); }
   });
 }
 function todoStep(id, d) {
@@ -967,16 +976,17 @@ document.addEventListener('pointerdown', e => {
 });
 document.addEventListener('pointermove', e => {
   if (!drag) return;
+  if (!drag.row.isConnected) { drag = null; document.body.classList.remove('dragging'); return render(); }
   const y = e.clientY + scrollY;
   if (!drag.on) {
     if (Math.abs(y - drag.y0) < 4) return;
     drag.on = true; drag.row.classList.add('lifted'); document.body.classList.add('dragging');
   }
-  const box = drag.row.parentElement, mid = el => el.getBoundingClientRect().top + el.offsetHeight / 2;
+  const box = drag.row.parentElement, rows = new Set(rowsOf(box)), mid = el => el.getBoundingClientRect().top + el.offsetHeight / 2;
   const top = drag.row.offsetTop;
   drag.row.style.transform = '';
-  for (let p = drag.row.previousElementSibling; p && rowsOf(box).includes(p) && e.clientY < mid(p); p = drag.row.previousElementSibling) box.insertBefore(drag.row, p);
-  for (let n = drag.row.nextElementSibling; n && rowsOf(box).includes(n) && e.clientY > mid(n); n = drag.row.nextElementSibling) box.insertBefore(n, drag.row);
+  for (let p = drag.row.previousElementSibling; rows.has(p) && e.clientY < mid(p); p = drag.row.previousElementSibling) box.insertBefore(drag.row, p);
+  for (let n = drag.row.nextElementSibling; rows.has(n) && e.clientY > mid(n); n = drag.row.nextElementSibling) box.insertBefore(n, drag.row);
   drag.y0 += drag.row.offsetTop - top;
   drag.row.style.transform = `translateY(${y - drag.y0}px)`;
   // Near the window's edge the page scrolls, so a long list can be reordered on a phone.
@@ -988,9 +998,10 @@ function endDrag(commit) {
   const { id, row, on } = drag;
   row.classList.remove('lifted'); row.style.transform = ''; document.body.classList.remove('dragging');
   drag = null;
-  if (!on) return;
-  const order = rowsOf(row.parentElement).map(el => el.dataset.key);
-  if (commit && order.join() !== todoOrder().join()) todoMove(id, order); else render();
+  // Rows ticked or dropped elsewhere during the drag stayed on the page; the move names only live ones.
+  const live = new Set(S.data.todos.open.map(r => r.id));
+  const order = row.isConnected ? rowsOf(row.parentElement).map(el => el.dataset.key).filter(k => live.has(k)) : [];
+  if (on && commit && live.has(id) && order.join() !== todoOrder().join()) todoMove(id, order); else render();
 }
 document.addEventListener('pointerup', () => endDrag(true));
 document.addEventListener('pointercancel', () => endDrag(false));

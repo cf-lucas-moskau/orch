@@ -609,6 +609,54 @@ test('to-dos reorder by dragging: mouse, finger and arrow keys; the order is wri
   assert.deepEqual(log, ['todo move T-4: Four', 'todo move T-1: One', 'todo move T-2: Two']);
 });
 
+test('a drag survives what happens meanwhile: a poll before it lifts, a row ticked elsewhere, a move request that never answers', async t => {
+  const p = await page(t);
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'todo', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: p.dir } });
+  for (const text of ['One', 'Two', 'Three', 'Four']) assert.equal(cli('add', text).status, 0);
+  const b = await openBrowser(p.base);
+  if (!b) return t.skip('no Chromium on this machine');
+  t.after(() => b.close());
+  const server = async () => (await (await fetch(`${p.base}/api/cockpit`)).json()).todos.open.map((r: { id: string }) => r.id).join();
+  const shown = () => b.evaluate<string>(`[...document.querySelectorAll('#todos [data-key]')].map(e => e.dataset.key).join()`);
+  const grip = (id: string) => b.evaluate<{ x: number; y: number }>(`(() => { const r = document.querySelector('[data-tgrip="${id}"]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const mouse = (type: string, x: number, y: number) => b.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1 });
+  const toast = () => b.evaluate<string>(`document.getElementById('toast').textContent`);
+  await b.until(`document.querySelectorAll('#todos [data-tgrip]').length === 4`, 'four rows');
+  await b.evaluate(`window.__errs = []; addEventListener('error', e => __errs.push(e.message)); addEventListener('unhandledrejection', e => __errs.push(String(e.reason))); document.getElementById('todos').scrollIntoView({ block: 'center' })`);
+
+  const one = await grip('T-1'), three = await grip('T-3');
+  await mouse('mousePressed', one.x, one.y);
+  assert.equal(cli('edit', 'T-1', '--text', 'One, edited').status, 0);
+  assert.equal((await fetch(`${p.base}/api/todo`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify({ op: 'done', id: 'T-3' }) })).status, 200);
+  await new Promise(r => setTimeout(r, 5600));
+  assert.equal(await shown(), 'T-1,T-2,T-3,T-4', 'a poll between the press and the first move leaves the rows alone');
+  for (let i = 1; i <= 8; i++) await mouse('mouseMoved', one.x, one.y + (three.y + 14 - one.y) * i / 8);
+  assert.equal(await shown(), 'T-2,T-3,T-1,T-4', 'the pressed row still drags');
+  await mouse('mouseReleased', one.x, three.y + 14);
+  await b.until(`[...document.querySelectorAll('#todos [data-key]')].map(e => e.dataset.key).join() === 'T-2,T-1,T-4'`, 'the ticked row gone, the move kept');
+  assert.equal(await server(), 'T-2,T-1,T-4', 'dropped beside a row ticked elsewhere: the move names only live ones and goes in');
+  assert.doesNotMatch(await toast(), /Not moved/);
+  await b.until(`document.querySelector('[data-key="T-1"]').textContent.includes('One, edited')`, 'the edit shows after the drop');
+  assert.deepEqual(await b.evaluate('__errs'), [], 'no page errors');
+
+  // Every order the board shows from here on, to catch a stale answer flashing the old order back.
+  await b.evaluate(`window.__orders = new Set(); new MutationObserver(() => __orders.add([...document.querySelectorAll('#todos [data-key]')].map(e => e.dataset.key).join())).observe(document.getElementById('todos'), { childList: true })`);
+  await b.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/todo*' }] });
+  await b.evaluate(`document.querySelector('[data-tgrip="T-4"]').focus()`);
+  await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
+  assert.equal(await shown(), 'T-2,T-4,T-1', 'the move shows at once');
+  await b.until(`document.getElementById('toast').textContent.includes('Not moved: no answer in 10 s')`, 'the stalled move to give up', 14000);
+  await b.until(`[...document.querySelectorAll('#todos [data-key]')].map(e => e.dataset.key).join() === 'T-2,T-1,T-4'`, 'the board back on the server\'s order');
+  await b.send('Fetch.disable');
+  await b.evaluate(`document.querySelector('[data-tgrip="T-4"]').focus(); __orders.clear()`);
+  await b.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowUp', code: 'ArrowUp', windowsVirtualKeyCode: 38 });
+  for (let end = Date.now() + 5000; await server() !== 'T-2,T-4,T-1';) { if (Date.now() > end) assert.fail(`the next move after a stalled one: server has ${await server()}`); await new Promise(r => setTimeout(r, 100)); }
+  await new Promise(r => setTimeout(r, 5600));
+  assert.deepEqual(await b.evaluate(`[...__orders]`), ['T-2,T-4,T-1'], 'through the write and the next poll the board shows only the new order');
+  assert.deepEqual(await b.evaluate('__errs'), [], 'no page errors');
+});
+
 test('an opened to-do writes to orch: it goes as his words with the to-do named, the to-do is doing, and orch\'s reply shows on it and its topic', async t => {
   const p = await page(t);
   mkdirSync(join(p.dir, 'topics'));

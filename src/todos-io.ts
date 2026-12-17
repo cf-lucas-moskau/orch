@@ -62,15 +62,16 @@ export async function changeTodoAsync(root: string, id: string, op: TodoOp, now:
   try { return await lockedAsync(listLock(root), LIST, change(root, id, op, now)); } catch (e) { return (e as Error).message; }
 }
 
-// Dragged on the board: the to-do comes back with every rank the move changed saved.
-const move = (root: string, id: string, before: string | null) => (): Todo | string => {
+// Dragged on the board: every rank the move changed is saved. moved false: it was there already, nothing written.
+export type Moved = { todo: Todo; moved: boolean };
+const move = (root: string, id: string, before: string | null) => (): Moved | string => {
   const all = archive(root, loadTodos(root)), r = moveTodo(all, id, before);
   if (typeof r === 'string') return r;
   for (const t of r) save(root, t);
-  return all.find(t => t.id === id)!;
+  return { todo: all.find(t => t.id === id)!, moved: r.length > 0 };
 };
 export const moveTodoTo = (root: string, id: string, before: string | null) => locked(listLock(root), LIST, move(root, id, before));
-export async function moveTodoAsync(root: string, id: string, before: string | null): Promise<Todo | string> {
+export async function moveTodoAsync(root: string, id: string, before: string | null): Promise<Moved | string> {
   try { return await lockedAsync(listLock(root), LIST, move(root, id, before)); } catch (e) { return (e as Error).message; }
 }
 
@@ -124,10 +125,10 @@ export function todo(root: string, [sub, ...args]: string[], io: { log: (m: stri
   }
   const id = rest[0];
   if (sub === 'move' && id && validTodoId(id) && (rest[1] === 'end' || (rest[1] === 'before' && validTodoId(rest[2] ?? '')))) {
-    const t = moveTodoTo(root, id, rest[1] === 'end' ? null : rest[2]);
-    if (typeof t === 'string') return io.die(`todo ${id}: ${t}`);
-    io.log(todoLog('move', t));
-    return console.log(`moved ${line(t)}`);
+    const r = moveTodoTo(root, id, rest[1] === 'end' ? null : rest[2]);
+    if (typeof r === 'string') return io.die(`todo ${id}: ${r}`);
+    if (r.moved) io.log(todoLog('move', r.todo));
+    return console.log(`${r.moved ? 'moved' : 'already there'} ${line(r.todo)}`);
   }
   if (!id || !validTodoId(id) || !['done', 'drop', 'doing', 'reopen', 'edit', 'link', 'unlink'].includes(sub)) return io.die(USAGE);
   // none clears a field.
