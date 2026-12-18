@@ -210,10 +210,10 @@ h1 .nw { white-space: nowrap; }
 .lmain { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .lhead { font-size: 13px; color: var(--body); } .lhead b { color: var(--ink); font-weight: 600; }
 .lane .dim, .lane .cap { color: var(--dim); }
-.ago { font-variant-numeric: tabular-nums; color: var(--ink); } .ago.stale, .lane .warn { color: var(--amber); }
+.ago { font-variant-numeric: tabular-nums; color: var(--ink); } .ago.stale, .lane .warn, .tl .warn, .gauge .warn { color: var(--amber); }
 .lnow { font-weight: 600; color: var(--ink); } .lnow:empty { display: none; }
 .lnow .nowk { color: var(--dim); font-weight: 500; margin-right: 4px; }
-.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.lnow .nowage { color: var(--dim); font-weight: 400; font-size: 12px; white-space: nowrap; } .lnow .nowage.stale { color: var(--amber); }.steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .steps li { display: flex; gap: 8px; align-items: center; color: var(--body); }
 .steps .s { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--muted); flex-shrink: 0; }
 .steps .s-done .s { background: var(--green); border-color: var(--green); }
@@ -686,9 +686,12 @@ function renderHeader() {
   for (let i = cells.length; i < w.cap; i++) cells.push('<span class="cell" aria-hidden="true"></span>');
   const seat = d.seats.find(s => s.active) ?? [...d.seats].sort((a, b) => (b.at ?? 0) - (a.at ?? 0))[0];
   const week = seat?.week ?? null;
-  patchHtml($('gauges'), JSON.stringify([cards, w.cap, seat?.name, week, seat?.fiveHour]), `
+  // What the Now lines cost: the model's calls in the last hour (failed ones named), the day's in the tooltip.
+  const nc = d.nowCalls, nowCost = nc && nc.backend !== 'off' && (nc.hour || nc.day)
+    ? ` · <span title="${esc(`${nc.backend} wrote the live cards' Now lines: ${nc.hour} calls in the last hour${nc.failed ? `, ${nc.failed} failed` : ''}, ${nc.day} in the last 24 hours`)}">Now lines ${nc.hour}/h${nc.failed ? ` <span class="warn">(${nc.failed} failed)</span>` : ''}</span>` : '';
+  patchHtml($('gauges'), JSON.stringify([cards, w.cap, seat?.name, week, seat?.fiveHour, nc]), `
     <div class="gauge"><span id="workers-label">Workers</span><div class="cells" role="group" aria-labelledby="workers-label">${cells.join('')}</div>
-      <span><span class="v">${on.length}</span> running · ${off.length} parked</span></div>
+      <span><span class="v">${on.length}</span> running · ${off.length} parked${nowCost}</span></div>
     ${seat ? `<div class="gauge"><span>Claude week${d.seats.length > 1 ? ` · ${esc(seat.name)}` : ''}</span><div class="meter"><i class="${week >= 80 ? 'hot' : ''}" style="width:${Math.min(100, week ?? 0)}%"></i></div>
       <span><span class="v">${week ?? '?'} %</span> · 5h window ${seat.fiveHour ?? '?'} %</span></div>` : ''}`);
   if (S.tip) showTip(S.tip);
@@ -1106,9 +1109,9 @@ function renderTopics() {
     const open = S.open === t.id;
     const tellState = open ? [d.tells?.[t.id], S.tellLocal[t.id]] : null;
     const { chips, lanes, ...still } = t;
-    return { key: t.id, sig: JSON.stringify([still, rowLine(t), open, open && !!S.storyAll[t.id], tellState]), html: `<div class="topic${open ? ' open' : ''}">
+    return { key: t.id, sig: JSON.stringify([still, rowHtml(t), open, open && !!S.storyAll[t.id], tellState]), html: `<div class="topic${open ? ' open' : ''}">
       <div class="tgrid">
-        <button class="tbtn" data-topic="${esc(t.id)}" aria-expanded="${open}"><span class="tt">${esc(t.title)}</span><span class="tl">${esc(rowLine(t))}</span></button>
+        <button class="tbtn" data-topic="${esc(t.id)}" aria-expanded="${open}"><span class="tt">${esc(t.title)}</span><span class="tl">${rowHtml(t)}</span></button>
         <div class="chipbox" data-chips="${esc(t.id)}"></div>
         <span class="moved" data-age="${esc(t.moved)}"></span>
         <button class="ghost x" data-close="${esc(t.id)}" aria-label="Close topic ${esc(t.title)}" title="Close: to the archive"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button>
@@ -1133,12 +1136,15 @@ function renderTopics() {
     : [{ key: '-empty', sig: 'empty', html: `<div class="empty">Nothing closed yet. × on a topic puts it here.</div>` }]);
 }
 function lastWords(t) { const e = t.events.at(-1); return e ? `${e.who === 'you' ? 'You' : e.who}: ${e.text}` : ''; }
-// The row's second line: the step a live worker is on, else the topic's own line, else its newest event.
-function rowLine(t) {
-  const l = t.lanes?.find(x => x.step) ?? t.lanes?.find(x => x.now);
-  if (l?.step) return `${l.name}: step ${l.step.n} of ${l.step.of} · ${l.step.line || l.step.text}`;
-  if (l?.now) return `${l.name}: ${l.now}`;
-  return t.line || lastWords(t);
+// The row's second line, as HTML: a live worker's step and its Now line with how old it is (else the worker's own
+// mark), else the topic's own line, else its newest event.
+function rowHtml(t) {
+  const l = t.lanes?.find(x => x.now) ?? t.lanes?.find(x => x.step);
+  if (!l) return esc(t.line || lastWords(t));
+  const step = l.step ? `step ${l.step.n} of ${l.step.of} · ` : '';
+  if (!l.now) return esc(`${l.name}: ${step}${l.step.line || l.step.text}`);
+  // The age goes before the sentence, so an ellipsis never cuts it off.
+  return `${esc(l.name)} <span class="${l.nowStale ? 'warn' : ''}">(<span data-ago="${esc(l.nowAt)}"></span> ago)</span>: ${esc(`${step}${l.now}`)}`;
 }
 // What the topic does now, several chips at once; without any, its stage in grey. A building chip pulses while one of
 // its workers made a tool call in the last 2 minutes (tick keeps that true as time passes).
@@ -1162,8 +1168,12 @@ function paintLane(el, l) {
   const kind = l.kind === 'codex' ? 'Codex' : 'Claude';
   patchHtml(part('lhead'), JSON.stringify([l.name, kind, l.started, l.last]), `<b>${esc(l.name)}</b><span class="dim"> · ${kind} · running <span data-age="${esc(l.started)}"></span> · </span>${l.last
     ? `<span class="ago" data-ago="${esc(l.last)}"></span><span class="dim"> since its last tool call</span>` : '<span class="dim">no tool call seen yet</span>'}`);
-  const now = l.now || l.step?.line;
-  patchHtml(part('lnow'), JSON.stringify([now, l.stalled]), now ? `<span class="nowk">Now</span> ${esc(now)}${l.stalled ? ' <span class="warn">· quiet for 15 min while working</span>' : ''}` : l.stalled ? '<span class="warn">Quiet for 15 min while working</span>' : '');
+  // The model's line with its age (stale: its latest try failed, so it may be behind), else the worker's own mark.
+  const now = l.now || l.step?.line, flags = l.flags ?? [];
+  const age = l.now && l.nowAt ? ` <span class="nowage${l.nowStale ? ' stale' : ''}" title="${l.nowStale ? 'the latest update failed; this line may be behind' : 'when this line was written'}"><span data-ago="${esc(l.nowAt)}"></span> ago${l.nowStale ? ', not updating' : ''}</span>` : '';
+  const marks = [flags.includes('overrun') ? 'well past its estimate' : '', flags.includes('looping') ? 'going in circles' : '', flags.includes('waiting') ? 'waiting on a question' : '']
+    .filter(Boolean).map(w => ` <span class="warn">· ${w}</span>`).join('');
+  patchHtml(part('lnow'), JSON.stringify([now, l.nowAt, l.nowStale, flags, l.stalled]), now ? `<span class="nowk">Now</span> ${esc(now)}${marks}${l.stalled ? ' <span class="warn">· quiet for 15 min while working</span>' : ''}${age}` : l.stalled ? '<span class="warn">Quiet for 15 min while working</span>' : '');
   const done = l.steps.filter(s => s.state === 'done').length;
   const src = { progress: 'ticked by the worker', plan: 'its own task list', brief: 'from its brief, not ticked yet' }[l.source] ?? '';
   patchHtml(part('lsteps'), JSON.stringify([l.steps, l.step, l.source]), l.steps.length ? `<ol class="steps">${l.steps.map(s => `<li class="s-${s.state}"><i class="s"></i><span>${esc(s.text)}</span></li>`).join('')}</ol>

@@ -249,7 +249,7 @@ test('the watcher starts the queue page when its port is down, and it outlives t
 
 // A server on an orch folder of its own, with a fake herdr that records what orch would be sent.
 // holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
-async function page(t: { after: (fn: () => void) => void }, holdMs = 0) {
+async function page(t: { after: (fn: () => void) => void }, holdMs = 0, env: Record<string, string> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
@@ -271,18 +271,20 @@ esac
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
-    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '' }, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { srv.kill(); rmSync(dir, { recursive: true, force: true }); });
-  let out = '';
+  let out = '', err = '', exited: number | null | undefined;
   srv.stdout!.on('data', d => { out += d; });
+  srv.stderr!.on('data', d => { err += d; });
+  srv.on('exit', c => { exited = c; });
   await new Promise<void>((res, rej) => { srv.stdout!.on('data', () => out.includes('queue on http://127.0.0.1') && res()); srv.on('exit', c => rej(new Error(`exit ${c}`))); });
   const base = `http://127.0.0.1:${port}`;
   const items = async (): Promise<Item[]> => (await (await fetch(`${base}/api/queue`)).json()).items;
   const post = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }, url = base) =>
     fetch(`${url}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
-  return { dir, port, base, items, post, prompts, transcript, out: () => out };
+  return { dir, port, base, items, post, prompts, transcript, out: () => out, err: () => err, exited: () => exited };
 }
 
 test('the talk panel: orch\'s exchange from its transcript, Just talk and a new topic sent through steer, a screenshot by its path', async t => {
@@ -458,7 +460,7 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'nowCalls', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'workers']);
   // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
   const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
   assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);
@@ -893,4 +895,71 @@ test('a live card\'s picture is checked again on every request: swapped for a sy
   rmSync(join(wt, 'shots'), { recursive: true });
   symlinkSync(join(p.dir, 'outside'), join(wt, 'shots'));
   assert.equal((await media()).status, 404, 'nor through a folder swapped for a symlink');
+});
+
+test('the Now line: the cockpit asks the model about a running worker, shows the line, updates it when the worker moves, keeps it stale when a call fails', async t => {
+  const fake = mkdtempSync(join(tmpdir(), 'orch-now-claude-'));
+  t.after(() => rmSync(fake, { recursive: true, force: true }));
+  // Answers with reply.json, or fails while fail exists; each prompt it got is appended to asked.
+  writeFileSync(join(fake, 'claude'), `#!/bin/bash\ncat >> "${fake}/asked"; echo '---' >> "${fake}/asked"\n[ -f "${fake}/fail" ] && { echo 'Not logged in'; exit 1; }\ncat "${fake}/reply.json"\n`);
+  chmodSync(join(fake, 'claude'), 0o755);
+  const reply = (now: string) => writeFileSync(join(fake, 'reply.json'), JSON.stringify({ is_error: false, result: JSON.stringify({ now, overrun: true }) }));
+  reply('Building the helmet comparison page.');
+  const p = await page(t, 0, { ORCH_NOW: 'haiku', ORCH_CLAUDE: join(fake, 'claude'), ORCH_NOW_TICK_MS: '200', ORCH_NOW_MS: '400' });
+  const wt = join(p.dir, 'wt');
+  mkdirSync(wt); mkdirSync(join(p.dir, 'topics')); mkdirSync(join(p.dir, 'feed', 'tools'), { recursive: true });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const local = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const started = new Date(Date.now() - 10 * 60_000);
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'helm', kind: 'claude', repo: 'evr', task: 't', branch: 'orch/helm', worktree: wt, workspace: 'w1', pane: 'w1:p1', sid: 'helm-sid',
+    started: `${local(started)} ${pad(started.getHours())}:${pad(started.getMinutes())}`, status: 'running', topic: 'helm' }]));
+  writeFileSync(join(p.dir, 'topics', 'helm.json'), JSON.stringify({ id: 'helm', title: 'Helmet', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const tool = (target: string) => appendFileSync(join(p.dir, 'feed', 'tools', `${local(new Date())}.jsonl`),
+    `${JSON.stringify({ ts: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), sid: 'helm-sid', event: 'PostToolUse', cwd: wt, agent: 'claude', tool: 'Bash', target })}\n`);
+  tool('npm run build:viewer');
+  const helm = async () => (await (await fetch(`${p.base}/api/cockpit`)).json()).topics.find((x: { id: string }) => x.id === 'helm').lanes[0];
+  const until = async (ok: (l: any) => boolean, what: string) => {
+    for (const end = Date.now() + 10_000; ; await new Promise(r => setTimeout(r, 150))) {
+      const l = await helm();
+      if (ok(l)) return l;
+      if (Date.now() > end) assert.fail(`${what}: the lane is ${JSON.stringify(l).slice(0, 400)}`);
+    }
+  };
+  const first = await until(l => !!l.now, 'the first line');
+  assert.deepEqual([first.now, first.flags, first.nowStale], ['Building the helmet comparison page.', ['overrun'], undefined]);
+  assert.ok(Date.now() - Date.parse(first.nowAt) < 10_000);
+  assert.match(readFileSync(join(fake, 'asked'), 'utf8'), /Bash npm run build:viewer/);
+  const asked = () => readFileSync(join(fake, 'asked'), 'utf8').split('---').length - 1;
+  await new Promise(r => setTimeout(r, 1200));
+  assert.equal(asked(), 1, 'nothing moved: no second call');
+
+  reply('Taking the in-game capture of both helmets.');
+  tool('node tools/capture.ts --both');
+  const second = await until(l => l.now === 'Taking the in-game capture of both helmets.', 'the updated line');
+  assert.ok(second.nowAt > first.nowAt);
+  assert.equal(asked(), 2);
+
+  writeFileSync(join(fake, 'fail'), '');
+  tool('node tools/capture.ts --retry');
+  const stale = await until(l => l.nowStale === true, 'the stale line');
+  assert.equal(stale.now, 'Taking the in-game capture of both helmets.', 'the last line stays');
+  const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+  assert.equal(c.nowCalls.backend, 'Haiku');
+  assert.ok(c.nowCalls.failed >= 1 && c.nowCalls.hour === 2 + c.nowCalls.failed, JSON.stringify(c.nowCalls));
+});
+
+test('a heartbeat file that breaks between its stat and its read throws in the Now tick, which logs it and keeps the page up', async t => {
+  const p = await page(t, 0, { ORCH_NOW: 'haiku', ORCH_CLAUDE: '/bin/false', ORCH_NOW_TICK_MS: '100' });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const d = new Date(), day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'helm', kind: 'claude', repo: 'evr', task: 't', branch: 'orch/helm', worktree: join(p.dir, 'wt'), workspace: 'w1', pane: 'w1:p1', sid: 'helm-sid',
+    started: `${day} 00:00`, status: 'running' }]));
+  // Stat passes on a folder named like the day's file, and the read throws EISDIR: the rotation race made certain.
+  mkdirSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`), { recursive: true });
+  writeFileSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`, 'x'), 'x');
+  for (const end = Date.now() + 5000; !p.err().includes('now tick: '); await new Promise(r => setTimeout(r, 100)))
+    if (Date.now() > end || p.exited() !== undefined) assert.fail(`no caught tick error; exited ${p.exited()}; stderr ${p.err().slice(0, 300)}`);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(p.exited(), undefined, 'the cockpit is still running');
+  assert.equal((await fetch(`${p.base}/`)).status, 200);
 });

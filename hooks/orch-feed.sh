@@ -12,7 +12,7 @@ if [ "${ORCH_AGENT:-claude}" = claude ]; then case "${CLAUDE_CODE_ENTRYPOINT:-}"
 # reader of feed/ expects. One jq run; never the tool's output, and env assignments, tokens and long opaque strings
 # in a command are blanked. A prompt that merely mentions PostToolUse gets nothing from this jq and goes on below.
 case "$in" in *PostToolUse*|*post_tool_use*)
-  t=$(printf '%s' "$in" | jq -c --arg ts "$(date -u +%FT%TZ)" --arg agent "${ORCH_AGENT:-claude}" -f "$(dirname "$0")/orch-tools.jq" 2>/dev/null)
+  t=$(printf '%s' "$in" | jq -c --arg ts "$(date -u +%FT%TZ)" --arg agent "${ORCH_AGENT:-claude}" -L "$(dirname "$0")" -f "$(dirname "$0")/orch-tools.jq" 2>/dev/null)
   if [ -n "$t" ]; then
     {
       mkdir -p "$dir/feed/tools"

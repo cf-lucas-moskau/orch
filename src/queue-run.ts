@@ -25,6 +25,8 @@ import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
 import { addCalls, callsOf, imageCandidates, inside, isCall, isMark, jsonLines, lane, newIndex, pulseOf, type CallIndex, type Lane, type Mark, type ToolCall } from './progress.ts';
+import { entryOf, laneNow, NOW_MS, parseNowConfig, usage as nowUsage, workerId } from './now.ts';
+import { loadCache as loadNow, nowRound } from './now-io.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
 
@@ -135,6 +137,7 @@ const real = (p: string) => { try { return realpathSync(p); } catch { return nul
 // out), newest first. A worker whose inputs break its lane shows no card; the cockpit goes on.
 function lanes(workers: Worker[], idx: CallIndex, now: number): Record<string, Lane> {
   const out: Record<string, Lane> = {};
+  const said = loadNow(root);
   for (const w of workers.filter(x => x.status === 'running')) {
     try {
       const mine = callsOf(idx, w, startedMs(w));
@@ -145,10 +148,30 @@ function lanes(workers: Worker[], idx: CallIndex, now: number): Record<string, L
         const t = r && inside(r, tree) && MEDIA_EXT.test(r) ? mtime(r) : null;
         return t === null ? [] : [{ p: r!, t }];
       }).sort((a, b) => b.t - a.t).map(x => x.p) : [];
-      out[w.name] = lane(w, { calls: mine, marks, images: [...new Set(images)], status: livePanes?.get(w.pane), since: startedMs(w) }, now);
+      out[w.name] = lane(w, { calls: mine, marks, images: [...new Set(images)], status: livePanes?.get(w.pane), since: startedMs(w), now: laneNow(entryOf(said, w.name, workerId(w))) }, now);
     } catch (e) { console.error(`lane ${w.name}: ${(e as Error).message}`); }
   }
   return out;
+}
+
+// The Now line (src/now.ts): every ORCH_NOW_TICK_MS this process looks for running workers that are due and asks the
+// model local.md names (ORCH_NOW overrides it) about each, in the background; the answers land in progress/now.json,
+// which the fingerprint already watches. A round never blocks a request.
+const nowConfig = () => parseNowConfig(read('local.md'), process.env.ORCH_NOW);
+const NOW_GAP = Number(process.env.ORCH_NOW_MS ?? NOW_MS);
+// It runs from a timer, so whatever it throws (a heartbeat file rotated between its stat and its open) is caught and
+// logged here: the next tick tries again, the page never goes down for it.
+function nowTick() {
+  try {
+    const cfg = nowConfig();
+    if (cfg.backend === 'off') return;
+    const workers = json<Worker[]>('workers.json', []), idx = toolIndex(workers), at = Date.now();
+    const laneOf = lanes(workers, idx, at);
+    const due = workers.filter(w => w.status === 'running' && laneOf[w.name])
+      .map(w => ({ name: w.name, id: workerId(w), pane: w.pane, lane: laneOf[w.name], calls: callsOf(idx, w, startedMs(w)) }));
+    const running = () => json<Worker[]>('workers.json', []).filter(w => w.status === 'running').map(w => w.name);
+    void nowRound(root, cfg, due, running, Date.now, NOW_GAP).catch(e => console.error(`now: ${(e as Error).message}`));
+  } catch (e) { console.error(`now tick: ${(e as Error).message}`); }
 }
 
 // Never loadIdeas: it migrates and writes. This page only reads.
@@ -342,6 +365,7 @@ function build() {
     tells: Object.fromEntries(views.flatMap(v => { const o = outboxView(`topic:${v.id}`); return o ? [[v.id, o]] : []; })),
     workers: { ...workersBar(l.workers, livePanes, parseCap(read('local.md') + read('policies.md'))), cards },
     seats: seats(accounts, json<Pick<AccountsState, 'usage'>>('accounts/state.json', { usage: {} }), activeOrg),
+    nowCalls: nowUsage(loadNow(root), nowConfig(), now.getTime()),
     routines: routineRows(rs, state, notesByDay, l.log, open, now),
     quiet: quietEvents(orchEvents, l.log, new Date(now.getTime() - 24 * 36e5).toISOString()),
   };
@@ -936,6 +960,7 @@ setInterval(() => void refreshPrs(), 60_000);
 // orch's session id comes from herdr's first answer; the talk panel's transcript is read from then on, once a second.
 void refreshPanes().then(() => { readTalk(); setInterval(readTalk, 1000); }); refreshOrg();
 sweepShots();
+setInterval(nowTick, Number(process.env.ORCH_NOW_TICK_MS ?? 15_000));
 setInterval(sweepShots, 36e5);
 setInterval(() => { void refreshPanes(); refreshOrg(); }, 30_000);
 // ORCH_ART_LIVE=off (tests): no network reads of the live atlases.

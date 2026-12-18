@@ -33,8 +33,9 @@ export type Lane = {
   stalled: boolean;
   images: string[];
   recent: { ts: string; tool: string; target: string }[];
-  // PR 2's plain-words line from a small model goes here.
-  now?: string;
+  // The plain-words line a small model wrote (src/now.ts), when (nowAt), whether the latest try failed (nowStale), and
+  // its flags: overrun shows amber here, looping and waiting also reach orch as STALLED lines.
+  now?: string; nowAt?: string; nowStale?: boolean; flags?: ('looping' | 'overrun' | 'waiting')[];
 };
 
 export const SPARK_MS = 2 * 60_000;
@@ -172,6 +173,8 @@ export type LaneInput = {
   // Its calls in time order (callsOf), its marks, the images that exist (newest first), and herdr's status for its pane.
   // since: when it started (epoch ms); marks from before are an earlier worker's under the same name.
   calls: ToolCall[]; marks: Mark[]; images: string[]; status?: string; since?: number;
+  // The Now line's fields as src/now.ts laneNow gives them.
+  now?: Pick<Lane, 'now' | 'nowAt' | 'nowStale' | 'flags'>;
 };
 // Everything the live card shows for one worker.
 export function lane(w: Worker, input: LaneInput, now: number): Lane {
@@ -190,6 +193,7 @@ export function lane(w: Worker, input: LaneInput, now: number): Lane {
     stalled: input.status === 'working' && !!last && now - Date.parse(last) > STALL_MS,
     images: input.images.slice(0, 5),
     recent: calls.slice(-20).reverse().map(c => ({ ts: c.ts, tool: c.tool, target: c.target })),
+    ...input.now,
   };
 }
 
