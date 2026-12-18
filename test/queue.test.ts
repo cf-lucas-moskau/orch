@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -871,9 +871,14 @@ test('a live card\'s picture is checked again on every request: swapped for a sy
   writeFileSync(shot, 'PNG-BYTES');
   writeFileSync(join(p.dir, 'secret.png'), 'SECRET-BYTES');
   appendFileSync(join(p.dir, 'feed', 'tools', `${local(new Date())}.jsonl`), `${JSON.stringify({ ts: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), sid: 'helm-sid', event: 'PostToolUse', cwd: wt, agent: 'claude', tool: 'Write', target: shot, paths: [shot] })}\n`);
+  // The worker also reports it, so it sits in the topic's gallery too: the live card's check must still apply.
+  const real = realpathSync(shot);
+  appendFileSync(join(p.dir, 'feed', `${local(new Date())}.jsonl`), `${JSON.stringify({ ts: new Date().toISOString(), sid: 'helm-sid', event: 'Stop', cwd: wt, agent: 'claude', prompt: '', msg: `Done, see ${real}` })}\n`);
   const c = await (await fetch(`${p.base}/api/cockpit`)).json();
-  const img: string = c.topics.find((x: { id: string }) => x.id === 'helm').lanes[0].images[0];
+  const helm = c.topics.find((x: { id: string }) => x.id === 'helm');
+  const img: string = helm.lanes[0].images[0];
   assert.equal(basename(img), 'front.png');
+  assert.ok(helm.media.includes(img), 'listed in both galleries');
   const media = () => fetch(`${p.base}/media?p=${encodeURIComponent(img)}`);
   const ok = await media();
   assert.deepEqual([ok.status, await ok.text()], [200, 'PNG-BYTES']);

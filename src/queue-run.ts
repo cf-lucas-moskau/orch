@@ -708,7 +708,8 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   if (req.method === 'GET' && (url.pathname === '/media' || url.pathname === '/doc')) {
     const p = url.searchParams.get('p') ?? '';
     cockpit();
-    if (url.pathname === '/media' && allowed!.lane.has(p) && !allowed!.media.has(p)) {
+    // A live card's picture is checked as one even when a report or decision lists it too.
+    if (url.pathname === '/media' && allowed!.lane.has(p)) {
       if (!laneFile(p, allowed!.lane.get(p)!)) return reply(res, 404, { error: 'not inside the worktree' });
       return sendFile(req, res, p, TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream', true);
     }

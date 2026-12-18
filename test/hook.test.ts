@@ -179,6 +179,17 @@ test('the heartbeat blanks every credential form it can see, in the target and i
     ['pwd=zzz my_token: qq api-key=v', 'pwd=… my_token: … api-key=…'],
     ['curl -H "X-Auth-Token: zz9" https://x', 'curl -H "X-Auth-Token: …" https://x'],
     ['GH_TOKEN=abc ls', 'GH_TOKEN=… ls'],
+    ['vercel deploy --token abcd1234efgh5678', 'vercel deploy --token …'],
+    ['heroku config --api-key 0123abcd', 'heroku config --api-key …'],
+    ['tool --secret s3cr3t --app x', 'tool --secret … --app x'],
+    ['tool --password hunter2', 'tool --password …'],
+    ['tool --auth "user pw" go', 'tool --auth … go'],
+    ['tool --client-secret abc --access-token def', 'tool --client-secret … --access-token …'],
+    ['tool -password pw1', 'tool -password …'],
+    ['gh secret set X --body s3cr3t', 'gh secret set X --body …'],
+    ["sshpass -p 'two words' ssh h", 'sshpass -p … ssh h'],
+    ['git commit --author "Lucas M" -m x', 'git commit --author "Lucas M" -m x'],
+    ['tool --token --verbose', 'tool --token --verbose'],
     ['git push -u origin main', 'git push -u origin main'],
     ['find . -name x -print; mkdir -p dir', 'find . -name x -print; mkdir -p dir'],
     ['echo basicstuff ok', 'echo basicstuff ok'],
@@ -187,5 +198,5 @@ test('the heartbeat blanks every credential form it can see, in the target and i
   assert.deepEqual(tools(d).map(l => l.target), cases.map(c => c[1]));
   run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Bash', tool_input: { command: 'curl -o shots/a.png https://u:pw@cdn/x.png && cp TOKEN=zz/b.png shots/c.png' } });
   assert.deepEqual(tools(d).at(-1).paths, ['shots/a.png', 'shots/c.png'], 'an image path holding a credential is left out');
-  assert.ok(!/hunter2|s3cret|top secret|pw word|bob:pw|Secret|abc123|zzz|zz9|u:pw/.test(readFileSync(join(d, 'feed', 'tools', readdirSync(join(d, 'feed', 'tools'))[0]), 'utf8')));
+  assert.ok(!/hunter2|s3cret|s3cr3t|abcd1234|0123abcd|user pw|two words|pw1|top secret|pw word|bob:pw|Secret|abc123|zzz|zz9|u:pw/.test(readFileSync(join(d, 'feed', 'tools', readdirSync(join(d, 'feed', 'tools'))[0]), 'utf8')));
 });
