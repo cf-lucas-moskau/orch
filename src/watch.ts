@@ -13,6 +13,8 @@ import { bridgeShouldStart, pendingLines } from './ideas.ts';
 import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type LeadPane } from './lead.ts';
 import { post, prune, read, readBeat } from './lead-inbox.ts';
 import { replay as replayStalls, stallLine, step as stepStall, tick as tickStalls, type Stall } from './stall.ts';
+import { flagLines } from './now.ts';
+import { loadCache as loadNow } from './now-io.ts';
 import { parseDiskFloor } from './dispatch.ts';
 import { afterThin, CHECK_MS, CLONE_SWEEP_MS, cloneLine, logLine, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
 import { capLogs, ownKb, swapGb, sweepChromeClones } from './disk-io.ts';
@@ -158,6 +160,16 @@ function sayStalls(found: Stall[]) {
     say(stallLine(w.name, w.pane, st));
   }
 }
+// The Now line's looping and waiting flags (src/now.ts flagLines, written by the cockpit to progress/now.json): a
+// STALLED line each, at most once per worker per 30 minutes, remembered in stalled.json as now:<worker>.
+function sayNowFlags() {
+  try {
+    for (const f of flagLines(loadNow(root), json('workers.json', []), json('stalled.json', {}), Date.now())) {
+      remember('stalled.json', [f.key]);
+      say(f.line);
+    }
+  } catch (e) { console.log(`STALLED error: Now flags: ${e instanceof Error ? e.message : e}`); }
+}
 // A worker's finished or blocked turn that got no line: missed between two watchers, or read as progress and quiet
 // since (src/finish.ts). Said once, on arm and every minute. Without done.json (the first run) the finishes so far count as said.
 // Some stand only on what herdr shows now: a replayed BLOCKED whose pane is no longer blocked was answered and is
@@ -293,6 +305,8 @@ function startOrchSide() {
   setInterval(syncFollowers, 30_000);
   sayStalls(startStalls);
   setInterval(() => sayStalls(tickStalls(stalls, Date.now())), Number(process.env.ORCH_STALL_CHECK_MS ?? 60_000));
+  sayNowFlags();
+  setInterval(sayNowFlags, Number(process.env.ORCH_STALL_CHECK_MS ?? 60_000));
   void sayFinishes();
   setInterval(() => void sayFinishes(),Number(process.env.ORCH_STALL_CHECK_MS ?? 60_000));
   follow(startDay, startBytes);
