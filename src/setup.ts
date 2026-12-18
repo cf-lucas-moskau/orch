@@ -59,7 +59,8 @@ for (const agent of ['claude', ...(has('codex') ? ['codex'] : [])]) {
   say(`  + herdr ${agent} integration`);
 }
 
-// 4. The feed hook. Merged into existing settings; an entry that already runs orch-feed.sh is left alone.
+// 4. The feed hook, on the turn events and on every tool call (PostToolUse, the heartbeat in feed/tools/). Merged into
+// existing settings per event; an event that already runs orch-feed.sh is left alone, other hooks are never touched.
 const hook = join(root, 'hooks', 'orch-feed.sh');
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 type Hooks = Record<string, { matcher?: string; hooks: { type: string; command: string; timeout?: number }[] }[]>;
@@ -79,9 +80,9 @@ function installHooks(file: string, events: string[], command: string, label: st
   say(`  + ${label} feed hook on ${missing.join(', ')}${existed ? ` (backup: ${file}.bak-orch)` : ''}`);
 }
 say('\nHooks');
-installHooks(join(home, '.claude', 'settings.json'), ['SessionStart', 'UserPromptSubmit', 'Notification', 'Stop', 'StopFailure', 'SessionEnd'],
+installHooks(join(home, '.claude', 'settings.json'), ['SessionStart', 'UserPromptSubmit', 'Notification', 'Stop', 'StopFailure', 'SessionEnd', 'PostToolUse'],
   `ORCH_DIR=${q(root)} bash ${q(hook)}; exit 0`, 'Claude');
-if (has('codex')) installHooks(join(home, '.codex', 'hooks.json'), ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Stop', 'SessionEnd'],
+if (has('codex')) installHooks(join(home, '.codex', 'hooks.json'), ['SessionStart', 'UserPromptSubmit', 'PermissionRequest', 'Stop', 'SessionEnd', 'PostToolUse'],
   `ORCH_DIR=${q(root)} ORCH_AGENT=codex /bin/bash ${q(hook)}`, 'Codex');
 
 // 5. launchd jobs (macOS): the routine scheduler always, the learning jobs with --nightly.

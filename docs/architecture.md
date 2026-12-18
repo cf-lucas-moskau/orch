@@ -40,7 +40,7 @@ flowchart LR
 
 ### 1. Hook-Feed: die einzige Ereignisquelle
 
-`hooks/orch-feed.sh` läuft in jeder Claude- und Codex-Session als Hook (von `npm run setup` installiert). Jedes Event (Prompt, Stop, Notification, StopFailure, SessionEnd, ...) wird als eine JSON-Zeile an `feed/<datum>.jsonl` angehängt: Zeit, Session-ID, Event, cwd, Prompt, Anfang und Ende der Nachricht. Das Skript blockiert nie und beendet sich immer mit 0, eine kaputte orch-Installation darf keine Session stören.
+`hooks/orch-feed.sh` läuft in jeder Claude- und Codex-Session als Hook (von `npm run setup` installiert). Jedes Event (Prompt, Stop, Notification, StopFailure, SessionEnd, ...) wird als eine JSON-Zeile an `feed/<datum>.jsonl` angehängt: Zeit, Session-ID, Event, cwd, Prompt, Anfang und Ende der Nachricht. Jeder Tool-Aufruf (PostToolUse) landet getrennt davon als Herzschlag in `feed/tools/<datum>.jsonl`: Tool, ein gekürztes, von Secrets bereinigtes Ziel, Bildpfade und Checklisten, nie die Ausgabe; daraus baut das Cockpit die Live-Karte eines Workers (`docs/cockpit.md`, Live progress). Das Skript blockiert nie und beendet sich immer mit 0, eine kaputte orch-Installation darf keine Session stören.
 
 Für Sessions ohne Hooks (Codex in neueren herdr-Versionen) liefert `src/herdr-watch.ts` dieselben Signale über `herdr agent wait`.
 

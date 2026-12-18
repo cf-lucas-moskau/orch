@@ -112,3 +112,53 @@ test('a turn that ends on an API error keeps the error, its details and the show
   run(d, { session_id: 's9', hook_event_name: 'StopFailure', cwd: '/x', error: 529 });
   assert.equal(lines(d)[2].msg, 'API error: 529', 'an error that is no string still lands');
 });
+
+const tools = (dir: string) => {
+  const f = join(dir, 'feed', 'tools');
+  return existsSync(f) ? readdirSync(f).flatMap(n => readFileSync(join(f, n), 'utf8').trim().split('\n')).map(l => JSON.parse(l)) : [];
+};
+const turnLines = (dir: string) => existsSync(join(dir, 'feed')) ? readdirSync(join(dir, 'feed')).filter(n => n.endsWith('.jsonl')).length : 0;
+
+test('every tool call is one heartbeat line in feed/tools, apart from the turn events, without its output or secrets', () => {
+  const d = fresh();
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Bash',
+    tool_input: { command: 'GH_TOKEN=ghp_abc curl -H "Authorization: Bearer xyz" --token=t0k https://x && blender -b x.blend -o shots/front.png' },
+    tool_response: { stdout: 'OUTPUT-SHOULD-NOT-LAND' } });
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Write', tool_input: { file_path: '/w/a/out/a.png', content: 'BODY-SHOULD-NOT-LAND' } });
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'TodoWrite',
+    tool_input: { todos: [{ content: 'Study', status: 'completed', activeForm: 'Studying' }, { content: 'Model', status: 'in_progress', activeForm: 'Modelling' }] } });
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'TaskUpdate', tool_input: { taskId: '2', status: 'completed' } });
+  const [bash, write, todo, task] = tools(d);
+  assert.deepEqual(Object.keys(bash), ['ts', 'sid', 'event', 'cwd', 'agent', 'tool', 'target', 'paths']);
+  assert.equal(bash.target, 'GH_TOKEN=… curl -H "Authorization: … … --token=… https://x && blender -b x.blend', 'redacted, then cut at 80 characters');
+  assert.deepEqual(bash.paths, ['shots/front.png']);
+  assert.deepEqual([write.tool, write.target, write.paths], ['Write', '/w/a/out/a.png', ['/w/a/out/a.png']]);
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Edit', tool_input: { file_path: '/private/tmp/claude-501/s/532201965528/scratchpad/x.py' } });
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Bash', tool_input: { command: 'curl https://x?k=sk0123456789012345678901234567890123456789abc' } });
+  assert.deepEqual(tools(d).slice(-2).map(l => l.target), ['/private/tmp/claude-501/s/532201965528/scratchpad/x.py', 'curl https://x?…'],'a long path stays, a long opaque string goes');
+  assert.deepEqual(todo.plan, [{ text: 'Study', status: 'completed' }, { text: 'Model', status: 'in_progress' }]);
+  assert.deepEqual(task.task, { id: '2', status: 'completed' });
+  const all = readFileSync(join(d, 'feed', 'tools', readdirSync(join(d, 'feed', 'tools'))[0]), 'utf8');
+  assert.ok(!/SHOULD-NOT-LAND|ghp_abc|xyz|t0k/.test(all), 'no output, no file body, no secret');
+  assert.equal(turnLines(d), 0, 'the turn feed stays as it was');
+});
+
+test('codex tool calls: a shell command as an array, apply_patch\'s files, update_plan given as a JSON string', () => {
+  const d = fresh();
+  const codex = (p: object) => run(d, p, { ORCH_AGENT: 'codex' });
+  codex({ session_id: 'c1', hook_event_name: 'PostToolUse', cwd: '/w/b', tool_name: 'shell', tool_input: { command: ['bash', '-lc', 'npm test'] } });
+  codex({ session_id: 'c1', hook_event_name: 'PostToolUse', cwd: '/w/b', tool_name: 'apply_patch', tool_input: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n*** Add File: docs/shot.png\n*** End Patch' });
+  codex({ session_id: 'c1', hook_event_name: 'PostToolUse', cwd: '/w/b', tool_name: 'update_plan', tool_input: JSON.stringify({ plan: [{ step: 'Read the code', status: 'completed' }, { step: 'Write it', status: 'in_progress' }] }) });
+  const [sh, patch, plan] = tools(d);
+  assert.deepEqual([sh.agent, sh.target], ['codex', 'bash -lc npm test']);
+  assert.deepEqual([patch.target, patch.paths], ['src/a.ts', ['docs/shot.png']]);
+  assert.deepEqual(plan.plan, [{ text: 'Read the code', status: 'completed' }, { text: 'Write it', status: 'in_progress' }]);
+});
+
+test('a prompt that mentions PostToolUse is still a prompt, and headless runs leave no heartbeat', () => {
+  const d = fresh();
+  run(d, { session_id: 's1', hook_event_name: 'UserPromptSubmit', cwd: '/x', prompt: 'why does PostToolUse fire twice?' });
+  run(d, { session_id: 'h1', hook_event_name: 'PostToolUse', cwd: '/x', tool_name: 'Bash', tool_input: { command: 'ls' } }, { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' });
+  assert.deepEqual(tools(d), []);
+  assert.equal(lines(d)[0].prompt, 'why does PostToolUse fire twice?');
+});
