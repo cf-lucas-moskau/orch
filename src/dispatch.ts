@@ -16,6 +16,8 @@ export type Worker = {
   topic?: string;
   // The routine that started it (orch run --routine); without a topic it shows under routines, not Unsorted.
   routine?: string;
+  // Its brief's numbered steps (src/progress.ts parseSteps), the checklist `orch progress` ticks.
+  steps?: string[];
 };
 export type Live = {
   agent_status: string; focused?: boolean; pane_id: string; name?: string; agent_session?: { value?: string };
@@ -232,7 +234,8 @@ export const SERIOUS = '/pstack:poteto-mode';
 const installs = (cloned: string[] = []) => cloned.filter(c => c.replace(/\/+$/, '').split('/').at(-1) === 'node_modules');
 
 // sync: off for a colleague's PR branch and a stacked worker, whose base is not the default branch.
-export function workerBrief(task: string, p: Project, w: Pick<Worker, 'name' | 'branch' | 'cloned'>, sync = true): string {
+// orchDir: where orch runs, for the progress line (src/progress.ts); without it the brief has none.
+export function workerBrief(task: string, p: Project, w: Pick<Worker, 'name' | 'branch' | 'cloned'>, sync = true, orchDir?: string): string {
   const gates = p.gates.length ? p.gates.map(g => `\`${g}\``).join(', ') : 'none registered; run the repo\'s own tests';
   return [
     `# Brief for worker ${w.name}`, '',
@@ -257,6 +260,8 @@ export function workerBrief(task: string, p: Project, w: Pick<Worker, 'name' | '
     // Parallel workers on one repo collide at merge time; merging the default branch in before the last test run catches it
     // while it is cheap. A merge, never a rebase: history is not rewritten, so a normal push updates the PR (no force push).
     ...sync ? [`Other workers: before the final test run, merge origin/<default> into your branch (\`git fetch origin\` then \`git merge --no-edit origin/<default>\`; your changes stay uncommitted; never rebase, and never \`git stash\` or \`--autostash\`: the stash is shared by every worktree of the repo, so another worker can drop yours. If git refuses because your uncommitted changes touch merged files, save them first with \`git diff --binary HEAD > "$(git rev-parse --git-dir)/wip.patch"\`, check the file isn't empty, then \`git reset -q --hard\`, merge, and \`git apply --3way "$(git rev-parse --git-dir)/wip.patch"\`) and rerun the tests. If orch tells you another worker changes the same files, merge early and keep your change out of their way; mention any such overlap in your report.`] : [],
+    // A 30-minute turn showed nothing on the cockpit until its end (18.12.); the topic card shows these marks live.
+    ...orchDir ? [`Progress: when you start each step of the task, run \`npm --prefix ${orchDir} run -s orch -- progress <step number or words> "<what you are doing now, one line>" [--eta <minutes>m]\` from your worktree; Lucas watches it on the cockpit. If it fails (a sandbox), carry on without it.`] : [],
     `Disk: this Mac is often short on space; check df before writing more than 500 MB and keep installs and copies minimal.`,
     // A killed Chrome leaves a 2 GB copy of itself in the per-user X folder; 61 of them held 130 GB by du (2026-11-30).
     `Browsers: close every browser you start (\`await browser.close()\` in a finally block, Playwright MCP browser_close); never kill -9 Chrome or Chromium. A killed Chrome leaves a 2 GB copy of itself on disk.`,

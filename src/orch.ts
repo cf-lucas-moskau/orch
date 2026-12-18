@@ -28,6 +28,7 @@ import { tempo as tempoCmd } from './tempo-io.ts';
 import { attachTopic, topic as topicCmd } from './topics-io.ts';
 import { todo as todoCmd } from './todos-io.ts';
 import { cleanTitle } from './topics.ts';
+import { inside, parseMark, parseSteps } from './progress.ts';
 import { statusLines } from './accounts.ts';
 import { activeName, expiries, loadAccounts, loadState as loadSeats } from './accounts-io.ts';
 import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewPrompt, type Finding, type Merged } from './review.ts';
@@ -336,7 +337,7 @@ function startWorker(p: Project, name: string, kind: Kind, task: string, extra: 
   const rec: Worker = {
     name, kind, ...extra, repo: p.repo, repoPath: p.path, task, branch, worktree: path, workspace, pane,
     sid: herdr('agent', 'get', name).result?.agent?.agent_session?.value ?? '', started: stamp(), status: 'running',
-    ...cloned.length ? { cloned } : {},
+    ...cloned.length ? { cloned } : {}, ...briefSteps(task),
   };
   saveWorkers([...loadWorkers(), rec]);
   if (started.error) {
@@ -345,7 +346,7 @@ function startWorker(p: Project, name: string, kind: Kind, task: string, extra: 
   }
   const brief = join(root, 'briefs', `${name}.md`);
   mkdirSync(join(root, 'briefs'), { recursive: true });
-  writeFileSync(brief, potetoLine(rec, potetoSkill()) + workerBrief(task, p, rec, !extra.prHead && !stacked));
+  writeFileSync(brief, potetoLine(rec, potetoSkill()) + workerBrief(task, p, rec, !extra.prHead && !stacked, root));
   nudge(name);
   const prompt = workerPrompt(brief);
   let sent = trySubmit(name, prompt);
@@ -367,6 +368,35 @@ function startWorker(p: Project, name: string, kind: Kind, task: string, extra: 
   saveWorkers(loadWorkers().map(w => w.name === name && w.status === 'running' ? { ...w, prompted: stamp() } : w));
   log(`run ${name} (${kind}${extra.pair ? `, pair ${extra.pair}` : ''}) on ${p.repo} (${branch}, pane ${pane}): ${task.slice(0, 120)}`);
   console.log(`${name} (${kind}) ${status} in ${pane}, worktree ${path}`);
+}
+
+// The task's numbered steps, or those of the first markdown file it points at ("Read /…/x-task.md and do what it says").
+function briefSteps(task: string): { steps?: string[] } {
+  let steps = parseSteps(task);
+  for (const f of task.match(/\/[^\s"'`]+\.md\b/g) ?? []) {
+    if (steps.length) break;
+    try { steps = parseSteps(readFileSync(f, 'utf8')); } catch { /* not there */ }
+  }
+  return steps.length ? { steps } : {};
+}
+
+// orch progress <step> "<line>" [--eta 10m] [--worker <name>]: a worker ticks its step. The worker is the running one
+// whose worktree holds the folder it ran from (npm keeps that in INIT_CWD). Each worker appends to its own
+// progress/<name>.jsonl, so no two writers share a file.
+function progress(args: string[]) {
+  const at = args.indexOf('--worker');
+  const named = at >= 0 ? args[at + 1] : undefined;
+  const mark = parseMark(args.filter((_, i) => at < 0 || (i !== at && i !== at + 1)), new Date().toISOString());
+  if (typeof mark === 'string') die(mark);
+  const cwd = process.env.INIT_CWD || process.cwd();
+  const running = loadWorkers().filter(w => w.status === 'running');
+  const w = named ? running.find(x => x.name === named) : running.find(x => cwd === x.worktree || inside(cwd, x.worktree));
+  if (!w) die(named ? `no running worker ${named}` : `no running worker has its worktree at ${cwd}; pass --worker <name>`);
+  mkdirSync(join(root, 'progress'), { recursive: true });
+  appendFileSync(join(root, 'progress', `${w!.name}.jsonl`), `${JSON.stringify(mark)}\n`);
+  const steps = w!.steps ?? [];
+  const n = /^\d+$/.test(mark.step) ? Number(mark.step) : 0;
+  console.log(`${w!.name}: ${n && steps.length ? `step ${n} of ${steps.length}${steps[n - 1] ? ` (${steps[n - 1]})` : ''}` : mark.step}: ${mark.text}${mark.eta ? `, about ${mark.eta} min` : ''}`);
 }
 
 // Why orch must not type into this agent now (canSteer), from its live state and what sits in its input box.
@@ -519,6 +549,9 @@ function cleanup([name, ...args]: string[]) {
   const scratch = scratchDir(CLAUDE_TMP, w.worktree);
   const hadScratch = existsSync(scratch);
   rmSync(scratch, { recursive: true, force: true });
+  // Its step marks go with it, so a later worker under the same name starts with none (the cockpit also skips marks
+  // older than a worker's start).
+  rmSync(join(root, 'progress', `${name}.jsonl`), { force: true });
   saveWorkers(loadWorkers().map(x => x.name === name && x.status === 'running' ? { ...x, status: 'closed' } : x));
   const extra = [kept.length ? `${kept.join(', ')} saved to ${saved}` : '', downed.length ? `compose ${downed.join(', ')} down -v` : '', hadScratch ? 'scratch folder deleted' : ''].filter(Boolean).join(', ');
   log(`cleanup ${name}${abandon ? ' (abandoned, the user decided)' : ''}: pane ${w.pane} closed, worktree removed${extra ? `, ${extra}` : ''}, branch ${w.branch} kept`);
@@ -1223,5 +1256,5 @@ async function diskReport() {
 }
 
 const [cmd, ...args] = process.argv.slice(2);
-const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }), todo: a => todoCmd(root, a, { log, die, now: stamp() }) };
+const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, progress, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }), todo: a => todoCmd(root, a, { log, die, now: stamp() }) };
 (cmds[cmd] ?? (() => die(`commands: ${Object.keys(cmds).join(', ')}`)))(args);

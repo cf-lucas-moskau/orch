@@ -10,7 +10,9 @@ export type Stage = typeof STAGES[number];
 export const isStage = (s: string): s is Stage => (STAGES as readonly string[]).includes(s);
 // who: 'you' (Lucas), 'orch', or a worker's name. stage: the event moved the topic there. ref: what the event is
 // about, a url or a local file (a review, a decision), opened from the timeline.
-export type TopicEvent = { ts: string; who: string; text: string; stage?: Stage; ref?: string };
+// worker: the worker a log.md event belongs to (derived only, never stored), so its PR or review puts only that
+// worker in check.
+export type TopicEvent = { ts: string; who: string; text: string; stage?: Stage; ref?: string; worker?: string };
 // url: an http(s) link or an absolute local path (a markdown file, a screenshot, a clip).
 export type TopicLink = { label: string; url: string };
 export type Topic = {
@@ -140,6 +142,8 @@ export type Signals = {
   // topic, so a to-do's messages join its topic.
   turns?: Turn[];
   todoTopic?: (id: string) => string | undefined;
+  // Each running worker's heartbeat (src/progress.ts): its newest tool call and whether it went quiet while working.
+  lanes?: Record<string, { last?: string; stalled: boolean }>;
 };
 
 const field = (md: string, k: string) => md.match(new RegExp(`^- ${k}: (.*)$`, 'm'))?.[1]?.trim() ?? '';
@@ -235,11 +239,13 @@ export function logEvents(t: Topic, s: Signals): TopicEvent[] {
     else if (verb === 'gates' && workerNames.has(name.replace(/:$/, ''))) e = { ts, who: name.replace(/:$/, ''), text: `gates: ${rest.split(': ').slice(1).join(': ')}`, ...(/all passed/.test(rest) ? { stage: 'check' as const } : {}) };
     else if (verb === 'review') {
       const r = rest.match(/^(\S+) (\S+): (.*) -> reviews\/(\S+)$/);
-      if (r && (repos.has(r[1]) && (branches.has(r[2]) || [...branches].some(b => r[2].startsWith(`${b}-`)) || repoNames(t).has(r[1]))))
-        e = { ts, who: 'orch', text: `review of ${r[1]}: ${r[3]}`, stage: 'check', ref: `${s.root}/reviews/${r[4]}` };
+      if (r && (repos.has(r[1]) && (branches.has(r[2]) || [...branches].some(b => r[2].startsWith(`${b}-`)) || repoNames(t).has(r[1])))) {
+        const by = mine.find(w => w.repo === r[1] && [w.branch, w.prHead].some(b => b && (r[2] === b || r[2].startsWith(`${b}-`))));
+        e = { ts, who: 'orch', text: `review of ${r[1]}: ${r[3]}`, stage: 'check', ref: `${s.root}/reviews/${r[4]}`, ...(by ? { worker: by.name } : {}) };
+      }
     } else if (verb === 'open-pr' && workerNames.has(name)) {
       const url = rest.match(/https:\S+/)?.[0];
-      e = { ts, who: 'orch', text: `opened ${url?.match(/\/([^/]+)\/pull\/(\d+)/)?.slice(1).join(' #') ?? 'a PR'}`, stage: 'check', ...(url ? { ref: url } : {}) };
+      e = { ts, who: 'orch', text: `opened ${url?.match(/\/([^/]+)\/pull\/(\d+)/)?.slice(1).join(' #') ?? 'a PR'}`, stage: 'check', worker: name, ...(url ? { ref: url } : {}) };
     }
     else if (verb === 'merge') {
       const r = rest.match(/^(\S+) #(\d+) \(([^)]*)\): squash-merged/);
@@ -289,33 +295,56 @@ export function turnEvents(t: Topic, s: Signals): TopicEvent[] {
   return out;
 }
 
+// What a topic is doing now, several at once: its workers building (last: the newest tool call among them, so the page
+// pulses while one is fresh), in check, gone quiet while working; asks waiting on Lucas; or shipped with nothing left.
+export type Chip =
+  | { kind: 'building'; n: number; last?: string }
+  | { kind: 'checking'; n: number }
+  | { kind: 'you'; ids: string[] }
+  | { kind: 'stalled'; names: string[] }
+  | { kind: 'shipped' };
+
 export type TopicView = Topic & {
-  // The stage derived from what runs and waits now, else the latest move.
-  stage: Stage; live: boolean; moved: string; asks: string[]; workers: string[]; decisions: string[];
+  // The stage derived from what runs and waits now, else the latest move. chips: the live state the page shows.
+  stage: Stage; chips: Chip[]; live: boolean; moved: string; asks: string[]; workers: string[]; decisions: string[];
 };
 
-// Live signals first: an open ask makes it yours, a running worker builds or is in check (its gates passed, a review
-// ran or a PR opened since it started). Without one, the newest event that moved the topic, stored or from the log.
+// A running worker builds the topic or is in check (its gates passed, a review ran or a PR opened since it started),
+// or has stalled (its heartbeat says so). An open ask makes it wait on you beside that, never instead of it. Without
+// either, the newest event that moved the topic, stored or from the log.
 export function deriveTopic(t: Topic, s: Signals): TopicView {
   const events = [...t.events, ...logEvents(t, s), ...turnEvents(t, s)].sort((a, b) => a.ts.localeCompare(b.ts));
-  const asks = s.items.filter(i => askTopic([t], i, s)?.id === t.id).map(i => i.key);
+  const mine = s.items.filter(i => askTopic([t], i, s)?.id === t.id);
+  const asks = mine.map(i => i.key);
   const running = s.workers.filter(w => w.status === 'running' && (!s.live || s.live.has(w.pane)) && workerOf(t, w));
-  const checking = running.some(w => events.some(e => e.stage === 'check' && e.ts >= (w.started ?? '').slice(0, 16)
-    && (e.who === w.name || e.text.includes(w.name) || e.text.includes(w.repo))));
+  const inCheck = (w: Worker) => events.some(e => e.stage === 'check' && e.ts >= (w.started ?? '').slice(0, 16)
+    && (e.worker ? e.worker === w.name : e.who === w.name || e.text.includes(w.name)));
+  const stalled = running.filter(w => s.lanes?.[w.name]?.stalled);
+  const checking = running.filter(w => !stalled.includes(w) && inCheck(w));
+  const building = running.filter(w => !stalled.includes(w) && !checking.includes(w));
   const moved = events.filter(e => e.stage).at(-1);
-  const stage: Stage = asks.length ? 'you' : running.length ? (checking ? 'check' : 'build') : moved?.stage ?? t.stage;
+  const stage: Stage = running.length ? (checking.length && !building.length ? 'check' : 'build') : asks.length ? 'you' : moved?.stage ?? t.stage;
+  const last = building.map(w => s.lanes?.[w.name]?.last ?? '').sort().at(-1);
+  const chips: Chip[] = [
+    ...mine.length ? [{ kind: 'you' as const, ids: [...new Set(mine.map(i => i.kind === 'decision' ? i.key : i.key.match(/^\w+:([^@]+)@/)?.[1] || i.kind))] }] : [],
+    ...building.length ? [{ kind: 'building' as const, n: building.length, ...(last ? { last } : {}) }] : [],
+    ...checking.length ? [{ kind: 'checking' as const, n: checking.length }] : [],
+    ...stalled.length ? [{ kind: 'stalled' as const, names: stalled.map(w => w.name) }] : [],
+    ...!running.length && stage === 'shipped' ? [{ kind: 'shipped' as const }] : [],
+  ];
   return {
-    ...t, stage, events, live: running.length > 0, moved: events.at(-1)?.ts ?? t.opened, asks,
+    ...t, stage, chips, events, live: running.length > 0, moved: events.at(-1)?.ts ?? t.opened, asks,
     workers: [...new Set(workersOf(t, s.workers).map(w => w.name))],
     decisions: s.decisions.filter(d => decisionOf(t, d, s.workers)).map(d => d.id),
   };
 }
 
-// The order the cockpit lists them: waiting on you, then moving, then shipped; inside each, most recently moved first.
-const ORDER: Record<Stage, number> = { you: 0, new: 1, plan: 1, build: 1, check: 1, shipped: 2 };
+// The order the cockpit lists them: waiting on you, then live work, then the rest, shipped last; inside each, most
+// recently moved first.
+const rank = (t: TopicView) => t.chips.some(c => c.kind === 'you') || t.stage === 'you' ? 0 : t.live ? 1 : t.stage === 'shipped' ? 3 : 2;
 // Archived topics are only listed, so their timelines are never derived.
 export function topicBoard(topics: Topic[], s: Signals): { open: TopicView[]; closed: Topic[] } {
-  const byMove = (a: TopicView, b: TopicView) => ORDER[a.stage] - ORDER[b.stage] || b.moved.localeCompare(a.moved);
+  const byMove = (a: TopicView, b: TopicView) => rank(a) - rank(b) || b.moved.localeCompare(a.moved);
   return {
     open: topics.filter(t => !t.closed).map(t => deriveTopic(t, s)).sort(byMove),
     closed: topics.filter(t => t.closed).sort((a, b) => String(b.closed).localeCompare(String(a.closed))),

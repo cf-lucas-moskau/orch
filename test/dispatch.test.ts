@@ -203,6 +203,9 @@ test('worker brief carries task, gates and the commit rule; the prompt is one li
   assert.match(b, /^Editing files: use the Edit and Write tools, never shell heredocs/m);
   assert.match(b, /removed when you are done, with their volumes \(`docker run --rm`, or `docker rm -f -v <name>`/);
   assert.ok(!workerBrief('x', parseProjects(md)[1], { name: 'pr7', branch: 'orch/pr7' }, false).includes('Other workers:'), 'no merge line for PR or stacked workers');
+  assert.match(workerBrief('x', parseProjects(md)[1], { name: 'flag', branch: 'orch/flag' }, true, '/Users/me/orch'),
+    /^Progress: when you start each step of the task, run `npm --prefix \/Users\/me\/orch run -s orch -- progress <step number or words> "<what you are doing now, one line>" \[--eta <minutes>m\]` from your worktree;/m);
+  assert.ok(!b.includes('Progress:'), 'no progress line without orch\'s folder');
   assert.match(b, /^Other workers: before the final test run, merge origin\/<default> into your branch \(`git fetch origin` then `git merge --no-edit origin\/<default>`; your changes stay uncommitted; never rebase, and never `git stash` or `--autostash`: the stash is shared by every worktree .*`git apply --3way "\$\(git rev-parse --git-dir\)\/wip\.patch"`\) and rerun the tests\. .*mention any such overlap in your report\.$/m);
   assert.match(b, /^Disk: this Mac is often short on space; check df before writing more than 500 MB and keep installs and copies minimal\.$/m);
   assert.match(b, /^Browsers: close every browser you start .*never kill -9 Chrome/m);

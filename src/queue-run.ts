@@ -4,7 +4,7 @@
 // Tailnet requests need a token cookie (secrets/queue-token), set by a one-time login link printed to stdout; localhost needs none.
 import { execFile, spawnSync } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants as fsConstants, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lookup as dnsLookup } from 'node:dns';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
 import { get as httpsGet } from 'node:https';
@@ -24,6 +24,7 @@ import { feedTurns, todoThread, type Turn } from './tags.ts';
 import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from './todos-io.ts';
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
+import { addCalls, callsOf, imageCandidates, inside, isCall, isMark, jsonLines, lane, newIndex, pulseOf, type CallIndex, type Lane, type Mark, type ToolCall } from './progress.ts';
 import { parseCap } from './dispatch.ts';
 import type { Account, AccountsState } from './accounts.ts';
 
@@ -75,8 +76,8 @@ function orchTurns(since: string): Turn[] {
 type FeedCache = Map<string, { ino: number; size: number; rest: Buffer; events: FeedEvent[] }>;
 const feedFiles: FeedCache = new Map();
 const feedFile = (f: string) => readFeed(feedFiles, f, () => true);
-function readFeed(cache: FeedCache, f: string, keep: (e: FeedEvent) => boolean, mark = ''): FeedEvent[] {
-  const p = join(root, 'feed', f);
+function readFeed(cache: FeedCache, f: string, keep: (e: FeedEvent) => boolean, mark = '', dir = 'feed'): FeedEvent[] {
+  const p = join(root, dir, f);
   let s: ReturnType<typeof statSync>;
   try { s = statSync(p); } catch { cache.delete(f); return []; }
   let c = cache.get(f);
@@ -100,8 +101,54 @@ function readFeed(cache: FeedCache, f: string, keep: (e: FeedEvent) => boolean, 
       }
     } finally { closeSync(fd); }
   }
-  for (const k of cache.keys()) if (!existsSync(join(root, 'feed', k))) cache.delete(k);
+  for (const k of cache.keys()) if (!existsSync(join(root, dir, k))) cache.delete(k);
   return c.events;
+}
+
+// The heartbeat (feed/tools/<date>.jsonl, a line per tool call of every session): the last two days and every day
+// since the oldest running worker started, read like the feed, once and then only new bytes.
+// Each file's events are indexed once as they arrive (src/progress.ts addCalls); a file that was replaced or left the
+// window rebuilds the index.
+const toolFiles: FeedCache = new Map();
+let toolIdx = newIndex();
+const indexed = new Map<string, { events: unknown[]; n: number }>();
+function toolIndex(workers: Worker[]): CallIndex {
+  const files = list(join('feed', 'tools')).filter(f => /^\d{4}-\d\d-\d\d\.jsonl$/.test(f)).sort();
+  const since = workers.filter(w => w.status === 'running').map(w => (w.started ?? '').slice(0, 10)).filter(Boolean).sort()[0] ?? '9999';
+  const days = files.filter((f, i) => i >= files.length - 2 || f.slice(0, 10) >= since);
+  for (const k of toolFiles.keys()) if (!days.includes(k)) toolFiles.delete(k);
+  const now = days.map(f => [f, readFeed(toolFiles, f, isCall, '"PostToolUse"', join('feed', 'tools')) as unknown as ToolCall[]] as const);
+  if ([...indexed.keys()].some(f => !days.includes(f)) || now.some(([f, evs]) => indexed.has(f) && indexed.get(f)!.events !== evs)) {
+    toolIdx = newIndex(); indexed.clear();
+  }
+  for (const [f, evs] of now) {
+    const n = indexed.get(f)?.n ?? 0;
+    if (evs.length > n) addCalls(toolIdx, evs.slice(n));
+    indexed.set(f, { events: evs, n: evs.length });
+  }
+  return toolIdx;
+}
+const startedMs = (w: Worker) => { const t = new Date((w.started ?? '').replace(' ', 'T')).getTime(); return isNaN(t) ? 0 : t; };
+const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
+// The one place a running worker's live state is put together (src/progress.ts lane): its calls, its own marks since
+// it started, the images it named that still exist inside its worktree (by the real path, so a symlink can't lead
+// out), newest first. A worker whose inputs break its lane shows no card; the cockpit goes on.
+function lanes(workers: Worker[], idx: CallIndex, now: number): Record<string, Lane> {
+  const out: Record<string, Lane> = {};
+  for (const w of workers.filter(x => x.status === 'running')) {
+    try {
+      const mine = callsOf(idx, w, startedMs(w));
+      const marks = jsonLines<Mark>(read(join('progress', `${w.name}.jsonl`)), isMark);
+      const tree = real(w.worktree);
+      const images = tree ? imageCandidates(mine, w.worktree).slice(0, 200).flatMap(p => {
+        const r = real(p);
+        const t = r && inside(r, tree) && MEDIA_EXT.test(r) ? mtime(r) : null;
+        return t === null ? [] : [{ p: r!, t }];
+      }).sort((a, b) => b.t - a.t).map(x => x.p) : [];
+      out[w.name] = lane(w, { calls: mine, marks, images: [...new Set(images)], status: livePanes?.get(w.pane), since: startedMs(w) }, now);
+    } catch (e) { console.error(`lane ${w.name}: ${(e as Error).message}`); }
+  }
+  return out;
 }
 
 // Never loadIdeas: it migrates and writes. This page only reads.
@@ -170,7 +217,8 @@ function art() {
 }
 
 // The files and links the last build named; /media and /doc serve only these, /api/frame probes only these urls.
-let allowed: { media: Set<string>; docs: Set<string>; urls: Set<string> } | null = null;
+// lane: a live card's pictures, each with its worker's worktree; checked again on every request (laneFile).
+let allowed: { media: Set<string>; docs: Set<string>; urls: Set<string>; lane: Map<string, string> } | null = null;
 function ledger(): Ledger {
   const id = ideas();
   const workers = json<Worker[]>('workers.json', []);
@@ -198,7 +246,7 @@ function routines(): Routine[] {
 function fingerprint(): string {
   const st = (p: string) => { try { const s = statSync(join(root, p)); return `${s.mtimeMs}:${s.size}`; } catch { return '-'; } };
   const parts: string[] = ['workers.json', 'log.md', 'local.md', 'policies.md', 'routines/state.json', 'accounts/state.json', 'accounts/config.json'].map(st);
-  for (const d of ['decisions', 'topics', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox'])
+  for (const d of ['decisions', 'topics', 'routines', 'notes', 'ideas', 'ideas/progress', 'ideas/inbox', 'progress'])
     for (const f of list(d)) parts.push(`${d}/${f}=${st(join(d, f))}`);
   // Only live to-do files: not todos/archive/, not the list's lock.
   for (const f of list('todos').filter(f => /^T-\d+\.json$/.test(f))) parts.push(`todos/${f}=${st(join('todos', f))}`);
@@ -208,6 +256,10 @@ function fingerprint(): string {
   const newest = new Map<string, string>();
   for (const e of ev) { const k = inFolder(e.cwd, roots) || e.sid === orchSid ? `orch:${e.sid}` : e.sid || e.cwd; if ((newest.get(k) ?? '') < e.ts) newest.set(k, e.ts); }
   parts.push(JSON.stringify([...newest].sort()));
+  // Running workers' heartbeat each (count, newest call, quiet past the stall threshold), so their live cards move;
+  // other sessions' calls change nothing.
+  const idx = toolIndex(workers), at = Date.now();
+  parts.push(JSON.stringify(workers.filter(w => w.status === 'running').map(w => pulseOf(idx, w, at))));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
 }
@@ -240,13 +292,14 @@ function build() {
   const day = (s: string) => /^\d{4}-\d\d-\d\d/.test(s) && !isNaN(Date.parse(`${s.slice(0, 10)}T00:00:00Z`)) ? s.slice(0, 10) : localStamp(now).slice(0, 10);
   const oldest = [...topics.filter(t => !t.closed).map(t => day(t.opened)), ...allTodos.filter(live).map(t => day(t.created))].sort()[0] ?? day('');
   const turns = orchTurns(new Date(Date.parse(`${oldest}T00:00:00Z`) - 864e5).toISOString().slice(0, 10));
+  const laneOf = lanes(l.workers, toolIndex(l.workers), now.getTime());
   const signals: Signals = { root, workers: l.workers, items, decisions: l.decisions, log: l.log, routines: state, results, live: livePanes,
-    turns, todoTopic: id => allTodos.find(t => t.id === id)?.topic };
+    turns, todoTopic: id => allTodos.find(t => t.id === id)?.topic, lanes: laneOf };
   const board = topicBoard(topics, signals);
   const stops = l.feed.filter(e => e.event === 'Stop');
   const views = board.open.map(t => {
     const f = topicFiles(t, items, l.decisions, stops, l.workers, root, homedir());
-    return { ...t, media: f.media.filter(p => existsSync(p)), docs: f.docs.filter(p => existsSync(p)) };
+    return { ...t, media: f.media.filter(p => existsSync(p)), docs: f.docs.filter(p => existsSync(p)), lanes: t.workers.flatMap(n => laneOf[n] ? [laneOf[n]] : []) };
   });
   // The archive only lists and reopens: no timelines or files.
   const archive = board.closed.map(t => ({ id: t.id, title: t.title, line: t.line, closed: t.closed }));
@@ -271,6 +324,7 @@ function build() {
   const todoFiles = [...todos.open, ...todos.doneToday].flatMap(r => [...(r.source.doc ? [r.source.doc] : []), ...r.links.map(l => l.url).filter(local)]);
   allowed = {
     media: new Set([...items.flatMap(i => i.media), ...views.flatMap(v => v.media), ...todoFiles.filter(p => MEDIA_EXT.test(p))]),
+    lane: new Map(l.workers.filter(w => w.status === 'running' && laneOf[w.name]).flatMap(w => laneOf[w.name].images.map(p => [p, w.worktree] as [string, string]))),
     docs: new Set([...items.flatMap(i => i.docs), ...views.flatMap(v => v.docs), ...todoFiles.filter(p => /\.(md|markdown|txt)$/i.test(p))]),
     // Only topic links, never event refs or ask links: the probe's allowlist.
     urls: new Set(views.flatMap(v => v.links.map(k => k.url))),
@@ -557,7 +611,16 @@ function newLoginLink() {
 
 const TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
 
-function sendFile(req: IncomingMessage, res: ServerResponse, path: string, type: string) {
+// A live card's picture, as it is now: a plain file, no symlink at any point of its path, inside its worker's worktree.
+// The build's check is not trusted: the file may have been swapped since.
+function laneFile(p: string, worktree: string): boolean {
+  const tree = real(worktree);
+  try { if (!lstatSync(p).isFile()) return false; } catch { return false; }
+  return !!tree && real(p) === p && inside(p, tree) && MEDIA_EXT.test(p);
+}
+
+// noFollow: refuse a symlink that appears between the check and the open.
+function sendFile(req: IncomingMessage, res: ServerResponse, path: string, type: string, noFollow = false) {
   let size: number;
   try { size = statSync(path).size; } catch { return reply(res, 404, { error: 'gone' }); }
   const range = req.headers.range?.match(/^bytes=(\d*)-(\d*)$/);
@@ -568,7 +631,7 @@ function sendFile(req: IncomingMessage, res: ServerResponse, path: string, type:
     if (start > end || start >= size) { res.writeHead(416, { 'content-range': `bytes */${size}` }); return res.end(); }
     code = 206;
   }
-  const stream = createReadStream(path, size ? { start, end } : {});
+  const stream = createReadStream(path, { ...(size ? { start, end } : {}), ...(noFollow ? { flags: fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW } : {}) });
   stream.on('error', () => res.headersSent ? res.destroy() : reply(res, 404, { error: 'gone' }));
   res.on('close', () => stream.destroy());
   stream.once('open', () => {
@@ -645,6 +708,11 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   if (req.method === 'GET' && (url.pathname === '/media' || url.pathname === '/doc')) {
     const p = url.searchParams.get('p') ?? '';
     cockpit();
+    // A live card's picture is checked as one even when a report or decision lists it too.
+    if (url.pathname === '/media' && allowed!.lane.has(p)) {
+      if (!laneFile(p, allowed!.lane.get(p)!)) return reply(res, 404, { error: 'not inside the worktree' });
+      return sendFile(req, res, p, TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream', true);
+    }
     if (!(url.pathname === '/media' ? allowed!.media.has(p) || isShot(p) : allowed!.docs.has(p))) return reply(res, 404, { error: 'not in the queue' });
     return sendFile(req, res, p, url.pathname === '/media' ? TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' : 'text/plain; charset=utf-8');
   }

@@ -70,7 +70,9 @@ test('a running worker builds the topic, gates or a review put it in check, an o
   const decisions = [{ id: 'D-158', md: decisionMd('D-158', 'open') }];
   const items = buildQueue({ root: '/orch', decisions, workers: [], feed: [], ideas: [], ideaFiles: {}, log: '', prStates: {} } as Ledger);
   const yours = deriveTopic(t, signals({ workers: [w], log, decisions, items }));
-  assert.equal(yours.stage, 'you');
+  assert.equal(yours.stage, 'check', 'an open decision no longer hides the worker that runs');
+  assert.deepEqual(yours.chips, [{ kind: 'you', ids: ['D-158'] }, { kind: 'checking', n: 1 }]);
+  assert.equal(deriveTopic(t, signals({ workers: [{ ...w, status: 'closed' }], log: '', decisions, items })).stage, 'you', 'with nothing running, the ask is the stage');
   assert.deepEqual(yours.asks, ['D-158']);
   assert.deepEqual(yours.decisions, ['D-158']);
   assert.ok(yours.events.some(e => e.text === 'D-158 asks you: Commit the ASK work?' && e.ref === '/orch/decisions/D-158.md'));
@@ -210,6 +212,42 @@ test('a decision filed without --topic and matching no topic still reaches the q
   const items = buildQueue({ root: '/orch', decisions: [d], workers: [], feed: [], ideas: [], ideaFiles: {}, log: '', prStates: {} } as Ledger);
   assert.deepEqual(items.map(i => [i.key, i.kind]), [['D-200', 'decision']]);
   assert.equal(askTopic([topic('ask', { match: ['ask-prep'] })], items[0], { workers: [], decisions: [d] }), undefined);
+});
+
+test('chips say everything a topic does at once: building with its freshest call, stalled, waiting on you; the list puts yours first, then live work', () => {
+  const t = topic('helm', { match: ['helm-a', 'helm-b', 'helm-c'] });
+  const lanes = { 'helm-a': { last: '2026-12-18T08:30:00Z', stalled: false }, 'helm-b': { last: '2026-12-18T08:31:00Z', stalled: false }, 'helm-c': { last: '2026-12-18T08:00:00Z', stalled: true } };
+  const ws = [worker('helm-a', { repo: 'evr' }), worker('helm-b', { repo: 'evr' }), worker('helm-c', { repo: 'evr' })];
+  const v = deriveTopic(t, signals({ workers: ws, lanes }));
+  assert.deepEqual(v.chips, [{ kind: 'building', n: 2, last: '2026-12-18T08:31:00Z' }, { kind: 'stalled', names: ['helm-c'] }]);
+  assert.equal(v.stage, 'build');
+  const shipped = deriveTopic(topic('s', { events: [{ ts: '2026-12-09 09:00', who: 'orch', text: 'merged', stage: 'shipped' }] }), signals({}));
+  assert.deepEqual(shipped.chips, [{ kind: 'shipped' }]);
+  assert.deepEqual(deriveTopic(topic('quiet'), signals({})).chips, [], 'nothing runs, waits or shipped: no chip, the page shows the stage');
+
+  const decisions = [{ id: 'D-179', md: decisionMd('D-179', 'open', '- Topic: waits\n') }];
+  const items = buildQueue({ root: '/orch', decisions, workers: [], feed: [], ideas: [], ideaFiles: {}, log: '', prStates: {} } as Ledger);
+  const b = topicBoard([
+    topic('idle', { opened: '2026-12-09 12:00' }),
+    topic('live', { match: ['helm-a'], opened: '2026-12-09 09:00' }),
+    topic('waits', { opened: '2026-12-09 08:00' }),
+    topic('done', { events: [{ ts: '2026-12-09 13:00', who: 'orch', text: 'merged', stage: 'shipped' }] }),
+  ], signals({ workers: [worker('helm-a', { repo: 'evr' })], decisions, items, lanes }));
+  assert.deepEqual(b.open.map(x => x.id), ['waits', 'live', 'idle', 'done']);
+  assert.deepEqual(b.open[0].chips, [{ kind: 'you', ids: ['D-179'] }]);
+});
+
+test('one worker\'s PR or review puts only that worker in check, not another on the same repo', () => {
+  const t = topic('pair', { match: ['a', 'b'] });
+  const ws = [worker('a', { repo: 'evr', branch: 'orch/a' }), worker('b', { repo: 'evr', branch: 'orch/b' })];
+  const log = [
+    '- 2026-12-09 11:21 open-pr a (autonomous): https://github.com/o/evr/pull/3',
+    '- 2026-12-09 11:25 review evr orch/a: 2 findings -> reviews/r.md',
+  ].join('\n');
+  const v = deriveTopic(t, signals({ workers: ws, log }));
+  assert.deepEqual(v.chips, [{ kind: 'building', n: 1 }, { kind: 'checking', n: 1 }]);
+  const rv = deriveTopic(t, signals({ workers: ws, log: '- 2026-12-09 11:25 review evr orch/b-r2: ok -> reviews/r.md' }));
+  assert.deepEqual(rv.chips, [{ kind: 'building', n: 1 }, { kind: 'checking', n: 1 }], 'a review of b\'s branch checks b alone');
 });
 
 test('a routine run adds its result line to the topic it belongs to', () => {
