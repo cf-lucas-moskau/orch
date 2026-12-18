@@ -237,6 +237,19 @@ test('chips say everything a topic does at once: building with its freshest call
   assert.deepEqual(b.open[0].chips, [{ kind: 'you', ids: ['D-179'] }]);
 });
 
+test('one worker\'s PR or review puts only that worker in check, not another on the same repo', () => {
+  const t = topic('pair', { match: ['a', 'b'] });
+  const ws = [worker('a', { repo: 'evr', branch: 'orch/a' }), worker('b', { repo: 'evr', branch: 'orch/b' })];
+  const log = [
+    '- 2026-12-09 11:21 open-pr a (autonomous): https://github.com/o/evr/pull/3',
+    '- 2026-12-09 11:25 review evr orch/a: 2 findings -> reviews/r.md',
+  ].join('\n');
+  const v = deriveTopic(t, signals({ workers: ws, log }));
+  assert.deepEqual(v.chips, [{ kind: 'building', n: 1 }, { kind: 'checking', n: 1 }]);
+  const rv = deriveTopic(t, signals({ workers: ws, log: '- 2026-12-09 11:25 review evr orch/b-r2: ok -> reviews/r.md' }));
+  assert.deepEqual(rv.chips, [{ kind: 'building', n: 1 }, { kind: 'checking', n: 1 }], 'a review of b\'s branch checks b alone');
+});
+
 test('a routine run adds its result line to the topic it belongs to', () => {
   const t = topic('disk', { match: ['disk-hygiene'], opened: '2026-12-09 00:00' });
   const v = deriveTopic(t, signals({ log: '- 2026-12-09 03:01 routine disk-hygiene (orch, slot 2026-12-09 03:00): ok, handed to orch', results: { 'disk-hygiene': '26.0 GB free, D-157.' } }));

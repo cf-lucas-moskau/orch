@@ -856,3 +856,36 @@ test('tailnet requests need the token cookie, set once by a one-time login link'
   assert.equal(r.status, 200, JSON.stringify(await r.clone().json()));
   assert.equal(p.prompts(), 'w1:p1 D-7: no, later\n');
 });
+
+test('a live card\'s picture is checked again on every request: swapped for a symlink out of the worktree, it is refused', async t => {
+  const p = await page(t);
+  const wt = join(p.dir, 'wt');
+  mkdirSync(join(wt, 'shots'), { recursive: true }); mkdirSync(join(p.dir, 'topics')); mkdirSync(join(p.dir, 'feed', 'tools'), { recursive: true });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const local = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const started = new Date(Date.now() - 10 * 60_000);
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'helm', kind: 'claude', repo: 'evr', task: 't', branch: 'orch/helm', worktree: wt, workspace: 'w1', pane: 'w1:p1', sid: 'helm-sid',
+    started: `${local(started)} ${pad(started.getHours())}:${pad(started.getMinutes())}`, status: 'running', topic: 'helm' }]));
+  writeFileSync(join(p.dir, 'topics', 'helm.json'), JSON.stringify({ id: 'helm', title: 'Helmet', stage: 'build', line: '', summary: '', links: [], events: [], opened: '2026-11-01 00:00' }));
+  const shot = join(wt, 'shots', 'front.png');
+  writeFileSync(shot, 'PNG-BYTES');
+  writeFileSync(join(p.dir, 'secret.png'), 'SECRET-BYTES');
+  appendFileSync(join(p.dir, 'feed', 'tools', `${local(new Date())}.jsonl`), `${JSON.stringify({ ts: new Date().toISOString().replace(/\.\d+Z$/, 'Z'), sid: 'helm-sid', event: 'PostToolUse', cwd: wt, agent: 'claude', tool: 'Write', target: shot, paths: [shot] })}\n`);
+  const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+  const img: string = c.topics.find((x: { id: string }) => x.id === 'helm').lanes[0].images[0];
+  assert.equal(basename(img), 'front.png');
+  const media = () => fetch(`${p.base}/media?p=${encodeURIComponent(img)}`);
+  const ok = await media();
+  assert.deepEqual([ok.status, await ok.text()], [200, 'PNG-BYTES']);
+  rmSync(img);
+  symlinkSync(join(p.dir, 'secret.png'), img);
+  const swapped = await media();
+  assert.equal(swapped.status, 404);
+  assert.ok(!(await swapped.text()).includes('SECRET'), 'the bytes outside never go out');
+  rmSync(img);
+  mkdirSync(join(p.dir, 'outside'));
+  writeFileSync(join(p.dir, 'outside', 'front.png'), 'SECRET-BYTES');
+  rmSync(join(wt, 'shots'), { recursive: true });
+  symlinkSync(join(p.dir, 'outside'), join(wt, 'shots'));
+  assert.equal((await media()).status, 404, 'nor through a folder swapped for a symlink');
+});

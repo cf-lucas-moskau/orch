@@ -162,3 +162,30 @@ test('a prompt that mentions PostToolUse is still a prompt, and headless runs le
   assert.deepEqual(tools(d), []);
   assert.equal(lines(d)[0].prompt, 'why does PostToolUse fire twice?');
 });
+
+test('the heartbeat blanks every credential form it can see, in the target and in image paths, and leaves plain commands alone', () => {
+  const d = fresh();
+  const cases: [string, string][] = [
+    ['git clone https://lucas:hunter2@github.com/o/r.git', 'git clone https://…@github.com/o/r.git'],
+    ['psql postgres://u:s3cret@db:5432/x', 'psql postgres://…@db:5432/x'],
+    ['curl --user "alice:top secret" https://x', 'curl --user … https://x'],
+    ["curl -u 'bob:pw word' https://x", 'curl -u … https://x'],
+    ['curl -u bob:pw https://x', 'curl -u … https://x'],
+    ['mysql -pSecret -h db', 'mysql -p… -h db'],
+    ['sshpass -p secret ssh host', 'sshpass -p … ssh host'],
+    ['tool --password "a b" go', 'tool --password … go'],
+    ['aws_secret_access_key=abc123 key=k1 x', 'aws_secret_access_key=… key=… x'],
+    ['curl "https://x?a=1&sig=abcd&b=2"', 'curl "https://x?a=1&sig=…&b=2"'],
+    ['pwd=zzz my_token: qq api-key=v', 'pwd=… my_token: … api-key=…'],
+    ['curl -H "X-Auth-Token: zz9" https://x', 'curl -H "X-Auth-Token: …" https://x'],
+    ['GH_TOKEN=abc ls', 'GH_TOKEN=… ls'],
+    ['git push -u origin main', 'git push -u origin main'],
+    ['find . -name x -print; mkdir -p dir', 'find . -name x -print; mkdir -p dir'],
+    ['echo basicstuff ok', 'echo basicstuff ok'],
+  ];
+  for (const [command] of cases) run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Bash', tool_input: { command } });
+  assert.deepEqual(tools(d).map(l => l.target), cases.map(c => c[1]));
+  run(d, { session_id: 's1', hook_event_name: 'PostToolUse', cwd: '/w/a', tool_name: 'Bash', tool_input: { command: 'curl -o shots/a.png https://u:pw@cdn/x.png && cp TOKEN=zz/b.png shots/c.png' } });
+  assert.deepEqual(tools(d).at(-1).paths, ['shots/a.png', 'shots/c.png'], 'an image path holding a credential is left out');
+  assert.ok(!/hunter2|s3cret|top secret|pw word|bob:pw|Secret|abc123|zzz|zz9|u:pw/.test(readFileSync(join(d, 'feed', 'tools', readdirSync(join(d, 'feed', 'tools'))[0]), 'utf8')));
+});

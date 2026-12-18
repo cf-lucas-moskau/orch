@@ -12,40 +12,15 @@ if [ "${ORCH_AGENT:-claude}" = claude ]; then case "${CLAUDE_CODE_ENTRYPOINT:-}"
 # reader of feed/ expects. One jq run; never the tool's output, and env assignments, tokens and long opaque strings
 # in a command are blanked. A prompt that merely mentions PostToolUse gets nothing from this jq and goes on below.
 case "$in" in *PostToolUse*|*post_tool_use*)
-  t=$(printf '%s' "$in" | jq -c --arg ts "$(date -u +%FT%TZ)" --arg agent "${ORCH_AGENT:-claude}" '
-    select(.hook_event_name == "PostToolUse" or .hook_event_name == "post_tool_use")
-    | (.tool_input | if type == "string" then (try fromjson catch .) else . end) as $in
-    | (if ($in | type) == "object" then $in else {} end) as $o
-    | (if ($in | type) == "string" then $in else ($o.input // $o.patch // "" | tostring) end) as $patch
-    | ([$patch | scan("\\*\\*\\* (?:Add|Update|Delete) File: ([^\\n]+)") | .[0]]) as $patched
-    | (($o.command // $o.cmd // "") | if type == "array" then join(" ") else tostring end) as $cmd
-    | ($o.file_path // $o.notebook_path // $o.path // $o.filename // $o.url // $o.pattern // $o.query // $o.description // $o.skill // $o.subject // "" | tostring) as $named
-    | {
-        ts: $ts, sid: .session_id, event: "PostToolUse", cwd: .cwd, agent: $agent, tool: (.tool_name // "?"),
-        target: (if $cmd != "" then $cmd elif $named != "" then $named else ($patched[0] // "") end
-          | gsub("\\s+"; " ")
-          | gsub("\\b(?<k>[A-Z][A-Z0-9_]*)=(\"[^\"]*\"|'"'"'[^'"'"']*'"'"'|\\S+)"; "\(.k)=…")
-          | gsub("(?i)(?<k>bearer|basic|-u|--user) +\\S+"; "\(.k) …")
-          | gsub("(?i)(?<k>token|secret|password|passwd|api[_-]?key|authorization|bearer)(?<s>[=: ]+)\\S+"; "\(.k)\(.s)…")
-          | gsub("[A-Za-z0-9_+=-]{40,}"; "…")
-          | .[0:80])
-      }
-      + ([$named, $patched[], ($cmd | scan("[^\\s\"'"'"'=<>|;&()]+\\.(?:png|jpe?g|webp|gif)\\b"))]
-          | map(select(test("\\.(png|jpe?g|webp|gif)$"; "i"))) | unique | .[0:5]
-          | if length > 0 then { paths: . } else {} end)
-      + (if .tool_name == "TodoWrite" then { plan: ($o.todos // [] | map({ text: (.content // "" | .[0:80]), status })[0:30]) }
-         elif .tool_name == "update_plan" then { plan: ($o.plan // [] | map({ text: (.step // "" | .[0:80]), status })[0:30]) }
-         elif .tool_name == "TaskCreate" then { task: { subject: ($o.subject // "" | .[0:80]) } }
-         elif .tool_name == "TaskUpdate" then { task: ({ id: ($o.taskId // "" | tostring), status: ($o.status // "") } + (if $o.subject then { subject: ($o.subject | .[0:80]) } else {} end)) }
-         else {} end)' 2>/dev/null)
+  t=$(printf '%s' "$in" | jq -c --arg ts "$(date -u +%FT%TZ)" --arg agent "${ORCH_AGENT:-claude}" -f "$(dirname "$0")/orch-tools.jq" 2>/dev/null)
   if [ -n "$t" ]; then
     {
       mkdir -p "$dir/feed/tools"
       f="$dir/feed/tools/$(date +%F).jsonl"
       # A new day sweeps heartbeat files over a week old; about one call in a hundred checks the day's size and moves
-      # a file past 50 MB aside to <date>.1.jsonl, which the cockpit doesn't read (a busy day is a few MB).
+      # a file past 50 MB aside to <date>.<time>.jsonl, which the cockpit doesn't read (a busy day is a few MB).
       [ -f "$f" ] || find "$dir/feed/tools" -name '*.jsonl' -mtime +7 -delete
-      if [ $((RANDOM % 100)) = 0 ] && [ "$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f" 2>/dev/null || echo 0)" -gt 52428800 ]; then mv -f "$f" "${f%.jsonl}.1.jsonl"; fi
+      if [ $((RANDOM % 100)) = 0 ] && [ "$(stat -f%z "$f" 2>/dev/null || stat -c%s "$f" 2>/dev/null || echo 0)" -gt 52428800 ]; then mv -n "$f" "${f%.jsonl}.$(date +%H%M%S).jsonl"; fi
       printf '%s\n' "$t" >> "$f"
     } 2>/dev/null
     exit 0

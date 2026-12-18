@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checklist, imageCandidates, lane, parseMark, parseSteps, planOf, SPARK_MS, STALL_MS, type ToolCall } from '../src/progress.ts';
+import { addCalls, callsOf, checklist, imageCandidates, isMark, jsonLines, lane, newIndex, parseMark, parseSteps, planOf, pulseOf, SPARK_MS, STALL_MS, type Mark, type ToolCall } from '../src/progress.ts';
 import type { Worker } from '../src/dispatch.ts';
 
 const call = (ts: string, tool: string, extra: Partial<ToolCall> = {}): ToolCall => ({ ts, sid: 's1', cwd: '/w/a', tool, target: '', ...extra });
@@ -38,10 +38,59 @@ test('the worker\'s marks tick the brief\'s steps by number or by words, with it
   assert.equal(c.eta, '2026-12-18T08:30:00.000Z');
   assert.equal(checklist(brief, [{ ts: '2026-12-18T08:05:00.000Z', step: 'model', text: 'blocking it out' }], []).step?.n, 2, 'words name a step');
   const beyond = checklist(brief, [{ ts: 'x', step: '6', text: 'one more pass' }], []);
-  assert.deepEqual([beyond.step?.of, beyond.steps.map(s => s.text)], [6, ['Study the card', 'Model the helmet', 'Socket on 28 poses', 'Export', 'Step 5', 'one more pass']]);
+  assert.deepEqual([beyond.step?.n, beyond.step?.of, beyond.steps.map(s => s.text)], [5, 5, [...brief, 'one more pass']], 'a number past the brief joins at the end');
+  const extra = checklist(brief, [
+    { ts: '1', step: '2', text: 'modelling' }, { ts: '2', step: 'verify the silhouette', text: 'comparing with the card' },
+  ], []);
+  assert.deepEqual(extra.steps, [
+    { text: 'Study the card', state: 'done' }, { text: 'Model the helmet', state: 'done' }, { text: 'verify the silhouette', state: 'current' },
+    { text: 'Socket on 28 poses', state: 'todo' }, { text: 'Export', state: 'todo' },
+  ], 'a step the brief lacks goes in after the current one; the rest of the brief stays');
+  assert.deepEqual([extra.step?.n, extra.step?.of], [3, 5]);
+  const back = checklist(brief, [{ ts: '1', step: '2', text: 'm' }, { ts: '2', step: 'verify the silhouette', text: 'v' }, { ts: '3', step: '3', text: 'socketing' }], []);
+  assert.deepEqual([back.steps.map(s => s.state), back.step?.n, back.step?.of], [['done', 'done', 'done', 'current', 'todo'], 4, 5], 'marking a brief step after it keeps the extra step');
   const own = checklist([], [{ ts: '1', step: 'setup', text: 'installing' }, { ts: '2', step: 'tests', text: 'writing tests' }, { ts: '3', step: 'setup', text: 'again' }], []);
-  assert.deepEqual(own.steps, [{ text: 'tests', state: 'done' }, { text: 'setup', state: 'current' }], 'without brief steps the marks are the list, a repeat moves to the end');
+  assert.deepEqual(own.steps, [{ text: 'setup', state: 'current' }, { text: 'tests', state: 'todo' }], 'without brief steps the marks are the list, a repeat makes it current again');
   assert.equal(own.step?.line, 'again');
+});
+
+test('marks are bounded: the CLI refuses wild numbers and ETAs, the cockpit skips a bad mark and never throws', () => {
+  assert.equal(parseMark(['0', 'x'], 'T'), 'a step number is 1 to 99');
+  assert.equal(parseMark(['100', 'x'], 'T'), 'a step number is 1 to 99');
+  assert.equal(parseMark(['4294967296', 'x'], 'T'), 'a step number is 1 to 99');
+  assert.equal((parseMark(['99', 'x'], 'T') as { step: string }).step, '99');
+  assert.equal(parseMark(['1', 'x', '--eta', '0m'], 'T'), '--eta is 1 minute to 24 hours');
+  assert.equal(parseMark(['1', 'x', '--eta', '25h'], 'T'), '--eta is 1 minute to 24 hours');
+  assert.match(String(parseMark(['1', 'x', '--eta', '99999999999m'], 'T')), /^--eta takes minutes/);
+  assert.equal((parseMark(['1', 'x', '--eta', '24h'], 'T') as { eta: number }).eta, 1440);
+  const now = '2026-12-18T08:00:00.000Z';
+  const text = [
+    { ts: now, step: '4294967296', text: 'huge' }, { ts: now, step: '2', text: 'eta too big', eta: 1e15 }, { ts: 'yesterday', step: '1', text: 'no time' },
+    { ts: now, step: '2', text: 'fine', eta: 10 }, 'not json',
+  ].map(x => typeof x === 'string' ? x : JSON.stringify(x)).join('\n');
+  const marks = jsonLines<Mark>(text, isMark);
+  assert.deepEqual(marks.map(m => m.text), ['fine']);
+  const l = lane(worker({ steps: ['a', 'b'] }), { calls: [], marks: [...marks, { ts: now, step: '3', text: 'x', eta: 1e15 } as Mark], images: [] }, Date.parse(now));
+  assert.equal(l.eta, undefined, 'an ETA past what a Date holds is dropped, not thrown');
+});
+
+test('marks from before the worker started belong to an earlier worker of that name', () => {
+  const started = Date.parse('2026-12-18T08:00:00Z');
+  const marks: Mark[] = [{ ts: '2026-12-17T10:00:00Z', step: '2', text: 'old run', eta: 5 }];
+  const l = lane(worker({ steps: ['a', 'b'] }), { calls: [call('2026-12-18T08:05:00Z', 'TodoWrite', { plan: [{ text: 'Read', status: 'in_progress' }] })], marks, images: [], since: started }, started + 600_000);
+  assert.deepEqual([l.source, l.step?.text, l.eta], ['plan', 'Read', undefined]);
+});
+
+test('the call index finds a worker\'s calls by session and by folder, since it started, and its pulse moves with each call', () => {
+  const idx = newIndex();
+  addCalls(idx, [call('2026-12-18T07:00:00Z', 'Bash'), call('2026-12-18T08:01:00Z', 'Bash', { sid: 'codex', cwd: '/w/a/sub' }), call('2026-12-18T08:02:00Z', 'Edit', { sid: 'other', cwd: '/w/ab' })]);
+  const w = { sid: '', worktree: '/w/a' };
+  assert.deepEqual(callsOf(idx, w, Date.parse('2026-12-18T08:00:00Z')).map(c => c.ts), ['2026-12-18T08:01:00Z']);
+  const before = pulseOf(idx, w, Date.parse('2026-12-18T08:02:00Z'));
+  addCalls(idx, [call('2026-12-18T08:01:00Z', 'Read', { sid: 'codex', cwd: '/w/a' })]);
+  const after = pulseOf(idx, w, Date.parse('2026-12-18T08:02:00Z'));
+  assert.notEqual(before, after, 'a second call in the same second still changes it');
+  assert.match(pulseOf(idx, w, Date.parse('2026-12-18T08:01:00Z') + STALL_MS + 1), /:quiet$/, 'crossing the stall threshold changes it');
 });
 
 test('without marks the worker\'s own task list counts, else the brief unticked', () => {

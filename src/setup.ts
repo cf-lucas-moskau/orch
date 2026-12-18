@@ -68,7 +68,7 @@ function installHooks(file: string, events: string[], command: string, label: st
   const existed = existsSync(file);
   const settings = existed ? JSON.parse(readFileSync(file, 'utf8')) : {};
   const hooks: Hooks = settings.hooks ?? {};
-  const missing = events.filter(e => !(hooks[e] ?? []).some(g => g.hooks.some(h => h.command.includes('orch-feed.sh'))));
+  const missing = events.filter(e => !(hooks[e] ?? []).some(g => (g.hooks ?? []).some(h => String(h.command ?? '').includes('orch-feed.sh'))));
   if (!missing.length) { say(`  ✓ ${label} feed hook`); return; }
   for (const e of missing) (hooks[e] ??= []).push({ hooks: [{ type: 'command', command, timeout: 5 }] });
   settings.hooks = hooks;

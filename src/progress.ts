@@ -77,41 +77,38 @@ export function planOf(calls: ToolCall[]): PlanItem[] {
 }
 const isStatus = (s?: string): s is PlanStatus => s === 'pending' || s === 'in_progress' || s === 'completed';
 
-// Which brief step a mark names: its number, or the step whose words it shares.
-function stepNumber(step: string, steps: string[]): number | undefined {
-  if (/^\d+$/.test(step)) return Number(step) || undefined;
-  const w = step.toLowerCase().trim();
-  const i = steps.findIndex(s => s.toLowerCase().includes(w) || w.includes(s.toLowerCase()));
-  return i >= 0 ? i + 1 : undefined;
-}
+// Bounds a mark must keep, in the CLI and again when the cockpit reads one.
+export const MAX_STEP = 99;
+export const MAX_ETA = 24 * 60;
+const stepNo = (s: string) => /^\d{1,2}$/.test(s) && +s >= 1 && +s <= MAX_STEP ? +s : undefined;
 
 type Checklist = Pick<Lane, 'source' | 'steps' | 'step' | 'eta'>;
-// The marks win, then the worker's own plan, then the brief's steps unticked.
+// The marks win, then the worker's own plan, then the brief's steps unticked. Marks tick the brief's list in order: a
+// number or the words of a brief step make it current; a step the brief doesn't have is put in after the current one,
+// so a verification step joins the list and the brief's remaining steps stay.
 export function checklist(brief: string[], marks: Mark[], plan: PlanItem[]): Checklist {
   const ms = [...marks].sort((a, b) => a.ts.localeCompare(b.ts));
   const last = ms.at(-1);
   if (last) {
-    const eta = last.eta ? new Date(Date.parse(last.ts) + last.eta * 60_000).toISOString() : undefined;
-    const n = stepNumber(last.step, brief);
-    if (brief.length && n) {
-      const of = Math.max(brief.length, n);
-      const names = Array.from({ length: of }, (_, i) => brief[i] ?? (i + 1 === n ? last.text : `Step ${i + 1}`));
-      return {
-        source: 'progress', steps: names.map((text, i) => ({ text, state: i + 1 < n ? 'done' : i + 1 === n ? 'current' : 'todo' })),
-        step: { n, of, text: names[n - 1], line: last.text, at: last.ts }, ...(eta ? { eta } : {}),
-      };
-    }
-    // No brief steps to tick, or a step they don't name: the marks are the list, in the order they came.
-    const keys: string[] = [], names: string[] = [];
+    const list = brief.map(text => ({ text, key: text.toLowerCase() }));
+    let cur = -1;
     for (const m of ms) {
-      const k = m.step.toLowerCase();
-      const i = keys.indexOf(k);
-      if (i >= 0) { keys.splice(i, 1); names.splice(i, 1); }
-      keys.push(k); names.push(/^\d+$/.test(m.step) ? m.text : m.step);
+      const n = stepNo(m.step);
+      const w = m.step.toLowerCase().trim();
+      let i = n !== undefined ? (n <= brief.length ? list.findIndex(x => x.key === brief[n - 1].toLowerCase()) : list.findIndex(x => x.key === `#${n}`))
+        : list.findIndex(x => x.key === w || x.key.includes(w) || w.includes(x.key));
+      if (i < 0) {
+        // A number past the brief goes at the end; words go right after the current step.
+        i = n !== undefined ? list.length : cur + 1;
+        list.splice(i, 0, n !== undefined ? { text: m.text, key: `#${n}` } : { text: m.step, key: w });
+      }
+      cur = i;
     }
+    const due = last.eta && last.eta > 0 && last.eta <= MAX_ETA ? Date.parse(last.ts) + last.eta * 60_000 : NaN;
+    const eta = Number.isFinite(due) ? new Date(due).toISOString() : undefined;
     return {
-      source: 'progress', steps: names.map((text, i) => ({ text, state: i === names.length - 1 ? 'current' : 'done' })),
-      step: { n: names.length, of: names.length, text: names.at(-1)!, line: last.text, at: last.ts }, ...(eta ? { eta } : {}),
+      source: 'progress', steps: list.map((x, i) => ({ text: x.text, state: i < cur ? 'done' : i === cur ? 'current' : 'todo' })),
+      step: { n: cur + 1, of: list.length, text: list[cur].text, line: last.text, at: last.ts }, ...(eta ? { eta } : {}),
     };
   }
   if (plan.length) {
@@ -142,14 +139,39 @@ export function imageCandidates(calls: ToolCall[], worktree: string): string[] {
   return out;
 }
 
-// A worker's calls: its session's, or any made in its worktree (a Codex worker's record has no session id).
-export const callsOf = (w: Pick<Worker, 'sid' | 'worktree' | 'started'>, calls: ToolCall[], startedMs: number) =>
-  calls.filter(c => (!!w.sid && c.sid === w.sid) || c.cwd === w.worktree || inside(c.cwd, w.worktree))
-    .filter(c => Date.parse(c.ts) >= startedMs);
+// Every session's calls by session id and by folder, filled as lines arrive, so finding a worker's calls looks at its
+// own buckets and the folder names, never at every call of every session.
+export type CallIndex = { bySid: Map<string, ToolCall[]>; byCwd: Map<string, ToolCall[]> };
+export const newIndex = (): CallIndex => ({ bySid: new Map(), byCwd: new Map() });
+export function addCalls(idx: CallIndex, calls: ToolCall[]) {
+  for (const c of calls) {
+    if (c.sid) (idx.bySid.get(c.sid) ?? idx.bySid.set(c.sid, []).get(c.sid)!).push(c);
+    if (c.cwd) (idx.byCwd.get(c.cwd) ?? idx.byCwd.set(c.cwd, []).get(c.cwd)!).push(c);
+  }
+}
+// A worker's calls since it started, in time order: its session's, or any made in its worktree (a Codex worker's record
+// has no session id).
+export function callsOf(idx: CallIndex, w: Pick<Worker, 'sid' | 'worktree'>, startedMs: number): ToolCall[] {
+  const mine = new Set<ToolCall>(w.sid ? idx.bySid.get(w.sid) ?? [] : []);
+  for (const [cwd, cs] of idx.byCwd) if (cwd === w.worktree || inside(cwd, w.worktree)) for (const c of cs) mine.add(c);
+  const since = new Date(startedMs).toISOString();
+  return [...mine].filter(c => c.ts >= since.slice(0, 19)).sort((a, b) => a.ts.localeCompare(b.ts));
+}
+
+// What changes a worker's card, cheaply, for the cockpit's fingerprint: how many calls its buckets hold, the newest
+// one, and whether it has been quiet past STALL_MS. Two calls in the same second still change the count.
+export function pulseOf(idx: CallIndex, w: Pick<Worker, 'sid' | 'worktree'>, now: number): string {
+  const buckets = [...(w.sid ? [idx.bySid.get(w.sid) ?? []] : []),
+    ...[...idx.byCwd].filter(([cwd]) => cwd === w.worktree || inside(cwd, w.worktree)).map(([, cs]) => cs)];
+  const n = buckets.reduce((a, b) => a + b.length, 0);
+  const last = buckets.map(b => b.at(-1)?.ts ?? '').sort().at(-1) ?? '';
+  return `${n}:${last}:${last && now - Date.parse(last) > STALL_MS ? 'quiet' : ''}`;
+}
 
 export type LaneInput = {
   // Its calls in time order (callsOf), its marks, the images that exist (newest first), and herdr's status for its pane.
-  calls: ToolCall[]; marks: Mark[]; images: string[]; status?: string;
+  // since: when it started (epoch ms); marks from before are an earlier worker's under the same name.
+  calls: ToolCall[]; marks: Mark[]; images: string[]; status?: string; since?: number;
 };
 // Everything the live card shows for one worker.
 export function lane(w: Worker, input: LaneInput, now: number): Lane {
@@ -164,7 +186,7 @@ export function lane(w: Worker, input: LaneInput, now: number): Lane {
   return {
     name: w.name, kind: w.kind ?? 'claude', repo: w.repo, started: w.started,
     ...(last ? { last } : {}), calls: calls.length, spark: { at, counts },
-    ...checklist(w.steps ?? [], input.marks, planOf(calls)),
+    ...checklist(w.steps ?? [], input.marks.filter(m => !input.since || Date.parse(m.ts) >= input.since), planOf(calls)),
     stalled: input.status === 'working' && !!last && now - Date.parse(last) > STALL_MS,
     images: input.images.slice(0, 5),
     recent: calls.slice(-20).reverse().map(c => ({ ts: c.ts, tool: c.tool, target: c.target })),
@@ -180,11 +202,13 @@ export function parseMark(args: string[], now: string): Mark | string {
   const [step, ...words] = rest;
   const text = words.join(' ').replace(/\s+/g, ' ').trim();
   if (!step?.trim() || !text) return usage;
+  if (/^\d+$/.test(step.trim()) && stepNo(step.trim()) === undefined) return `a step number is 1 to ${MAX_STEP}`;
   let eta: number | undefined;
   if (at >= 0) {
-    const m = etaArg?.match(/^(\d+)\s*(m|min|h)?$/i);
+    const m = etaArg?.match(/^(\d{1,4})\s*(m|min|h)?$/i);
     if (!m) return `--eta takes minutes, like 10m or 1h (${usage})`;
     eta = Number(m[1]) * (m[2]?.toLowerCase() === 'h' ? 60 : 1);
+    if (eta < 1 || eta > MAX_ETA) return `--eta is 1 minute to ${MAX_ETA / 60} hours`;
   }
   return { ts: now, step: cut(step.trim(), 70), text: cut(text, 200), ...(eta !== undefined ? { eta } : {}) };
 }
@@ -198,5 +222,9 @@ export function jsonLines<T>(text: string, ok: (x: any) => boolean): T[] {
   }
   return out;
 }
-export const isMark = (x: any) => typeof x.ts === 'string' && typeof x.step === 'string' && typeof x.text === 'string';
+// A mark the CLI could have written; anything else (a hand edit, an older format) is left out, never thrown on.
+export const isMark = (x: any) => typeof x.ts === 'string' && Number.isFinite(Date.parse(x.ts))
+  && typeof x.step === 'string' && !!x.step.trim() && x.step.length <= 70 && (!/^\d+$/.test(x.step) || stepNo(x.step) !== undefined)
+  && typeof x.text === 'string' && x.text.length <= 200
+  && (x.eta === undefined || (Number.isInteger(x.eta) && x.eta >= 1 && x.eta <= MAX_ETA));
 export const isCall = (x: any) => x.event === 'PostToolUse' && typeof x.ts === 'string' && typeof x.tool === 'string';

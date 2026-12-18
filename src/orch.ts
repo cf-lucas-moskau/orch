@@ -549,6 +549,9 @@ function cleanup([name, ...args]: string[]) {
   const scratch = scratchDir(CLAUDE_TMP, w.worktree);
   const hadScratch = existsSync(scratch);
   rmSync(scratch, { recursive: true, force: true });
+  // Its step marks go with it, so a later worker under the same name starts with none (the cockpit also skips marks
+  // older than a worker's start).
+  rmSync(join(root, 'progress', `${name}.jsonl`), { force: true });
   saveWorkers(loadWorkers().map(x => x.name === name && x.status === 'running' ? { ...x, status: 'closed' } : x));
   const extra = [kept.length ? `${kept.join(', ')} saved to ${saved}` : '', downed.length ? `compose ${downed.join(', ')} down -v` : '', hadScratch ? 'scratch folder deleted' : ''].filter(Boolean).join(', ');
   log(`cleanup ${name}${abandon ? ' (abandoned, the user decided)' : ''}: pane ${w.pane} closed, worktree removed${extra ? `, ${extra}` : ''}, branch ${w.branch} kept`);
