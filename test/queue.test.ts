@@ -274,15 +274,17 @@ esac
     env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   t.after(() => { srv.kill(); rmSync(dir, { recursive: true, force: true }); });
-  let out = '';
+  let out = '', err = '', exited: number | null | undefined;
   srv.stdout!.on('data', d => { out += d; });
+  srv.stderr!.on('data', d => { err += d; });
+  srv.on('exit', c => { exited = c; });
   await new Promise<void>((res, rej) => { srv.stdout!.on('data', () => out.includes('queue on http://127.0.0.1') && res()); srv.on('exit', c => rej(new Error(`exit ${c}`))); });
   const base = `http://127.0.0.1:${port}`;
   const items = async (): Promise<Item[]> => (await (await fetch(`${base}/api/queue`)).json()).items;
   const post = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }, url = base) =>
     fetch(`${url}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
-  return { dir, port, base, items, post, prompts, transcript, out: () => out };
+  return { dir, port, base, items, post, prompts, transcript, out: () => out, err: () => err, exited: () => exited };
 }
 
 test('the talk panel: orch\'s exchange from its transcript, Just talk and a new topic sent through steer, a screenshot by its path', async t => {
@@ -944,4 +946,20 @@ test('the Now line: the cockpit asks the model about a running worker, shows the
   const c = await (await fetch(`${p.base}/api/cockpit`)).json();
   assert.equal(c.nowCalls.backend, 'Haiku');
   assert.ok(c.nowCalls.failed >= 1 && c.nowCalls.hour === 2 + c.nowCalls.failed, JSON.stringify(c.nowCalls));
+});
+
+test('a heartbeat file that breaks between its stat and its read throws in the Now tick, which logs it and keeps the page up', async t => {
+  const p = await page(t, 0, { ORCH_NOW: 'haiku', ORCH_CLAUDE: '/bin/false', ORCH_NOW_TICK_MS: '100' });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const d = new Date(), day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'helm', kind: 'claude', repo: 'evr', task: 't', branch: 'orch/helm', worktree: join(p.dir, 'wt'), workspace: 'w1', pane: 'w1:p1', sid: 'helm-sid',
+    started: `${day} 00:00`, status: 'running' }]));
+  // Stat passes on a folder named like the day's file, and the read throws EISDIR: the rotation race made certain.
+  mkdirSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`), { recursive: true });
+  writeFileSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`, 'x'), 'x');
+  for (const end = Date.now() + 5000; !p.err().includes('now tick: '); await new Promise(r => setTimeout(r, 100)))
+    if (Date.now() > end || p.exited() !== undefined) assert.fail(`no caught tick error; exited ${p.exited()}; stderr ${p.err().slice(0, 300)}`);
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(p.exited(), undefined, 'the cockpit is still running');
+  assert.equal((await fetch(`${p.base}/`)).status, 200);
 });

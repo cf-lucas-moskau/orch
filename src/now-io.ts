@@ -49,13 +49,14 @@ export async function readPane(pane: string): Promise<string[]> {
   return redactLines(lines.slice(-PANE_LINES).map(l => l.slice(0, 300)));
 }
 
-// Claude through the seat that is logged in: no tools, no MCP, no session saved, and invisible to orch: all hooks off
+// Claude through the seat that is logged in: no tools, no MCP, no session saved, no settings or CLAUDE.md of the user's
+// or any folder's (--setting-sources ""; the login still works), and invisible to orch: all hooks off
 // (orch-feed.sh never writes a line, so the board and the cockpit never see it) and ORCH_DIR pointed at nothing, in
 // case a hook runs anyway. ORCH_CLAUDE is the binary (tests put a fake one there).
 export async function askHaiku(model: string, system: string, user: string, ms: number): Promise<string> {
   const r = await run(process.env.ORCH_CLAUDE || 'claude', [
     '-p', '--model', model, '--tools', '', '--strict-mcp-config', '--no-session-persistence',
-    '--settings', '{"disableAllHooks":true}', '--system-prompt', system, '--output-format', 'json',
+    '--setting-sources', '', '--settings', '{"disableAllHooks":true}', '--system-prompt', system, '--output-format', 'json',
   ], user, ms, { cwd: tmpdir(), env: { ...process.env, ORCH_DIR: '/nonexistent/orch-now' } });
   if (r.timedOut) throw new Error(`no answer in ${ms / 1000} s`);
   let o: { is_error?: boolean; result?: string } | undefined;
@@ -101,25 +102,26 @@ export function saveCache(root: string, c: NowCache) {
 // One round: every running worker that is due gets its pane read and, if its input moved, one call. Workers run side
 // by side, each at most once at a time; the cache is read again before each write, as rounds can overlap. A failed or
 // slow call keeps the last line and marks it stale; nothing here throws.
-export type NowWorker = { name: string; pane: string; lane: Lane; calls: ToolCall[] };
+// id: workerId of the worker's record. running: the names running when the answer is written (workers.json read then),
+// so a round that outlived its start never drops a worker started meanwhile.
+export type NowWorker = { name: string; id: string; pane: string; lane: Lane; calls: ToolCall[] };
 const inFlight = new Set<string>();
-export async function nowRound(root: string, cfg: NowConfig, workers: NowWorker[], clock = Date.now, gap = NOW_MS): Promise<void> {
+export async function nowRound(root: string, cfg: NowConfig, workers: NowWorker[], running: () => string[], clock = Date.now, gap = NOW_MS): Promise<void> {
   if (cfg.backend === 'off') return;
-  const keep = workers.map(w => w.name);
   await Promise.all(workers.map(async w => {
-    if (inFlight.has(w.name) || !due(loadCache(root), w.name, clock(), undefined, gap)) return;
+    if (inFlight.has(w.name) || !due(loadCache(root), w.name, w.id, clock(), undefined, gap)) return;
     inFlight.add(w.name);
     try {
       const input = nowInput(w.lane, w.calls, await readPane(w.pane));
       const key = nowKey(input);
-      if (!due(loadCache(root), w.name, clock(), key, gap)) return;
-      saveCache(root, trying(loadCache(root), w.name, clock()));
-      let result: Parameters<typeof record>[3];
+      if (!due(loadCache(root), w.name, w.id, clock(), key, gap)) return;
+      saveCache(root, trying(loadCache(root), w.name, w.id, clock()));
+      let result: Parameters<typeof record>[4];
       try {
         const reply = parseReply(await ask(cfg, NOW_SYSTEM, nowPrompt(input, clock())));
         result = reply ?? { error: 'the answer held no sentence' };
       } catch (e) { result = { error: (e as Error).message }; }
-      saveCache(root, record(loadCache(root), w.name, key, result, clock(), keep));
+      saveCache(root, record(loadCache(root), w.name, w.id, key, result, clock(), running()));
     } catch (e) {
       console.error(`now ${w.name}: ${(e as Error).message}`);
     } finally { inFlight.delete(w.name); }

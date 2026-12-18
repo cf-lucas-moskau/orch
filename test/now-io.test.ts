@@ -61,7 +61,7 @@ exit ${code}
   return bin;
 }
 
-test('Haiku: claude -p on the logged-in seat, no tools, no MCP, no session, every hook off and orch\'s feed out of reach', async t => {
+test('Haiku: claude -p on the logged-in seat, no tools, no MCP, no session, no user or project settings or CLAUDE.md, every hook off and orch\'s feed out of reach', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'orch-now-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   process.env.ORCH_CLAUDE = fakeClaude(dir, JSON.stringify({ type: 'result', is_error: false, result: '{"now":"Rendering sprites."}' }));
@@ -69,7 +69,7 @@ test('Haiku: claude -p on the logged-in seat, no tools, no MCP, no session, ever
   assert.equal(await ask({ backend: 'haiku', model: 'haiku' }, 'SYS', 'USER'), '{"now":"Rendering sprites."}');
   assert.deepEqual(readFileSync(join(dir, 'args'), 'utf8').split('\n').slice(0, -1), [
     '-p', '--model', 'haiku', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
-    '--settings', '{"disableAllHooks":true}', '--system-prompt', 'SYS', '--output-format', 'json',
+    '--setting-sources', '', '--settings', '{"disableAllHooks":true}', '--system-prompt', 'SYS', '--output-format', 'json',
   ]);
   assert.equal(readFileSync(join(dir, 'stdin'), 'utf8'), 'USER');
   const env = readFileSync(join(dir, 'env'), 'utf8');
@@ -125,10 +125,10 @@ test('a round: a due worker\'s pane and calls go to the model once, the line lan
   process.env.ORCH_CLAUDE = fakeClaude(join(dir, 'bin'), JSON.stringify({ is_error: false, result: '{"now":"Checking the sprites render.","looping":true}' }));
   const w = { name: 'helm', kind: 'claude', repo: 'evr', worktree: '/w/a', pane: 'w1:p2', sid: 's1', started: '2026-12-18 09:00', status: 'running' } as Worker;
   const calls = [{ ts: '2026-12-18T09:59:00Z', sid: 's1', cwd: '/w/a', tool: 'Bash', target: 'npm test' }];
-  const item = { name: 'helm', pane: 'w1:p2', lane: lane(w, { calls, marks: [], images: [] }, Date.now()), calls };
+  const item = { name: 'helm', id: 'helm-1', pane: 'w1:p2', lane: lane(w, { calls, marks: [], images: [] }, Date.now()), calls };
   let now = Date.parse('2026-12-18T10:00:00Z');
   const cfg = { backend: 'haiku' as const, model: 'haiku' };
-  await nowRound(dir, cfg, [item], () => now);
+  await nowRound(dir, cfg, [item], () => ['helm'], () => now);
   const sent = readFileSync(join(dir, 'bin', 'stdin'), 'utf8');
   assert.ok(sent.includes('09:59:00 Bash npm test') && sent.includes('Running the sprite test'));
   assert.ok(sent.includes('SECRET_TOKEN=…') && !sent.includes('hunter2'), 'the pane went out redacted');
@@ -136,16 +136,47 @@ test('a round: a due worker\'s pane and calls go to the model once, the line lan
   assert.deepEqual([first.text, first.flags, first.at], ['Checking the sprites render.', ['looping'], '2026-12-18T10:00:00.000Z']);
   rmSync(join(dir, 'bin', 'stdin'));
   now += 91_000;
-  await nowRound(dir, cfg, [item], () => now);
+  await nowRound(dir, cfg, [item], () => ['helm'], () => now);
   assert.throws(() => readFileSync(join(dir, 'bin', 'stdin')), 'nothing moved, so no call');
   fakeHerdr(join(dir, 'bin'), 'Now a different screen\n');
   process.env.ORCH_CLAUDE = fakeClaude(join(dir, 'bin'), 'boom', 1);
-  await nowRound(dir, cfg, [item], () => now);
+  await nowRound(dir, cfg, [item], () => ['helm'], () => now);
   const after = loadCache(dir);
   assert.deepEqual([after.workers.helm.text, after.workers.helm.stale, after.workers.helm.error], ['Checking the sprites render.', true, 'boom']);
   assert.deepEqual(after.calls.map(c => c.ok), [true, false]);
-  await nowRound(dir, { backend: 'off' }, [item], () => now + 1e6);
+  await nowRound(dir, { backend: 'off' }, [item], () => ['helm'], () => now + 1e6);
   assert.equal(loadCache(dir).calls.length, 2, 'off asks nothing');
+});
+
+test('a slow round that began before a worker started keeps that worker\'s line when it writes', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-now-'));
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; delete process.env.ORCH_CLAUDE; rmSync(dir, { recursive: true, force: true }); });
+  mkdirSync(join(dir, 'bin'));
+  fakeHerdr(join(dir, 'bin'), 'working\n');
+  process.env.PATH = `${join(dir, 'bin')}:${path}`;
+  // helm's call takes 1.5 s, visor's answers at once.
+  writeFileSync(join(dir, 'bin', 'claude'), `#!/bin/bash
+in=$(cat)
+case "$in" in *"Worker: helm"*) sleep 1.5; w=helm ;; *) w=visor ;; esac
+printf '{"is_error":false,"result":"{\\\\"now\\\\":\\\\"%s line\\\\"}"}' "$w"
+`, { mode: 0o755 });
+  process.env.ORCH_CLAUDE = join(dir, 'bin', 'claude');
+  const item = (name: string) => {
+    const w = { name, kind: 'claude', repo: 'evr', worktree: `/w/${name}`, pane: `w1:${name}`, sid: name, started: '2026-12-18 10:00', status: 'running' } as Worker;
+    return { name, id: name, pane: w.pane, lane: lane(w, { calls: [], marks: [], images: [] }, Date.now()), calls: [] };
+  };
+  const running = ['helm'];
+  const cfg = { backend: 'haiku' as const, model: 'haiku' };
+  const slow = nowRound(dir, cfg, [item('helm')], () => running);
+  await new Promise(r => setTimeout(r, 300));
+  running.push('visor');
+  await nowRound(dir, cfg, [item('visor')], () => running);
+  assert.equal(loadCache(dir).workers.visor?.text, 'visor line');
+  await slow;
+  const c = loadCache(dir);
+  assert.deepEqual([c.workers.helm?.text, c.workers.visor?.text], ['helm line', 'visor line'], 'the slow write kept visor');
+  assert.equal(c.calls.length, 2);
 });
 
 test('the watcher says a looping or waiting Now line as one STALLED line, remembered across a re-arm', async t => {
@@ -161,8 +192,8 @@ test('the watcher says a looping or waiting Now line as one STALLED line, rememb
   ]));
   const at = new Date(Date.now() - 60_000).toISOString();
   writeFileSync(join(root, 'progress', 'now.json'), JSON.stringify({ calls: [], workers: {
-    helm: { key: 'k', tried: at, at, text: 'Running the same failing capture test again.', flags: ['looping'] },
-    visor: { key: 'k', tried: at, at, text: 'Socketing the visor, past its estimate.', flags: ['overrun'] },
+    helm: { id: '|h1|w1:p2', key: 'k', tried: at, at, text: 'Running the same failing capture test again.', flags: ['looping'] },
+    visor: { id: '|v1|w1:p3', key: 'k', tried: at, at, text: 'Socketing the visor, past its estimate.', flags: ['overrun'] },
   } }));
   const arm = async () => {
     const p = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '..', 'src', 'watch.ts')], {
@@ -174,7 +205,7 @@ test('the watcher says a looping or waiting Now line as one STALLED line, rememb
     await new Promise(r => { p.on('exit', r); p.kill(); });
     return lines.filter(l => l.startsWith('STALLED'));
   };
-  assert.deepEqual(await arm(), ['STALLED worker helm [w1:p2] looping (Now line): Running the same failing capture test again.']);
-  assert.ok(JSON.parse(readFileSync(join(root, 'stalled.json'), 'utf8'))['now:helm']);
+  assert.deepEqual(await arm(), ['STALLED worker helm [w1:p2] looping (Now line flag; read the pane)']);
+  assert.ok(JSON.parse(readFileSync(join(root, 'stalled.json'), 'utf8'))['now:helm:|h1|w1:p2']);
   assert.deepEqual(await arm(), [], 'said once');
 });
