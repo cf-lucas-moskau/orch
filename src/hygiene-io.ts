@@ -3,9 +3,9 @@ import { execFile, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
-  busyRuns, byUnit, consumers, DATA_DAYS, DAY, gb, hasLink, inUse, judgeWorktree, keepSizes, ledgerRefs, linkedRuns, listed, parseDu, parseLsofCwds,
-  plural, PRIVATE, protectedSet, renderConsumers, staleData, unsavedFiles, vmLine, WORKTREE_DAYS,
-  type ConsumerState, type DataNode, type Sizes, type WorktreeFacts,
+  busyRuns, byUnit, consumers, DATA_DAYS, DAY, gb, hasLink, inUse, judgeWorktree, keepSizes, ledgerRefs, linkedRuns, listed, namedRuns, parseDu, parseLsofCwds,
+  plural, PRIVATE, protectedSet, renderConsumers, sourceRunRefs, staleData, unsavedFiles, vmLine, WORKTREE_DAYS,
+  type ConsumerState, type DataNode, type RunRef, type Sizes, type WorktreeFacts,
 } from './hygiene.ts';
 import { parseSwapGb } from './disk.ts';
 import { unsavedIgnored } from './dispatch.ts';
@@ -148,9 +148,17 @@ export function removeWorktree(path: string, r: Rescue, saved: string): string {
 // included: then nothing in data/ goes. Also the target of every symlink under the checkout's and each worktree's
 // data/. All of it is read before the worktree step removes anything, so a removed worktree's ledger still counts.
 const isLedger = (name: string) => /^ledger.*\.json$/.test(name);
-export type Live = { refs: string[]; targets: string[] };
+// Tracked source that names runs by path (sourceRunRefs). Ledgers stay out: they keep an item's folders, not its whole
+// run. git grep exits 1 on no match, which is an answer; a blob it cannot read only shows on stderr, exit 0 or 1.
+const SOURCES = ['*.ts', '*.tsx', '*.js', '*.mjs', '*.cjs', '*.json', '*.md', '*.sh', ':(exclude)assets/ledger*.json'];
+const grepCitizen = (dir: string, revs: string[]) => {
+  const r = spawnSync('git', ['-C', dir, 'grep', '-I', '-h', '-F', '-e', 'citizen/', ...revs, '--', ...SOURCES], { encoding: 'utf8', timeout: 10 * 60_000, maxBuffer: 1 << 30 });
+  return (r.status === 0 || r.status === 1) && !r.stderr ? sourceRunRefs(r.stdout) : undefined;
+};
+export type Live = { refs: string[]; targets: string[]; runRefs: RunRef[] };
 export function liveState(repo: string): Live | undefined {
-  const refs = new Set<string>(), targets: string[] = [];
+  const refs = new Set<string>(), targets: string[] = [], runRefs: RunRef[] = [];
+  const addRuns = (rs: RunRef[] | undefined) => { if (!rs) return false; for (const r of rs) runRefs.push(r); return true; };
   const add = (rs: string[] | undefined) => { if (!rs) return false; for (const r of rs) refs.add(r); return true; };
   const wts = git(repo, 'worktree', 'list', '--porcelain');
   if (!wts.ok) return undefined;
@@ -181,11 +189,14 @@ export function liveState(repo: string): Live | undefined {
     const tracked = git(wt, 'ls-files', '-z', 'data');
     if (!tracked.ok) return undefined;
     add(tracked.out.split('\0').filter(Boolean));
+    if (!addRuns(grepCitizen(wt, []))) return undefined;
   }
   const branches = git(repo, 'for-each-ref', '--no-merged', 'origin/main', '--format=%(refname)', 'refs/heads/orch', 'refs/remotes/origin/orch');
   if (!branches.ok) return undefined;
+  const revs = ['origin/main', ...branches.out.split('\n').filter(Boolean)];
+  if (!addRuns(grepCitizen(repo, revs))) return undefined;
   const blobs = new Set<string>();
-  for (const b of ['origin/main', ...branches.out.split('\n').filter(Boolean)]) {
+  for (const b of revs) {
     const assets = git(repo, 'ls-tree', b, 'assets/'), data = git(repo, 'ls-tree', '-r', '-z', '--name-only', b, 'data');
     if (!assets.ok || !data.ok) return undefined;
     for (const l of assets.out.split('\n')) { const m = l.match(/^\d+ blob ([0-9a-f]+)\tassets\/(.+)$/); if (m && isLedger(m[2])) blobs.add(m[1]); }
@@ -205,7 +216,7 @@ export function liveState(repo: string): Live | undefined {
       at = nl + 1 + size + 1;
     }
   }
-  return { refs: [...refs], targets };
+  return { refs: [...refs], targets, runRefs };
 }
 
 // The runs: each folder directly in data/citizen, walked without following any symlink (a symlink is a leaf marked
@@ -268,12 +279,14 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
   const open = hasData ? openFilesUnder(join(repo, 'data')) : undefined;
   if (!hasData) lines.push(step('evrloot data runs', `skipped, ${o.evrloot}/data not found`));
   else if (!procs.ok || !open) lines.push(step('evrloot data runs', 'skipped, busy check failed (lsof or ps)'));
-  else if (!live) lines.push(step('evrloot data runs', 'ERROR: ledgers, tracked files or symlinks unreadable; deleted nothing'));
+  else if (!live) lines.push(step('evrloot data runs', 'ERROR: ledgers, tracked files, source refs or symlinks unreadable; deleted nothing'));
   else if (!units) lines.push(step('evrloot data runs', 'ERROR: data/ or data/citizen is a symlink; deleted nothing'));
   else {
     const linked = linkedRuns(units.map(u => u.path), [...new Set([o.evrloot, repo])], live.targets);
     const linkedOut = units.filter(u => linked.has(u.path) || hasLink(u)).map(u => u.path).sort();
-    const runs = units.filter(u => !linkedOut.includes(u.path));
+    const named = namedRuns(units, live.runRefs);
+    const namedOut = units.filter(u => named.has(u.path) && !linkedOut.includes(u.path)).map(u => u.path).sort();
+    const runs = units.filter(u => !linkedOut.includes(u.path) && !named.has(u.path));
     const busy = busyRuns(runs.map(u => u.path), repo, [...procs.cwds, ...open], procs.args);
     const stale = staleData(runs, o.now, protectedSet(live.refs), busy);
     const done: { kb: number; path: string }[] = [], failed: string[] = [];
@@ -291,6 +304,7 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
     lines.push(step('evrloot data runs', `${verb} ${gb(done.reduce((s, d) => s + d.kb, 0))} GB (${done.length} folders untouched ${DATA_DAYS}+ days, in no ledger, not tracked; each named in ${list})`),
       ...listed(byUnit(done, units.map(u => u.path))),
       ...linkedOut.length ? [`  kept whole, symlinks in or into them: ${linkedOut.join(', ')}`] : [],
+      ...namedOut.length ? [`  kept whole, named by tracked source: ${namedOut.join(', ')}`] : [],
       ...failed.length ? [`  ERROR: not deleted: ${failed.join(', ')}`] : []);
   }
 

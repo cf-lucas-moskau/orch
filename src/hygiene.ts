@@ -165,6 +165,37 @@ export function protectedSet(refs: Iterable<string>): (p: string) => boolean {
   };
 }
 
+// Runs that tracked source names by path (18.12.: tests read yield-ship pages and walkers-sm layers that were deleted).
+// Any "citizen/<run>" counts, so data/citizen/x and ../../citizen/x both do. A template right after a run's start
+// widens it: "yield-${id}" is every run starting "yield-"; "${body}/held/mended" is every run with a held/mended in
+// it; a template with nothing literal after it is every run. A <placeholder> in prose names no path code reads.
+export type RunRef = { run: string } | { prefix: string } | { within: string };
+const SEG = /[A-Za-z0-9._@+-]/, TEMPLATE = /^(\$\{[^}]*\}?|\$[A-Za-z_]\w*|\{[^}]*\}?|\*|%[sd])/;
+export function sourceRunRefs(text: string): RunRef[] {
+  const refs: RunRef[] = [];
+  for (let i = text.indexOf('citizen/'); i >= 0; i = text.indexOf('citizen/', i + 1)) {
+    if (i > 0 && SEG.test(text[i - 1])) continue;
+    let j = i + 8;
+    while (j < text.length && SEG.test(text[j])) j++;
+    const name = text.slice(i + 8, j), t = text.slice(j).match(TEMPLATE);
+    if (!t) { if (name) refs.push({ run: name }); continue; }
+    if (name) { refs.push({ prefix: name }); continue; }
+    const tail = text.slice(j + t[0].length).match(/^\/?((?:[A-Za-z0-9._@+-]+\/?)*)/)![1].replace(/\/+$/, '');
+    refs.push(tail ? { within: tail } : { prefix: '' });
+  }
+  return refs;
+}
+export function namedRuns(units: DataNode[], refs: RunRef[]): Set<string> {
+  const exact = new Set<string>(), prefixes = new Set<string>(), within = new Set<string>();
+  for (const r of refs) if ('run' in r) exact.add(r.run); else if ('prefix' in r) prefixes.add(r.prefix); else within.add(r.within);
+  const holds = (n: DataNode, top: boolean): boolean =>
+    (!top && [...within].some(w => n.path.endsWith(`/${w}`))) || n.children.some(c => holds(c, false));
+  return new Set(units.filter(u => {
+    const name = u.path.slice(u.path.lastIndexOf('/') + 1);
+    return exact.has(name) || [...prefixes].some(p => name.startsWith(p)) || (within.size > 0 && holds(u, true));
+  }).map(u => u.path));
+}
+
 // Which runs a process blocks: a run is busy when a process's cwd or an open file lies inside it, or an argument
 // names it or a path inside it. The whole run, not just the folder: a job in a run reads its siblings by relative
 // path. A cwd at the repo root or elsewhere in data/ (a pane shell, a mockup server) blocks no run.
