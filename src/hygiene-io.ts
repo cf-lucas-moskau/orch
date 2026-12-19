@@ -4,7 +4,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, re
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import {
   busyRuns, byUnit, consumers, DATA_DAYS, DAY, gb, hasLink, inUse, judgeWorktree, keepSizes, ledgerRefs, linkedRuns, listed, namedRuns, parseDu, parseLsofCwds,
-  plural, PRIVATE, protectedSet, renderConsumers, isSource, sourcePatterns, sourceRunRefs, staleData, unsavedFiles, vmLine, WORKTREE_DAYS,
+  plural, PRIVATE, protectedSet, renderConsumers, isSource, SOURCE_CAP_MB, sourceRunRefs, staleData, unsavedFiles, vmLine, WORKTREE_DAYS,
   type ConsumerState, type DataNode, type RunRef, type Sizes, type WorktreeFacts,
 } from './hygiene.ts';
 import { parseSwapGb } from './disk.ts';
@@ -148,8 +148,8 @@ export function removeWorktree(path: string, r: Rescue, saved: string): string {
 // included: then nothing in data/ goes. Also the target of every symlink under the checkout's and each worktree's
 // data/. All of it is read before the worktree step removes anything, so a removed worktree's ledger still counts.
 const isLedger = (name: string) => /^ledger.*\.json$/.test(name);
-// Each blob's text, from git cat-file --batch. false when cat-file failed or a blob is missing, or `each` said stop.
-function eachBlob(repo: string, shas: Iterable<string>, each: (text: string) => boolean): boolean {
+// Each blob, from git cat-file --batch. false when cat-file failed or a blob is missing, or `each` said stop.
+function eachBlob(repo: string, shas: Iterable<string>, each: (blob: Buffer, sha: string) => boolean): boolean {
   const input = [...shas];
   if (!input.length) return true;
   const cat = spawnSync('git', ['-C', repo, 'cat-file', '--batch'], { input: input.join('\n') + '\n', maxBuffer: 1 << 30, timeout: 10 * 60_000 });
@@ -157,41 +157,37 @@ function eachBlob(repo: string, shas: Iterable<string>, each: (text: string) => 
   const buf = cat.stdout;
   for (let at = 0; at < buf.length;) {
     const nl = buf.indexOf(10, at);
-    const size = Number(buf.subarray(at, nl).toString().split(' ')[2]);
-    if (!Number.isFinite(size) || !each(buf.subarray(nl + 1, nl + 1 + size).toString())) return false;
+    const [sha, , sz] = buf.subarray(at, nl).toString().split(' '), size = Number(sz);
+    if (!Number.isFinite(size) || !each(buf.subarray(nl + 1, nl + 1 + size), sha)) return false;
     at = nl + 1 + size + 1;
   }
   return true;
 }
 
-// Source that names runs (sourceRunRefs, isSource; ledgers directly in assets/ stay out: they keep an item's folders,
-// not its whole run). origin/main by git grep: as text whatever the attributes say (-a), never coloured
-// (color.grep=always hid every match). It exits 1 on no match, which is an answer; a blob it cannot read only shows on
-// stderr. A grep over all 845 unmerged branches ran for hours (git greps each tree whole); a branch adds only the
-// source blobs it holds unlike origin/main, 6080 of them on 19.12., read in seconds.
-const SOURCES = ['*.ts', '*.tsx', '*.js', '*.mjs', '*.cjs', '*.json', '*.md', '*.sh', ':(exclude,glob)assets/ledger*.json'];
-function mainRefs(repo: string, names: string[]): RunRef[] | undefined {
-  const { fixed, continued } = sourcePatterns(names);
-  const grep = (flags: string[], pats: string[]) => spawnSync('git', ['-c', 'color.ui=never', '-c', 'color.grep=never', '-C', repo, 'grep',
-    '--no-color', '-a', '-h', ...flags, ...pats.flatMap(p => ['-e', p]), 'origin/main', '--', ...SOURCES], { encoding: 'utf8', timeout: 10 * 60_000, maxBuffer: 1 << 30 });
-  const out: string[] = [];
-  for (const r of [grep(['-i', '-F'], fixed), grep(['-E'], [continued])]) {
-    if ((r.status !== 0 && r.status !== 1) || r.stderr) return undefined;
-    out.push(r.stdout);
+// Source that names runs (sourceRunRefs, isSource), read whole, all against one origin/main commit read once (a fetch
+// mid-scan must not leave a file unread on both sides): every source blob of that commit (3392, 84 MB on 19.12.); of
+// each unmerged orch/* branch only the blobs it holds unlike that commit (6080 over 845 branches; a grep of every branch
+// tree ran for hours); of each worktree the files that differ from it or are untracked, from disk, regular files only
+// (a link to /dev/zero or a FIFO would hang the night). Files over SOURCE_CAP_MB are skipped and named.
+const CAP = SOURCE_CAP_MB * 1048576, mb = (bytes: number) => `${Math.round(bytes / 1048576)} MB`;
+const SOURCE_SPECS = ['ts', 'tsx', 'js', 'mjs', 'cjs', 'json', 'md', 'sh'].map(e => `:(icase)*.${e}`);
+function commitSources(repo: string, base: string, branches: string[]): Map<string, string> | undefined {
+  const blobs = new Map<string, string>();
+  const tree = spawnSync('git', ['-C', repo, 'ls-tree', '-r', '-z', base], { maxBuffer: 1 << 30, timeout: 10 * 60_000 });
+  if (tree.status !== 0) return undefined;
+  for (const e of tree.stdout.toString().split('\0')) {
+    const m = e.match(/^\d+ blob ([0-9a-f]+)\t(.+)$/s);
+    if (m && isSource(m[2])) blobs.set(m[1], `${m[2]} on origin/main`);
   }
-  return sourceRunRefs(out.join('\n'), names);
-}
-function branchRefs(repo: string, branches: string[], names: string[]): RunRef[] | undefined {
-  if (!branches.length) return [];
-  // diff-tree --stdin takes object ids only; a ref name it skips without a word.
-  const main = git(repo, 'rev-parse', 'origin/main^{commit}'), ids = git(repo, 'rev-parse', ...branches.map(b => `${b}^{commit}`));
-  if (!main.ok || !ids.ok) return undefined;
-  branches = ids.out.split('\n').filter(Boolean);
-  // 270 MB of entries on 19.12., past what one string can hold: read field by field from the buffer.
-  const dt = spawnSync('git', ['-C', repo, 'diff-tree', '--stdin', '-r', '-z', '--no-renames', '--no-commit-id', '--', ...SOURCES],
-    { input: branches.map(b => `${b} ${main.out.trim()}`).join('\n') + '\n', maxBuffer: 1 << 30, timeout: 10 * 60_000 });
+  if (!branches.length) return blobs;
+  // diff-tree --stdin takes object ids only; a ref name it skips without a word. Its 270 MB on 19.12. are past what one
+  // string holds: read field by field from the buffer.
+  const ids = git(repo, 'rev-parse', ...branches.map(b => `${b}^{commit}`));
+  if (!ids.ok) return undefined;
+  const dt = spawnSync('git', ['-C', repo, 'diff-tree', '--stdin', '-r', '-z', '--no-renames', '--no-commit-id', '--', ...SOURCE_SPECS],
+    { input: ids.out.split('\n').filter(Boolean).map(b => `${b} ${base}`).join('\n') + '\n', maxBuffer: 1 << 30, timeout: 10 * 60_000 });
   if (dt.status !== 0) return undefined;
-  const buf = dt.stdout, shas = new Set<string>();
+  const buf = dt.stdout;
   for (let at = 0; at < buf.length;) {
     const end = buf.indexOf(0, at), meta = buf.subarray(at, end < 0 ? buf.length : end).toString();
     at = end < 0 ? buf.length : end + 1;
@@ -199,31 +195,31 @@ function branchRefs(repo: string, branches: string[], names: string[]): RunRef[]
     const pathEnd = buf.indexOf(0, at), path = buf.subarray(at, pathEnd < 0 ? buf.length : pathEnd).toString();
     at = pathEnd < 0 ? buf.length : pathEnd + 1;
     const sha = meta.split(' ')[3];
-    if (isSource(path) && !/^0+$/.test(sha)) shas.add(sha);
+    if (isSource(path) && !/^0+$/.test(sha) && !blobs.has(sha)) blobs.set(sha, `${path} on an orch/* branch`);
   }
-  const refs: RunRef[] = [];
-  return eachBlob(repo, shas, text => { for (const r of sourceRunRefs(text, names)) refs.push(r); return true; }) ? refs : undefined;
+  return blobs;
 }
-// A worktree adds only what it holds beyond origin/main, read from disk: source files that differ from it (uncommitted
-// edits included) and untracked ones. A file the diff names that is gone was deleted and names nothing.
-function worktreeRefs(wt: string, names: string[]): RunRef[] | undefined {
-  const diff = git(wt, 'diff', '--name-only', '-z', 'origin/main', '--'), others = git(wt, 'ls-files', '-z', '--others', '--exclude-standard');
-  if (!diff.ok || !others.ok) return undefined;
-  const refs: RunRef[] = [];
+function worktreeSources(wt: string, base: string, each: (text: string) => void, skip: (what: string) => void): boolean {
+  const diff = git(wt, 'diff', '--name-only', '-z', base, '--'), others = git(wt, 'ls-files', '-z', '--others', '--exclude-standard');
+  if (!diff.ok || !others.ok) return false;
   for (const f of new Set([...diff.out.split('\0'), ...others.out.split('\0')].filter(f => f && isSource(f)))) {
-    let text: string;
-    try { text = readFileSync(join(wt, f), 'utf8'); } catch (e: any) { if (e.code === 'ENOENT') continue; return undefined; }
-    for (const r of sourceRunRefs(text, names)) refs.push(r);
+    const abs = join(wt, f);
+    let st;
+    try { st = lstatSync(abs); } catch (e: any) { if (e.code === 'ENOENT') continue; return false; }
+    if (!st.isFile()) { skip(`${abs} (not a regular file)`); continue; }
+    if (st.size > CAP) { skip(`${abs} (${mb(st.size)})`); continue; }
+    try { each(readFileSync(abs, 'utf8')); } catch (e: any) { if (e.code === 'ENOENT') continue; return false; }
   }
-  return refs;
+  return true;
 }
-export type Live = { refs: string[]; targets: string[]; runRefs: RunRef[] };
+export type Live = { refs: string[]; targets: string[]; runRefs: RunRef[]; skipped: string[] };
 export function liveState(repo: string, names: string[]): Live | undefined {
-  const refs = new Set<string>(), targets: string[] = [], runRefs: RunRef[] = [];
-  const addRuns = (rs: RunRef[] | undefined) => { if (!rs) return false; for (const r of rs) runRefs.push(r); return true; };
+  const refs = new Set<string>(), targets: string[] = [], runRefs = new Map<string, RunRef>(), skipped: string[] = [];
+  const scan = (text: string) => { for (const r of sourceRunRefs(text, names)) runRefs.set(JSON.stringify(r), r); };
   const add = (rs: string[] | undefined) => { if (!rs) return false; for (const r of rs) refs.add(r); return true; };
-  const wts = git(repo, 'worktree', 'list', '--porcelain');
-  if (!wts.ok) return undefined;
+  const baseline = git(repo, 'rev-parse', 'origin/main^{commit}'), wts = git(repo, 'worktree', 'list', '--porcelain');
+  if (!baseline.ok || !wts.ok) return undefined;
+  const base = baseline.out.trim();
   for (const entry of wts.out.split('\n\n')) {
     const wt = entry.match(/^worktree (.+)$/m)?.[1];
     if (!wt || !existsSync(wt)) continue;
@@ -251,12 +247,18 @@ export function liveState(repo: string, names: string[]): Live | undefined {
     const tracked = git(wt, 'ls-files', '-z', 'data');
     if (!tracked.ok) return undefined;
     add(tracked.out.split('\0').filter(Boolean));
-    if (!addRuns(worktreeRefs(wt, names))) return undefined;
+    if (!worktreeSources(wt, base, scan, s => skipped.push(s))) return undefined;
   }
-  const branches = git(repo, 'for-each-ref', '--no-merged', 'origin/main', '--format=%(refname)', 'refs/heads/orch', 'refs/remotes/origin/orch');
+  const branches = git(repo, 'for-each-ref', '--no-merged', base, '--format=%(refname)', 'refs/heads/orch', 'refs/remotes/origin/orch');
   if (!branches.ok) return undefined;
-  const orch = branches.out.split('\n').filter(Boolean), revs = ['origin/main', ...orch];
-  if (!addRuns(mainRefs(repo, names)) || !addRuns(branchRefs(repo, orch, names))) return undefined;
+  const orch = branches.out.split('\n').filter(Boolean), revs = [base, ...orch];
+  const sources = commitSources(repo, base, orch);
+  if (!sources) return undefined;
+  const read = eachBlob(repo, sources.keys(), (blob, sha) => {
+    if (blob.length > CAP) skipped.push(`${sources.get(sha)} (${mb(blob.length)})`); else scan(blob.toString());
+    return true;
+  });
+  if (!read) return undefined;
   const blobs = new Set<string>();
   for (const b of revs) {
     const assets = git(repo, 'ls-tree', b, 'assets/'), data = git(repo, 'ls-tree', '-r', '-z', '--name-only', b, 'data');
@@ -265,8 +267,8 @@ export function liveState(repo: string, names: string[]): Live | undefined {
     add(data.out.split('\0').filter(Boolean));
   }
   // A committed ledger that is not JSON cannot be fixed by waiting; its data/ paths still count, by text.
-  if (!eachBlob(repo, blobs, text => add(ledgerRefs(text) ?? [...text.matchAll(/(?:^|["'\s/])(data\/[^"'\s]+)/g)].map(m => m[1])))) return undefined;
-  return { refs: [...refs], targets, runRefs };
+  if (!eachBlob(repo, blobs, blob => { const text = blob.toString(); return add(ledgerRefs(text) ?? [...text.matchAll(/(?:^|["'\s/])(data\/[^"'\s]+)/g)].map(m => m[1])); })) return undefined;
+  return { refs: [...refs], targets, runRefs: [...runRefs.values()], skipped };
 }
 
 // The runs: each folder directly in data/citizen, walked without following any symlink (a symlink is a leaf marked
@@ -303,8 +305,7 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
   // Read before any worktree goes: their ledgers and symlinks protect runs tonight too.
   const repo = real(o.evrloot);
   const hasData = existsSync(join(repo, 'data'));
-  const units = hasData ? dataUnits(repo) : undefined;
-  const live = hasData ? liveState(repo, (units ?? []).map(u => basename(u.path))) : undefined;
+  const live = hasData ? liveState(repo, dirs(join(repo, 'data', 'citizen')).map(d => basename(d))) : undefined;
 
   // A half-written or missing workers.json would make every worker's worktree look orphaned.
   let workers: Worker[] | undefined;
@@ -326,6 +327,8 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
       ...listed(gone), ...kept.length ? [`  kept: ${kept.join(', ')}`] : []);
   }
 
+  // Walked after the worktree step, which can take minutes, so the ages are tonight's.
+  const units = hasData ? dataUnits(repo) : undefined;
   const open = hasData ? openFilesUnder(join(repo, 'data')) : undefined;
   if (!hasData) lines.push(step('evrloot data runs', `skipped, ${o.evrloot}/data not found`));
   else if (!procs.ok || !open) lines.push(step('evrloot data runs', 'skipped, busy check failed (lsof or ps)'));
@@ -339,9 +342,11 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
     const runs = units.filter(u => !linkedOut.includes(u.path) && !named.has(u.path));
     const busy = busyRuns(runs.map(u => u.path), repo, [...procs.cwds, ...open], procs.args);
     const stale = staleData(runs, o.now, protectedSet(live.refs), busy);
-    const done: { kb: number; path: string }[] = [], failed: string[] = [];
+    const done: { kb: number; path: string }[] = [], failed: string[] = [], fresh: string[] = [];
     for (const n of stale) {
       const abs = join(repo, n.path);
+      // Looked at again just before it goes: something written since the walk keeps it.
+      if (o.now - walk(abs).newestMs < DATA_DAYS * DAY) { fresh.push(n.path); continue; }
       if (o.apply) {
         if (real(abs) !== abs) { failed.push(`${n.path} (not a real path)`); continue; }
         try { rmSync(abs, { recursive: true }); } catch (e: any) { failed.push(`${n.path} (${e.code ?? e.message})`); continue; }
@@ -356,6 +361,8 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
       ...linkedOut.length ? [`  kept whole, symlinks in or into them: ${linkedOut.join(', ')}`] : [],
       ...all.length ? [`  WARNING: every run kept, a template right after citizen/ names any run: ${all[0].trim()}`]
         : namedOut.length ? [`  kept whole, named by tracked source: ${namedOut.join(', ')}`] : [],
+      ...live.skipped.length ? [`  not read for run names (over ${SOURCE_CAP_MB} MB or not a regular file): ${live.skipped.slice(0, 5).join(', ')}${live.skipped.length > 5 ? ` and ${live.skipped.length - 5} more` : ''}`] : [],
+      ...fresh.length ? [`  kept, written since the walk: ${fresh.join(', ')}`] : [],
       ...failed.length ? [`  ERROR: not deleted: ${failed.join(', ')}`] : []);
   }
 

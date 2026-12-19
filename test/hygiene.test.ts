@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, openSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { busyRuns, byUnit, consumers, GB, hasLink, inUse, linkedRuns, judgeWorktree, ledgerRefs, namedRuns, protectedSet, renderConsumers, isSource, sourcePatterns, sourceRunRefs, staleData, unsavedFiles, type DataNode, type WorktreeFacts } from '../src/hygiene.ts';
+import { busyRuns, byUnit, consumers, GB, hasLink, inUse, linkedRuns, judgeWorktree, ledgerRefs, namedRuns, protectedSet, renderConsumers, isSource, sourceRunRefs, staleData, unsavedFiles, type DataNode, type WorktreeFacts } from '../src/hygiene.ts';
 import { dataUnits, runHygiene } from '../src/hygiene-io.ts';
 
 const NOW = Date.parse('2026-12-14T03:00:00Z');
@@ -140,7 +140,7 @@ test('source names a run by its name as a path token or join segment, by a prefi
   const bf = 'data/citizen/behemoth-f';
   const units = [
     node(bf, node(`${bf}/held`, node(`${bf}/held/mended`)), node(`${bf}/frames`, { ...node(`${bf}/frames/frame-1.png`), dir: false })),
-    ...['yield-ship', 'yield-eval-cut', 'yield-a', 'walkers-sm', 'sandshaper-m', 'guard-pass', 'my run', 'foo', 'dead', 'held'].map(r => node(`data/citizen/${r}`)),
+    ...['yield-ship', 'yield-eval-cut', 'yield-a', 'walkers-sm', 'sandshaper-m', 'guard-pass', 'my run', 'foo', 'dead', 'held', 'v1', 'ab-x'].map(r => node(`data/citizen/${r}`)),
   ];
   const names = units.map(u => u.path.slice('data/citizen/'.length));
   const named = (src: string) => {
@@ -165,6 +165,10 @@ test('source names a run by its name as a path token or join segment, by a prefi
     ['const x = `data/citizen/${a}-eval${b}`;', 'yield-eval-cut'],
     ["const run = 'data/citizen/' + name;", 'every run'],
     ["const k = 's' + n, w = `/fo${x}`, y = `yie${z}`;", 'yield-a yield-eval-cut yield-ship'],
+    ['const p = `data/citizen/v${n}/x.png`;', 'v1'],
+    ["const p = 'citizen/ab-' + id;", 'ab-x'],
+    ["const dir = 'data/citizen/yield-'\n  + id;", 'yield-a yield-eval-cut yield-ship'],
+    ["const dir = 'data/citizen/' +\n  body + '/held';", 'behemoth-f held'],
     ["mkdirSync(join(data, 'citizen/' + body + '/held'), { recursive: true });", 'behemoth-f held'],
     ["const f = 'data/citizen/' + body + '-f/items';", 'behemoth-f'],
     ['ls data/citizen/$RUN', 'every run'],
@@ -175,13 +179,8 @@ test('source names a run by its name as a path token or join segment, by a prefi
   assert.equal(named(''), '');
 });
 
-test('the grep patterns find every line the parser needs; ledgers directly in assets/ are no source', () => {
-  const { fixed, continued } = sourcePatterns(['guard-pass', 'yield-ship', 'my run']);
-  const re = new RegExp(continued.replace('[[:space:]]', '\\s'));
-  const hit = (line: string) => fixed.some(f => line.toLowerCase().includes(f.toLowerCase())) || re.test(line);
-  for (const line of ["'guard-pass'", 'citizen/${x}', "'Yield-' + id", '`yie${x}`', 'my run/x', 'Yield-Ship', '"sandshaper-{f,m}"']) assert.ok(hit(line), line);
-  assert.ok(!hit('nothing here'));
-  assert.deepEqual(['a/b.ts', 'x.JSON', 'docs/a.md', 'run.sh', 'assets/ledger-x.json', 'assets/ledger-tools/fixtures.json', 'img.png', 'notes.txt'].filter(isSource),
+test('source is these extensions in any case; ledgers directly in assets/ are not', () => {
+  assert.deepEqual(['a/b.ts', 'x.JSON', 'docs/a.md', 'run.sh', 'assets/ledger-x.json', 'assets/Ledger-y.JSON', 'assets/ledger-tools/fixtures.json', 'img.png', 'notes.txt'].filter(isSource),
     ['a/b.ts', 'x.JSON', 'docs/a.md', 'run.sh', 'assets/ledger-tools/fixtures.json']);
 });
 
@@ -222,11 +221,13 @@ function night() {
   git(repo, 'add', 'assets', 'notes.md', 'dead.txt', '.gitattributes'); git(repo, 'commit', '-qm', 'ledger');
   git(repo, 'checkout', '-q', '-b', 'orch/feat'); ledger('ledger-feat.json', 'data/citizen/branchlive/x.png');
   writeFileSync(join(repo, 'pick.ts'), 'const dir = join(DATA, `../citizen/yield-${id}/page.png`);\n');
-  git(repo, 'add', 'assets', 'pick.ts'); git(repo, 'commit', '-qm', 'feat');
+  writeFileSync(join(repo, 'extra.JSON'), JSON.stringify({ p: 'data/citizen/upperrun/x.png' }));
+  git(repo, 'add', 'assets', 'pick.ts', 'extra.JSON'); git(repo, 'commit', '-qm', 'feat');
   git(repo, 'checkout', '-q', 'main');
   ledger('ledger-main.json', 'data/citizen/mainlive/x.png'); mkdirSync(join(repo, 'test'));
   writeFileSync(join(repo, 'test', 'recut.test.ts'), "const PAGE = join(homedir(), 'code/evrloot-next/data/citizen/yship/item/page-down.png');\n"
-    + "const HELD = join(dataOf('citizen'), 'joinrun', 'held');\nconst CASE = 'citizen/CaseRun/x.png';\n");
+    + "const HELD = join(dataOf('citizen'), 'joinrun', 'held');\nconst CASE = 'citizen/CaseRun/x.png';\n"
+    + "const ML = 'data/citizen/' +\n  body + '/mlheld';\n");
   writeFileSync(join(repo, 'layers.json'), JSON.stringify({ walkers: 'ipfs://../../citizen/walkers/foot.png' }));
   writeFileSync(join(repo, 'manifest.json'), JSON.stringify({ pages: ['data/citizen/jsonrun/p.png'] }));
   mkdirSync(join(repo, 'assets', 'ledger-tools'));
@@ -253,7 +254,7 @@ function night() {
   settle();
   const opts = (apply: boolean) => ({ apply, now: NOW, home: base, orch, worktrees: wts, evrloot: repo, duRoots: [join(base, 'code')], duDepth: 3, dockerRaw: join(base, 'Docker.raw') });
   const done = () => { rmSync(base, { recursive: true, force: true }); rmSync(repo, { recursive: true, force: true }); };
-  return { base, main, wt, orch, repo, opts, done };
+  return { base, main, wt, orch, repo, evwt, opts, done };
 }
 
 test('the summary gets one line per run, a lone folder by its own path', () => {
@@ -263,9 +264,10 @@ test('the summary gets one line per run, a lone folder by its own path', () => {
   ]);
 });
 
-// Runs only source names: on origin/main as a path, a join segment, another case, in a -diff JSON and in a JSON under
-// assets/ledger-tools/; by a template on orch/feat; in a worktree's uncommitted edit and its untracked file.
-const NAMED = ['yship/item', 'yship/other', 'yield-a', 'yield-b', 'walkers', 'wtsrc', 'joinrun', 'caserun', 'jsonrun', 'nestrun', 'untrackedrun'];
+// Runs only source names: on origin/main as a path, a join segment, another case, in a -diff JSON, in a JSON under
+// assets/ledger-tools/ and by a + across two lines (mlrun holds mlheld); on orch/feat by a template and in a .JSON; in a
+// worktree's uncommitted edit and its untracked file.
+const NAMED = ['yship/item', 'yship/other', 'yield-a', 'yield-b', 'walkers', 'wtsrc', 'joinrun', 'caserun', 'jsonrun', 'nestrun', 'untrackedrun', 'upperrun', 'mlrun/mlheld'];
 const STALE = ['data/citizen/busy', 'data/citizen/dangling', 'data/citizen/dead', 'data/citizen/fresh/a', 'data/citizen/ghost', 'data/citizen/old/rounds', 'data/citizen/tracked/scratch'];
 
 test('a dry night names every delete with its size and touches nothing; an apply night deletes exactly those and saves first', { skip: process.platform !== 'darwin' }, async () => {
@@ -363,7 +365,21 @@ test('without readable ledgers nothing in data/ goes; a half-written one counts 
   } finally { n.done(); }
 });
 
-test('a source scan that fails deletes nothing in data/', { skip: process.platform !== 'darwin' }, async () => {
+test('a worktree source over the cap, a link to /dev/zero and a FIFO are named and skipped, and the night goes on', { skip: process.platform !== 'darwin' }, async () => {
+  const n = night();
+  try {
+    writeFileSync(join(n.evwt, 'big.json'), Buffer.alloc(17 * 1048576, 32));
+    symlinkSync('/dev/zero', join(n.evwt, 'zero.ts'));
+    assert.equal(spawnSync('mkfifo', [join(n.evwt, 'pipe.ts')]).status, 0);
+    const out = (await runHygiene(n.opts(false))).join('\n');
+    assert.match(out, /^evrloot data runs +would free /m);
+    const line = out.match(/^  not read for run names \(over 16 MB or not a regular file\): (.*)$/m)?.[1] ?? '';
+    assert.deepEqual(line.split(', ').map(s => s.slice(s.lastIndexOf('/') + 1)).sort(), ['big.json (17 MB)', 'zero.ts (not a regular file)'],
+      'git lists no FIFO, so pipe.ts is never opened');
+  } finally { n.done(); }
+});
+
+test('a source scan that fails deletes nothing in data/',{ skip: process.platform !== 'darwin' }, async () => {
   const n = night();
   try {
     const blob = git(n.repo, 'rev-parse', 'origin/main:test/recut.test.ts').trim();
