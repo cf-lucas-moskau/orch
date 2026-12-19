@@ -165,35 +165,74 @@ export function protectedSet(refs: Iterable<string>): (p: string) => boolean {
   };
 }
 
-// Runs that tracked source names by path (18.12.: tests read yield-ship pages and walkers-sm layers that were deleted).
-// Any "citizen/<run>" counts, so data/citizen/x and ../../citizen/x both do. A template right after a run's start
-// widens it: "yield-${id}" is every run starting "yield-"; "${body}/held/mended" is every run with a held/mended in
-// it; a template with nothing literal after it is every run. A <placeholder> in prose names no path code reads.
-export type RunRef = { run: string } | { prefix: string } | { within: string };
-const SEG = /[A-Za-z0-9._@+-]/, TEMPLATE = /^(\$\{[^}]*\}?|\$[A-Za-z_]\w*|\{[^}]*\}?|\*|%[sd])/;
-export function sourceRunRefs(text: string): RunRef[] {
-  const refs: RunRef[] = [];
+// Runs that tracked source names (18.12.: tests read yield-ship pages and walkers-sm layers that were deleted). Case is
+// ignored (APFS ignores it). Three ways count:
+// - the run's name as a path token, after a / or a quote and not going on as a longer name: 'guard-pass' as a join
+//   segment, data/citizen/yield-ship/x.png, ../../citizen/walkers-sm/, data/citizen/my run/page.png;
+// - a token of three or more characters a template or a + continues ("yield-${id}", 'yield-' + id, sandshaper-{f,m}):
+//   every run starting with it;
+// - a template right after citizen/: "${body}/held/mended/x" every run holding held/mended, "${body}/frames/f-${n}"
+//   every run holding frames, "${body}-f/items" every run ending -f, "${a}-x${b}" every run with -x in it, and with
+//   nothing literal after it every run (named in the report).
+// A <placeholder> in prose names no path code reads.
+export type RunRef = { run: string } | { prefix: string } | { suffix: string } | { infix: string } | { within: string } | { all: string };
+const NAME = /[a-z0-9._@+-]/, GOES_ON = /[a-z0-9_@+-]/, OPENS = `/'"\``;
+const TEMPLATE = /^(\$\{[^}]*\}?|\$[a-z_]\w*|\{[^}]*\}?|\*|%[sd]|['"`]\s*\+\s*[\w.$[\]()]+\s*\+\s*['"`]|['"`]\s*\+)/;
+const CONTINUED = /[/'"`]([a-z0-9._@+-]+)(?=\$\{|\$[a-z_]|\{|\*|%[sd]|['"`]\s*\+)/g;
+
+// The lines sourceRunRefs needs, as two git greps: fixed strings (case ignored) for citizen/ and the run names, and one
+// extended pattern for a token a template continues. One -i -E grep with every run prefix ran 2 minutes a tree.
+export const sourcePatterns = (names: string[]) => ({
+  fixed: ['citizen/', ...names],
+  continued: `[/'"\`][A-Za-z0-9._@+-]+(\\$\\{|\\$[A-Za-z_]|\\{|\\*|%[sd]|['"\`][[:space:]]*\\+)`,
+});
+export const isSource = (path: string) => /\.(ts|tsx|js|mjs|cjs|json|md|sh)$/i.test(path) && !/^assets\/ledger[^/]*\.json$/.test(path);
+
+export function sourceRunRefs(source: string, names: string[]): RunRef[] {
+  const text = source.toLowerCase(), refs = new Map<string, RunRef>();
+  const add = (r: RunRef) => refs.set(JSON.stringify(r), r);
+  for (const name of new Set(names.map(n => n.toLowerCase())))
+    for (let i = text.indexOf(name); i >= 0; i = text.indexOf(name, i + 1))
+      if (i > 0 && OPENS.includes(text[i - 1]) && !GOES_ON.test(text[i + name.length] ?? '')) { add({ run: name }); break; }
+  // One or two letters before a template build a word, not a run family ('s' + n kept every run starting with s).
+  for (const m of text.matchAll(CONTINUED)) if (m[1].length >= 3) add({ prefix: m[1] });
   for (let i = text.indexOf('citizen/'); i >= 0; i = text.indexOf('citizen/', i + 1)) {
-    if (i > 0 && SEG.test(text[i - 1])) continue;
-    let j = i + 8;
-    while (j < text.length && SEG.test(text[j])) j++;
-    const name = text.slice(i + 8, j), t = text.slice(j).match(TEMPLATE);
-    if (!t) { if (name) refs.push({ run: name }); continue; }
-    if (name) { refs.push({ prefix: name }); continue; }
-    const tail = text.slice(j + t[0].length).match(/^\/?((?:[A-Za-z0-9._@+-]+\/?)*)/)![1].replace(/\/+$/, '');
-    refs.push(tail ? { within: tail } : { prefix: '' });
+    if (i > 0 && NAME.test(text[i - 1])) continue;
+    const t = text.slice(i + 8, i + 208).match(TEMPLATE);
+    if (!t) continue;
+    const line = source.slice(source.lastIndexOf('\n', i) + 1).split('\n')[0].slice(0, 160);
+    add(afterTemplate(text.slice(i + 8 + t[0].length, i + 508), line));
   }
-  return refs;
+  return [...refs.values()];
 }
-export function namedRuns(units: DataNode[], refs: RunRef[]): Set<string> {
-  const exact = new Set<string>(), prefixes = new Set<string>(), within = new Set<string>();
-  for (const r of refs) if ('run' in r) exact.add(r.run); else if ('prefix' in r) prefixes.add(r.prefix); else within.add(r.within);
-  const holds = (n: DataNode, top: boolean): boolean =>
-    (!top && [...within].some(w => n.path.endsWith(`/${w}`))) || n.children.some(c => holds(c, false));
-  return new Set(units.filter(u => {
-    const name = u.path.slice(u.path.lastIndexOf('/') + 1);
-    return exact.has(name) || [...prefixes].some(p => name.startsWith(p)) || (within.size > 0 && holds(u, true));
+function afterTemplate(rest: string, line: string): RunRef {
+  const lit = rest.match(/^[a-z0-9._@+-]+/)?.[0];
+  if (lit) return TEMPLATE.test(rest.slice(lit.length)) ? { infix: lit } : { suffix: lit };
+  if (rest[0] !== '/') return { all: line };
+  const segs: string[] = [];
+  for (let at = 1; ;) {
+    const seg = rest.slice(at).match(/^[a-z0-9._@+-]+/)?.[0];
+    if (!seg) break;
+    const next = rest.slice(at + seg.length);
+    if (next[0] === '/') { segs.push(seg); at += seg.length + 1; continue; }
+    if (!TEMPLATE.test(next)) segs.push(seg);
+    break;
+  }
+  return segs.length ? { within: segs.join('/') } : { all: line };
+}
+
+// The runs refs name, and the lines that name every run.
+export function namedRuns(units: DataNode[], refs: RunRef[]): { runs: Set<string>; all: string[] } {
+  const of = <K extends string>(k: K) => refs.flatMap(r => k in r ? [(r as Record<K, string>)[k]] : []);
+  const exact = new Set(of('run')), prefixes = of('prefix'), suffixes = of('suffix'), infixes = of('infix'), all = of('all');
+  const within = of('within').map(w => `/${w}`);
+  const holds = (n: DataNode): boolean => n.children.some(c => within.some(w => c.path.toLowerCase().endsWith(w)) || holds(c));
+  const runs = new Set(units.filter(u => {
+    const name = u.path.slice(u.path.lastIndexOf('/') + 1).toLowerCase();
+    return all.length > 0 || exact.has(name) || prefixes.some(p => name.startsWith(p)) || suffixes.some(s => name.endsWith(s))
+      || infixes.some(s => name.includes(s)) || (within.length > 0 && holds(u));
   }).map(u => u.path));
+  return { runs, all };
 }
 
 // Which runs a process blocks: a run is busy when a process's cwd or an open file lies inside it, or an argument

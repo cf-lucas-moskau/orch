@@ -4,7 +4,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, existsSync, lstatSync, openSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { busyRuns, byUnit, consumers, GB, hasLink, inUse, linkedRuns, judgeWorktree, ledgerRefs, namedRuns, protectedSet, renderConsumers, sourceRunRefs, staleData, unsavedFiles, type DataNode, type WorktreeFacts } from '../src/hygiene.ts';
+import { busyRuns, byUnit, consumers, GB, hasLink, inUse, linkedRuns, judgeWorktree, ledgerRefs, namedRuns, protectedSet, renderConsumers, isSource, sourcePatterns, sourceRunRefs, staleData, unsavedFiles, type DataNode, type WorktreeFacts } from '../src/hygiene.ts';
 import { dataUnits, runHygiene } from '../src/hygiene-io.ts';
 
 const NOW = Date.parse('2026-12-14T03:00:00Z');
@@ -135,27 +135,54 @@ test('a run that holds a symlink, or that a symlink points into or above, is lef
   assert.deepEqual(linkedRuns(units, ['/x/r'], ['/x/r/data/concepts', '/x/r/data/citizen/abc']).size, 0);
 });
 
-test('tracked source names runs by path; a template widens the name to a prefix, or to the runs holding what follows it', () => {
-  const src = [
-    "const PAGE = join(homedir(), 'code/evrloot-next/data/citizen/yield-ship/behemoth-m-x-p3s/page-down.png');",
-    "'ipfs://../../citizen/walkers-sm/ff-mss-foot-epic-derived-comp.png': {",
-    'const dir = `data/citizen/yield-eval-${round}/card.png`;',
-    'copy data/citizen/${body}/held/mended/ from the data folder',
-    'only `card.png` in `data/citizen/sandshaper-{f,m}/items/`',
-    'ls data/citizen/$RUN',
-    'State lives in data/citizen/<body>/items/<item>/state.json; public/anim-citizen/x and mycitizen/y name nothing.',
-  ].join('\n');
-  assert.deepEqual(sourceRunRefs(src), [
-    { run: 'yield-ship' }, { run: 'walkers-sm' }, { prefix: 'yield-eval-' }, { within: 'held/mended' }, { prefix: 'sandshaper-' }, { prefix: '' },
-  ]);
+test('source names a run by its name as a path token or join segment, by a prefix a template continues, or by what follows a template after citizen/', () => {
   const node = (path: string, ...children: DataNode[]): DataNode => ({ path, kb: 1, newestMs: 0, dir: true, link: false, children });
-  const units = ['yield-ship', 'yield-eval-cut', 'yield-evalx', 'walkers-sm', 'sandshaper-m', 'behemoth-f', 'dead', 'held']
-    .map(r => r === 'behemoth-f' ? node(`data/citizen/${r}`, node(`data/citizen/${r}/held`, node(`data/citizen/${r}/held/mended`))) : node(`data/citizen/${r}`));
-  assert.deepEqual([...namedRuns(units, sourceRunRefs(src.split('\n').slice(0, 5).join('\n')))].sort(), [
-    'data/citizen/behemoth-f', 'data/citizen/sandshaper-m', 'data/citizen/walkers-sm', 'data/citizen/yield-eval-cut', 'data/citizen/yield-ship',
-  ], 'held/mended matches inside a run, never the run named held');
-  assert.equal(namedRuns(units, [{ prefix: '' }]).size, units.length, 'a template with nothing after it names every run');
-  assert.equal(namedRuns(units, []).size, 0);
+  const bf = 'data/citizen/behemoth-f';
+  const units = [
+    node(bf, node(`${bf}/held`, node(`${bf}/held/mended`)), node(`${bf}/frames`, { ...node(`${bf}/frames/frame-1.png`), dir: false })),
+    ...['yield-ship', 'yield-eval-cut', 'yield-a', 'walkers-sm', 'sandshaper-m', 'guard-pass', 'my run', 'foo', 'dead', 'held'].map(r => node(`data/citizen/${r}`)),
+  ];
+  const names = units.map(u => u.path.slice('data/citizen/'.length));
+  const named = (src: string) => {
+    const { runs, all } = namedRuns(units, sourceRunRefs(src, names));
+    return all.length ? 'every run' : [...runs].map(p => p.slice('data/citizen/'.length)).sort().join(' ');
+  };
+  const cases: [string, string][] = [
+    ["const PAGE = join(homedir(), 'code/evrloot-next/data/citizen/yield-ship/behemoth-m-x-p3s/page-down.png');", 'yield-ship'],
+    ["'ipfs://../../citizen/walkers-sm/ff-mss-foot-epic-derived-comp.png': {", 'walkers-sm'],
+    ["join(env.EVR_ANIM_DATA ?? join(homedir(), 'code/evrloot-next/data'), 'citizen', 'guard-pass')", 'guard-pass'],
+    ["const HELD = join(dataOf('citizen'), 'behemoth-f', 'held');", 'behemoth-f held'],
+    ['readFileSync("data/citizen/my run/page.png")', 'my run'],
+    ['see data/citizen/foo.', 'foo'],
+    ["const P = 'citizen/Yield-Ship/page.png';", 'yield-ship'],
+    ['const dir = `data/citizen/yield-${round}/card.png`;', 'yield-a yield-eval-cut yield-ship'],
+    ["const dir = 'data/citizen/yield-' + id;", 'yield-a yield-eval-cut yield-ship'],
+    ['only `card.png` in `data/citizen/sandshaper-{f,m}/items/`', 'sandshaper-m'],
+    ['copy data/citizen/${body}/held/mended/ from the data folder', 'behemoth-f held'],
+    ['const m = `data/citizen/${body}/x/mended`;', ''],
+    ['const f = `data/citizen/${body}/frames/frame-${n}.png`;', 'behemoth-f'],
+    ['const items = `data/citizen/${body}-f/items`;', 'behemoth-f'],
+    ['const x = `data/citizen/${a}-eval${b}`;', 'yield-eval-cut'],
+    ["const run = 'data/citizen/' + name;", 'every run'],
+    ["const k = 's' + n, w = `/fo${x}`, y = `yie${z}`;", 'yield-a yield-eval-cut yield-ship'],
+    ["mkdirSync(join(data, 'citizen/' + body + '/held'), { recursive: true });", 'behemoth-f held'],
+    ["const f = 'data/citizen/' + body + '-f/items';", 'behemoth-f'],
+    ['ls data/citizen/$RUN', 'every run'],
+    ['State lives in data/citizen/<body>/items/<item>/state.json; mycitizen/dead-x, the dead run, a deadline, public/anim-citizen/foo-bar.', ''],
+  ];
+  for (const [src, want] of cases) assert.equal(named(src), want, src);
+  assert.deepEqual(namedRuns(units, sourceRunRefs('ls data/citizen/$RUN', names)).all, ['ls data/citizen/$RUN'], 'the report names the line');
+  assert.equal(named(''), '');
+});
+
+test('the grep patterns find every line the parser needs; ledgers directly in assets/ are no source', () => {
+  const { fixed, continued } = sourcePatterns(['guard-pass', 'yield-ship', 'my run']);
+  const re = new RegExp(continued.replace('[[:space:]]', '\\s'));
+  const hit = (line: string) => fixed.some(f => line.toLowerCase().includes(f.toLowerCase())) || re.test(line);
+  for (const line of ["'guard-pass'", 'citizen/${x}', "'Yield-' + id", '`yie${x}`', 'my run/x', 'Yield-Ship', '"sandshaper-{f,m}"']) assert.ok(hit(line), line);
+  assert.ok(!hit('nothing here'));
+  assert.deepEqual(['a/b.ts', 'x.JSON', 'docs/a.md', 'run.sh', 'assets/ledger-x.json', 'assets/ledger-tools/fixtures.json', 'img.png', 'notes.txt'].filter(isSource),
+    ['a/b.ts', 'x.JSON', 'docs/a.md', 'run.sh', 'assets/ledger-tools/fixtures.json']);
 });
 
 // A whole night. Repo r has worktrees: orphan (an unstaged edit, a staged edit undone on disk, untracked files, an
@@ -191,21 +218,28 @@ function night() {
   mkdirSync(join(repo, 'assets'));
   ledger('ledger-x.json', `${repo}/data/citizen/old/live-item/card.png`);
   writeFileSync(join(repo, 'notes.md'), 'nothing yet\n'); writeFileSync(join(repo, 'dead.txt'), 'data/citizen/dead/a/x.png\n');
-  git(repo, 'add', 'assets', 'notes.md', 'dead.txt'); git(repo, 'commit', '-qm', 'ledger');
+  writeFileSync(join(repo, '.gitattributes'), '*.json -diff\n');
+  git(repo, 'add', 'assets', 'notes.md', 'dead.txt', '.gitattributes'); git(repo, 'commit', '-qm', 'ledger');
   git(repo, 'checkout', '-q', '-b', 'orch/feat'); ledger('ledger-feat.json', 'data/citizen/branchlive/x.png');
   writeFileSync(join(repo, 'pick.ts'), 'const dir = join(DATA, `../citizen/yield-${id}/page.png`);\n');
   git(repo, 'add', 'assets', 'pick.ts'); git(repo, 'commit', '-qm', 'feat');
   git(repo, 'checkout', '-q', 'main');
   ledger('ledger-main.json', 'data/citizen/mainlive/x.png'); mkdirSync(join(repo, 'test'));
-  writeFileSync(join(repo, 'test', 'recut.test.ts'), "const PAGE = join(homedir(), 'code/evrloot-next/data/citizen/yship/item/page-down.png');\n");
+  writeFileSync(join(repo, 'test', 'recut.test.ts'), "const PAGE = join(homedir(), 'code/evrloot-next/data/citizen/yship/item/page-down.png');\n"
+    + "const HELD = join(dataOf('citizen'), 'joinrun', 'held');\nconst CASE = 'citizen/CaseRun/x.png';\n");
   writeFileSync(join(repo, 'layers.json'), JSON.stringify({ walkers: 'ipfs://../../citizen/walkers/foot.png' }));
-  git(repo, 'add', 'assets', 'test', 'layers.json'); git(repo, 'commit', '-qm', 'main moves on');
+  writeFileSync(join(repo, 'manifest.json'), JSON.stringify({ pages: ['data/citizen/jsonrun/p.png'] }));
+  mkdirSync(join(repo, 'assets', 'ledger-tools'));
+  writeFileSync(join(repo, 'assets', 'ledger-tools', 'fixtures.json'), JSON.stringify({ src: 'data/citizen/nestrun/x.png' }));
+  git(repo, 'add', 'assets', 'test', 'layers.json', 'manifest.json'); git(repo, 'commit', '-qm', 'main moves on');
+  git(repo, 'config', 'color.ui', 'always'); git(repo, 'config', 'color.grep', 'always');
   git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD'); git(repo, 'reset', '-q', '--hard', 'HEAD~1');
   const evwt = join(base, 'evwt');
   git(repo, 'worktree', 'add', '-q', '-b', 'wtb', evwt);
   writeFileSync(join(evwt, 'assets', 'ledger-wt.json'), JSON.stringify({ src: 'data/citizen/wtlive/x.png' }));
   writeFileSync(join(evwt, 'notes.md'), 'see data/citizen/wtsrc/x.png\n');
-  for (const r of ['yship/item', 'yship/other', 'yield-a', 'yield-b', 'walkers', 'wtsrc']) put(join(repo, 'data', 'citizen', r, 'x.png'), 30);
+  writeFileSync(join(evwt, 'scratch.test.ts'), "const U = join(DATA, 'citizen', 'untrackedrun');\n");
+  for (const r of NAMED) put(join(repo, 'data', 'citizen', r, 'x.png'), 30);
   symlinkSync(`${repo}/data/citizen/linked`, join(evwt, 'data', 'linkout'));
   const orphanEv = join(wts, 'ev', 'orphanled');
   mkdirSync(join(wts, 'ev'));
@@ -229,6 +263,9 @@ test('the summary gets one line per run, a lone folder by its own path', () => {
   ]);
 });
 
+// Runs only source names: on origin/main as a path, a join segment, another case, in a -diff JSON and in a JSON under
+// assets/ledger-tools/; by a template on orch/feat; in a worktree's uncommitted edit and its untracked file.
+const NAMED = ['yship/item', 'yship/other', 'yield-a', 'yield-b', 'walkers', 'wtsrc', 'joinrun', 'caserun', 'jsonrun', 'nestrun', 'untrackedrun'];
 const STALE = ['data/citizen/busy', 'data/citizen/dangling', 'data/citizen/dead', 'data/citizen/fresh/a', 'data/citizen/ghost', 'data/citizen/old/rounds', 'data/citizen/tracked/scratch'];
 
 test('a dry night names every delete with its size and touches nothing; an apply night deletes exactly those and saves first', { skip: process.platform !== 'darwin' }, async () => {
@@ -244,7 +281,7 @@ test('a dry night names every delete with its size and touches nothing; an apply
       assert.ok(dry.includes(k), k);
     const list = dry.match(/each named in (\S+\/notes\/disk-hygiene\/20261214-0300-dry-run\.txt)\)$/m)?.[1];
     assert.match(dry, /^  kept whole, symlinks in or into them: data\/citizen\/contains, data\/citizen\/linked, data\/citizen\/pointed$/m);
-    assert.match(dry, /^  kept whole, named by tracked source: data\/citizen\/walkers, data\/citizen\/wtsrc, data\/citizen\/yield-a, data\/citizen\/yield-b, data\/citizen\/yship$/m);
+    assert.equal(dry.match(/^  kept whole, named by tracked source: .*$/m)?.[0], `  kept whole, named by tracked source: ${[...new Set(NAMED.map(r => `data/citizen/${r.split('/')[0]}`))].sort().join(', ')}`);
     assert.match(dry, /^evrloot data runs +would free \d+\.\d GB \(7 folders untouched 14\+ days, in no ledger, not tracked; each named in /m);
     for (const p of STALE) {
       assert.match(dry, new RegExp(`^ +\\d+\\.\\d GB  ${p}$`, 'm'), p);
@@ -273,7 +310,7 @@ test('a dry night names every delete with its size and touches nothing; an apply
     assert.match(readFileSync(join(saved, 'meta', 'HEAD.txt'), 'utf8'), /^orphan [0-9a-f]{40}\n$/);
     const c = (p: string) => existsSync(join(n.repo, 'data', 'citizen', p));
     const kept = ['old/live-item/card.png', 'old/notes.md', 'fresh/b/y.png', 'tracked/keep.json', 'loose.patch', 'mainlive/x.png', 'branchlive/x.png', 'wtlive/x.png', 'prunelive/x.png', 'orphanlive/x.png', 'contains/x.png', 'pointed/x.png', 'linked/x.png',
-      'yship/item/x.png', 'yship/other/x.png', 'yield-a/x.png', 'yield-b/x.png', 'walkers/x.png', 'wtsrc/x.png'];
+      ...NAMED.map(r => `${r}/x.png`)];
     assert.deepEqual([...STALE.map(p => existsSync(join(n.repo, p))), ...kept.map(c)], [...STALE.map(() => false), ...kept.map(() => true)]);
     assert.ok(existsSync(join(n.repo, 'data', 'yield-eval-x', 'art-cache', 'e1', 'f.png')), 'nothing outside data/citizen goes');
     assert.equal(JSON.parse(readFileSync(join(n.orch, 'disk-hygiene.json'), 'utf8')).at, new Date(NOW).toLocaleString('sv').slice(0, 16));
