@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { herdrCaps, promptOutcome, readyStep, submitStep,isGarbledPrompt, prTitle, promptVerdict, pickWinner, resolveProject, score, canDispatch, canSteer, parseDiskFloor, renderConsumers, scratchDir, workerComposeProjects, inputDraft, cleanupBlocker, cleanupFlags, keepTarget, unsavedIgnored, isTrustDialog, trustKeys, parseCap, parseProjects, workerBrief, workerPrompt, potetoLine, potetoMissing, parseAutonomy, type Worker } from '../src/dispatch.ts';
+import { herdrCaps, promptOutcome, readyStep, submitStep,isGarbledPrompt, prTitle, promptVerdict, pickWinner, resolveProject, score, canDispatch, canSteer, parseDiskFloor, renderConsumers, scratchDir, workerComposeProjects, inputDraft, cleanupBlocker, cleanupFlags, keepTarget, unsavedIgnored, projectFor, isTrustDialog, trustKeys, parseCap, parseProjects, workerBrief, workerPrompt, potetoLine, potetoMissing, parseAutonomy, type Worker } from '../src/dispatch.ts';
 
 const md = `# projects
 
@@ -114,6 +114,61 @@ test('clone and scratch paths come from projects.md and never block cleanup', ()
   assert.deepEqual(unsavedIgnored(ls, [], [...web.clone!, ...web.scratch!]), ['apps/web/public/old', 'docs/alpha/notes.local']);
 });
 
+test('a !path in Scratch is parked work under a scratch folder: cleanup lists it when it exists', () => {
+  const [ev] = parseProjects(`| Repo | Path | Scratch |
+|---|---|---|
+| ev | ~/code/ev | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\`, \`.e2e-sweep\` |
+`);
+  assert.deepEqual([ev.scratch, ev.scratchKeep], [['docs/alpha/img/_run', '.e2e-sweep'], ['docs/alpha/img/_run/items3d']]);
+  const on = (...paths: string[]) => (p: string) => paths.includes(p);
+  const collapsed = ['docs/alpha/img/_run/', '.e2e-sweep/'].join('\0');
+  assert.deepEqual(unsavedIgnored(collapsed, [], ev.scratch, ev.scratchKeep, on('docs/alpha/img/_run/items3d')), ['docs/alpha/img/_run/items3d'],
+    'git collapsed _run to one entry; the exception inside it is named and the rest of _run goes');
+  assert.deepEqual(unsavedIgnored(collapsed, [], ev.scratch, ev.scratchKeep, on()), [], 'no items3d on disk, nothing to keep');
+  assert.deepEqual(unsavedIgnored(collapsed, ['docs/alpha/img/_run/items3d/'], ev.scratch, ev.scratchKeep, on('docs/alpha/img/_run/items3d')), [], '--keep covers it');
+  assert.deepEqual(unsavedIgnored(collapsed, ['docs/alpha/img/_run'], ev.scratch, ev.scratchKeep, on('docs/alpha/img/_run/items3d')), [], 'keeping all of _run covers it');
+  const spread = ['docs/alpha/img/_run/', 'docs/alpha/img/_run/items3d/', 'docs/alpha/img/_run/citizen/', 'docs/alpha/img/_run/x.png'].join('\0');
+  assert.deepEqual(unsavedIgnored(spread, [], ev.scratch, ev.scratchKeep, on('docs/alpha/img/_run/items3d')), ['docs/alpha/img/_run/items3d/'],
+    'listed one by one, items3d stays and its siblings go');
+  assert.deepEqual(unsavedIgnored('docs/alpha/img/_run/items3d-old/\0', [], ev.scratch, ev.scratchKeep, on('docs/alpha/img/_run/items3d')), [],
+    'a sibling that only starts with the same name is scratch');
+});
+
+test('a scratch exception always wins, also over build output, and is listed once', () => {
+  assert.deepEqual(unsavedIgnored('test-results/\0', [], [], ['test-results/drafts'], p => p === 'test-results/drafts'), ['test-results/drafts'],
+    'a collapsed rebuildable folder still yields its exception');
+  assert.deepEqual(unsavedIgnored('run/items3d/render.log\0run/items3d/x.log\0', [], ['run'], ['run/items3d'], () => true),
+    ['run/items3d/render.log', 'run/items3d/x.log'], 'a .log under an exception is kept');
+  const exc = ['run/drafts/a/fit.blend', 'run/drafts', 'run/drafts'];
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, () => false), ['run/drafts'],
+    'nested and repeated exceptions are saved once, by the outer folder');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, p => p === 'run/drafts'), ['run/drafts/a/fit.blend', 'run/drafts'],
+    'an outer exception that is a symlink is saved as a link, so the file behind it is listed too');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, p => p === 'run/drafts/a'), ['run/drafts/a/fit.blend', 'run/drafts'],
+    'so is one behind a linked folder between them');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true), ['run/drafts/a/fit.blend', 'run/drafts'], 'unknown links: nothing is deduplicated');
+});
+
+test('scratch exceptions that leave the worktree are dropped', () => {
+  const [p] = parseProjects(`| Repo | Path | Scratch |
+|---|---|---|
+| ev | ~/code/ev | \`run\`, \`!run/../secret\`, \`!/etc\`, \`!\`, \`!run/ok\`, \`!run/link/secret/\` |
+`);
+  assert.deepEqual(p.scratchKeep, ['run/ok', 'run/link/secret'], 'a trailing slash is dropped, so the containment check sees the path the copy uses');
+});
+
+test('cleanup and disk-hygiene find a project the same way: by path, else by name for old records', () => {
+  const reg = parseProjects(`| Repo | Path |
+|---|---|
+| a | /c/one |
+| b | /c/one |
+| c | /c/two |
+`);
+  assert.equal(projectFor(reg, { path: '/c/one', repo: 'c' })?.repo, 'a', 'the path decides, and the first row on it wins');
+  assert.equal(projectFor(reg, { path: '/c/three', repo: 'c' }), undefined, 'a known path never falls back to the name');
+  assert.equal(projectFor(reg, { repo: 'c' })?.path, '/c/two');
+});
+
 test('a worker is told not to reinstall only the node_modules run actually cloned', () => {
   const brief = (cloned?: string[]) => workerBrief('x', parseProjects(md)[1], { name: 'c', branch: 'orch/c', cloned });
   assert.match(brief(['node_modules', 'apps/web/.old-mirror', 'apps/web/node_modules']),
@@ -180,6 +235,49 @@ test('cleanup --keep copies into saved/ before it removes the worktree', () => {
     const link = join(orch, 'saved', folder, 'deploy', 'current.passwort');
     assert.ok(!lstatSync(link).isSymbolicLink(), 'a kept symlink is saved as a file');
     assert.equal(readFileSync(link, 'utf8'), 'secret\n');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
+// The loss of 20.12.: parked 3D fits under docs/alpha/img/_run/items3d went with the scratch folder, unlisted.
+test('cleanup refuses on a scratch exception that exists and --keep saves it, while the rest of the scratch folder goes', () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'orch-cleanup-scratch-')));
+  const repo = join(base, 'repo'), wt = join(base, 'wt'), orch = join(base, 'orch'), bin = join(base, 'bin');
+  for (const d of [repo, orch, bin]) mkdirSync(d);
+  writeFileSync(join(bin, 'herdr'), '#!/bin/sh\necho \'{"error":{"code":"stub","message":"stub"}}\'\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'docker'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const env = { ...process.env, ORCH_DIR: orch, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+  const sh = (cwd: string, cmd: string) => execFileSync('/bin/sh', ['-c', cmd], { cwd, env, encoding: 'utf8' });
+  sh(repo, 'git init -q -b main && printf "docs/alpha/img/_run/\\n" > .gitignore && git add . && git commit -qm init');
+  sh(repo, `git worktree add -q -b orch/wk "${wt}" && git update-ref refs/remotes/origin/orch/wk orch/wk`);
+  const run = join(wt, 'docs', 'alpha', 'img', '_run');
+  mkdirSync(join(run, 'items3d', 'cloth'), { recursive: true }); mkdirSync(join(run, 'citizen'));
+  writeFileSync(join(run, 'items3d', 'cloth', 'fit.blend'), 'parked fit\n');
+  writeFileSync(join(run, 'citizen', 'shot.png'), 'capture\n');
+  symlinkSync('/nonexistent/latest', join(run, 'latest'));
+  writeFileSync(join(orch, 'projects.md'), `| Repo | Path | Gates | Clone | Scratch | Notes |
+|---|---|---|---|---|---|
+| ev | ${repo} | | | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\`, \`!docs/alpha/img/_run/latest\` | |
+`);
+  writeFileSync(join(orch, 'workers.json'), JSON.stringify([{ name: 'wk', repo: 'ev', repoPath: repo, branch: 'orch/wk', worktree: wt, pane: 'p', workspace: 'ws', status: 'running', task: 't' }]));
+  const orchTs = join(import.meta.dirname, '..', 'src', 'orch.ts');
+  const cleanup = (...a: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', orchTs, 'cleanup', 'wk', ...a], { cwd: orch, env, encoding: 'utf8' });
+  try {
+    let r = cleanup();
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /gitignored files that exist only in this worktree:\ndocs\/alpha\/img\/_run\/items3d\ndocs\/alpha\/img\/_run\/latest\nCopy them out, or rerun with --keep/,
+      'a dangling symlink exception is listed too');
+    assert.ok(existsSync(join(run, 'items3d', 'cloth', 'fit.blend')), 'the refusal leaves the worktree');
+    r = cleanup('--keep', 'docs/alpha/img/_run/items3d', '--keep', 'docs/alpha/img/_run/latest');
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!existsSync(wt), 'worktree removed');
+    const [folder] = readdirSync(join(orch, 'saved'));
+    const savedRun = join(orch, 'saved', folder, 'docs', 'alpha', 'img', '_run');
+    assert.equal(readFileSync(join(savedRun, 'items3d', 'cloth', 'fit.blend'), 'utf8'), 'parked fit\n');
+    assert.deepEqual(readdirSync(savedRun).sort(), ['items3d', 'latest'], 'the rest of _run is not saved');
+    assert.equal(readlinkSync(join(savedRun, 'latest')), '/nonexistent/latest', 'the dangling link is saved as a link');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

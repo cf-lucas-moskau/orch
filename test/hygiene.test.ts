@@ -119,13 +119,23 @@ function night() {
 
   const repo = mkdtempSync(join(tmpdir(), 'hygiene-data-'));
   const c = (p: string) => join(repo, 'data', 'citizen', p);
-  writeFileSync(join(repo, 'README.md'), 'evrloot\n');
+  writeFileSync(join(repo, 'README.md'), 'evrloot\n'); writeFileSync(join(repo, '.gitignore'), 'docs/alpha/img/_run/\n');
   git(repo, 'init', '-q', '-b', 'main'); git(repo, 'add', '.'); git(repo, 'commit', '-qm', 'init');
   const orphanEv = join(wts, 'ev', 'orphanled');
   mkdirSync(join(wts, 'ev'));
   git(repo, 'worktree', 'add', '-q', '-b', 'orphanled', orphanEv);
   writeFileSync(join(orphanEv, 'scratch.md'), 'notes\n');
+  put(join(orphanEv, 'docs', 'alpha', 'img', '_run', 'items3d', 'fit.blend'), 10, 100);
+  put(join(orphanEv, 'docs', 'alpha', 'img', '_run', 'citizen', 'shot.png'), 10, 100);
+  symlinkSync('/nonexistent/latest', join(orphanEv, 'docs', 'alpha', 'img', '_run', 'latest'));
+  writeFileSync(join(orch, 'projects.md'), `| Repo | Path | Scratch |\n|---|---|---|\n| ev | ${repo} | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\`, \`!docs/alpha/img/_run/latest\` |\n`);
   ageTree(orphanEv, 10);
+  const escaped = join(wts, 'ev', 'escaped'), outside = join(base, 'outside');
+  git(repo, 'worktree', 'add', '-q', '-b', 'escaped', escaped);
+  put(join(outside, 'items3d', 'private.blend'), 10, 100);
+  mkdirSync(join(escaped, 'docs', 'alpha', 'img'), { recursive: true });
+  symlinkSync(outside, join(escaped, 'docs', 'alpha', 'img', '_run'));
+  ageTree(escaped, 10);
   put(c('old/rounds/r1/page.png'), 30, 40000); put(c('old/notes.md'), 30);
   put(c('dead/a/x.png'), 20); put(c('dead/b.png'), 20);
   put(c('fresh/a/x.png'), 30); put(c('linked/x.png'), 30); symlinkSync('x.png', c('linked/l.png'));
@@ -145,9 +155,10 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     const dry = (await runHygiene(n.opts(false))).join('\n');
     assert.match(dry, /^orphan worktrees +would free \d+\.\d GB \(2 untouched 7\+ days, no running worker's, not in use\)$/m);
     assert.match(dry, /^ +\d+\.\d GB  r\/orphan \(6 unsaved paths, 0\.0 GB, to saved\/r__orphan-20261214-0300\)$/m);
-    assert.match(dry, /^ +\d+\.\d GB  ev\/orphanled \(1 unsaved path, 0\.0 GB, to saved\/ev__orphanled-20261214-0300\)$/m);
+    assert.match(dry, /^ +\d+\.\d GB  ev\/orphanled \(3 unsaved paths, 0\.0 GB, to saved\/ev__orphanled-20261214-0300\)$/m);
     for (const k of ['r/worker (running worker)', 'r/recent (touched 1 day ago)', 'r/sat (in use by a process)',
-      'r/corrupt (git status or diff failed; look by hand)', 'r/detached (detached HEAD with commits on no branch; look by hand)'])
+      'r/corrupt (git status or diff failed; look by hand)', 'r/detached (detached HEAD with commits on no branch; look by hand)',
+      'ev/escaped (git status or diff failed; look by hand)'])
       assert.ok(dry.includes(k), k);
     const runs = ['     0.0 GB  data/citizen/old  untouched 30 days', '     0.0 GB  data/citizen/dead  untouched 20 days', '     0.0 GB  data/citizen/linked  untouched 30 days'];
     const step = dry.match(/^evrloot data runs +report only, deleted nothing: 3 runs untouched 14\+ days, 0\.0 GB \(all in (\S+\/notes\/disk-hygiene\/20261214-0300-dry-run\.txt)\)\n((?:  .*\n)*)/m);
@@ -163,9 +174,15 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     assert.match(apply, /^evrloot data runs +report only, deleted nothing: 3 runs untouched 14\+ days, 0\.0 GB \(all in \S+20261214-0300-apply\.txt\)$/m);
     assert.deepEqual(snapshot(join(n.repo, 'data')), data, 'apply changed nothing in data/');
     assert.deepEqual(['orphan', 'worker', 'recent', 'sat', 'corrupt', 'detached'].map(w => { try { lstatSync(n.wt(w)); return true; } catch { return false; } }), [false, true, true, true, true, true]);
-    assert.ok(readdirSync(join(n.orch, 'saved', 'ev__orphanled-20261214-0300', 'files')).includes('scratch.md'), 'the orphan evrloot worktree went, saved first');
+    const ev = join(n.orch, 'saved', 'ev__orphanled-20261214-0300', 'files');
+    assert.ok(readdirSync(ev).includes('scratch.md'), 'the orphan evrloot worktree went, saved first');
+    assert.deepEqual(readdirSync(join(ev, 'docs', 'alpha', 'img', '_run')).sort(), ['items3d', 'latest'], 'the scratch exceptions are saved, the rest of _run goes');
+    assert.equal(readlinkSync(join(ev, 'docs', 'alpha', 'img', '_run', 'latest')), '/nonexistent/latest', 'a dangling link exception is saved as a link');
+    assert.equal(readFileSync(join(ev, 'docs', 'alpha', 'img', '_run', 'items3d', 'fit.blend'), 'utf8').length, 100);
     assert.doesNotMatch(git(n.main, 'worktree', 'list'), /orphan/);
     assert.match(git(n.main, 'branch', '--list', 'orphan'), /orphan/, 'the branch stays');
+    assert.ok(lstatSync(join(n.wt('x'), '..', '..', 'ev', 'escaped')).isDirectory(), 'an exception through a link out of the worktree keeps it');
+    assert.ok(!readdirSync(join(n.orch, 'saved')).some(s => s.includes('escaped')), 'nothing outside the worktree is saved');
     const saved = join(n.orch, 'saved', 'r__orphan-20261214-0300');
     const f = (p: string) => join(saved, 'files', p);
     assert.deepEqual(readdirSync(join(saved, 'files')).sort(), ['a.txt', 'b.txt', 'cfg.local', 'diff.patch', 'link', 'notes']);

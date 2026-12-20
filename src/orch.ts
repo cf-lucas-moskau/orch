@@ -1,7 +1,7 @@
 // orch's hands: run, steer, gates, cleanup, workers, continue, brief, review, judge, restore, the PR commands, routines and ideas.
 // Usage: npm run -s orch -- <command> [args]. Every action that changes a session is logged to log.md.
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { FeedEvent } from './board.ts';
@@ -9,7 +9,7 @@ import { buildBrief, decisionSkeleton, nextDecisionNumber, parseDecision, parseL
 import { LEADS, leadAgent, leadPrompt, leadUp, ownerOf, parsePane, type LeadRecord } from './lead.ts';
 import { read as readInbox, readBeat } from './lead-inbox.ts';
 import { SECRET_PATHS, secretMentions, secretTouches, herdrCaps, readyStep, submitStep, type HerdrCaps, type HerdrReply, potetoLine, potetoMissing, prTitle, promptVerdict, type PromptSample, newOverlaps, overlapLine, overlaps, type OverlapSeen, type Touch,
-  canDispatch, canSteer, cleanupBlocker, cleanupFlags, keepTarget, unsavedIgnored, parseDiskFloor, renderConsumers, scratchDir, workerComposeProjects, inputDraft, findLive, isTrustDialog, pairNames, parseAutonomy, parseCap, parseProjects, pickWinner, resolveProject,
+  canDispatch, canSteer, cleanupBlocker, cleanupFlags, keepTarget, unsavedIgnored, projectFor, parseDiskFloor, renderConsumers, scratchDir, workerComposeProjects, inputDraft, findLive, isTrustDialog, pairNames, parseAutonomy, parseCap, parseProjects, pickWinner, resolveProject,
   restoreList, resumeCommand, trustKeys, workerBrief, workerPrompt, type Autonomous, type Candidate, type Disk, type Kind, type Live, type Project, type Worker,
 } from './dispatch.ts';
 import { nextTasks, parsePlan, setTaskState } from './plan.ts';
@@ -34,6 +34,9 @@ import { activeName, expiries, loadAccounts, loadState as loadSeats } from './ac
 import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewPrompt, type Finding, type Merged } from './review.ts';
 
 const root = process.env.ORCH_DIR ?? join(import.meta.dirname, '..');
+// Exists as a directory entry: a dangling symlink counts (existsSync follows it and says no).
+const present = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
+const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const read = (p: string, fallback = '') => { try { return readFileSync(join(root, p), 'utf8'); } catch { return fallback; } };
 const die = (msg: string): never => { console.error(msg); process.exit(1); };
 const stamp = () => new Date().toLocaleString('sv-SE').slice(0, 16);
@@ -59,10 +62,8 @@ const gitTop = (path: string) => {
   const r = spawnSync('git', ['-C', path, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() : null;
 };
-// By registered path; an unregistered repo's name is only its folder's basename, so the name counts only for old
-// records without a path.
 const projectOf = (w: Worker): Project =>
-  projects().find(p => w.repoPath ? p.path === w.repoPath : p.repo === w.repo) ?? { repo: w.repo, path: w.repoPath ?? '', gates: [], notes: '' };
+  projectFor(projects(), { path: w.repoPath, repo: w.repo }) ?? { repo: w.repo, path: w.repoPath ?? '', gates: [], notes: '' };
 const project = (arg: string) => resolveProject(arg, projects(), gitTop) ?? die(`${arg} is not a registered repo, a git path, or a repo under ORCH_CODE_DIR (default ~/code)`);
 // local.md holds the user's own overrides, including the cap.
 const cap = () => parseCap(read('local.md') + read('policies.md'));
@@ -516,14 +517,16 @@ function cleanup([name, ...args]: string[]) {
     const top = realpathSync(w.worktree);
     kept = flags.kept.map(k => {
       const p = resolve(w.worktree, k);
-      if (!existsSync(p)) return die(`not cleaned: --keep ${k} does not exist in ${w.worktree}`);
+      if (!present(p)) return die(`not cleaned: --keep ${k} does not exist in ${w.worktree}`);
       // The parent's real path plus the leaf's own name: a kept symlink keeps its name and is copied as the file it points to.
       return keepTarget(top, join(realpathSync(dirname(p)), basename(p))) ?? die(`not cleaned: --keep ${k} is not a path inside ${w.worktree}`);
     });
     // What run cloned in and the repo's scratch paths (test captures, projects.md) go with the worktree: saved/ grew to
-    // 8 GB of them by 2026-11-19. A configured clone path run did not clone is the worker's own and still refuses.
+    // 8 GB of them by 2026-11-19. A configured clone path run did not clone is the worker's own and still refuses, and so
+    // does a scratch exception (`!path`) that exists.
+    const proj = projectOf(w);
     const unsaved = unsavedIgnored(git(w.worktree, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'), kept,
-      [...w.cloned ?? [], ...projectOf(w).scratch ?? []]);
+      [...w.cloned ?? [], ...proj.scratch ?? []], proj.scratchKeep, rel => present(join(w.worktree, rel)), rel => isLink(join(w.worktree, rel)));
     const blocker = cleanupBlocker(
       git(w.worktree, 'status', '--porcelain'),
       git(w.worktree, 'rev-list', '--oneline', w.branch, '--not', `--exclude=${w.branch}`, '--branches', '--remotes'),
@@ -532,7 +535,9 @@ function cleanup([name, ...args]: string[]) {
       ? `Copy them out, or rerun with --keep <path> for each to save it to ${saved}/.`
       : 'File a decision; after the user agrees, rerun with --abandon.'}`);
     for (const k of kept) {
-      try { cpSync(join(top, k), join(saved, k), { recursive: true, dereference: true, force: false, errorOnExist: true }); }
+      // A dangling symlink has nothing to copy through, so it is saved as the link itself (cpSync refuses one).
+      try { if (existsSync(join(top, k))) cpSync(join(top, k), join(saved, k), { recursive: true, dereference: true, force: false, errorOnExist: true });
+      else { mkdirSync(dirname(join(saved, k)), { recursive: true }); symlinkSync(readlinkSync(join(top, k)), join(saved, k)); } }
       catch (e: any) { die(`not cleaned: copying ${k} to ${saved} failed, worktree left as it was: ${e.message}`); }
     }
   }

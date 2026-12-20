@@ -2,8 +2,9 @@ import type { Merged } from './review.ts';
 // Pure rules for step 3: registry, worker records, and the checks orch runs before it touches a session.
 
 // clone: gitignored folders run copies from the main checkout as APFS clones (node_modules only while the lockfile
-// matches). scratch: gitignored test output that cleanup neither refuses on nor saves. Both are projects.md columns.
-export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[] };
+// matches). scratch: gitignored test output that cleanup neither refuses on nor saves. scratchKeep: the column's `!path`
+// entries, work parked under a scratch path that cleanup treats as unsaved. All are projects.md columns.
+export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[]; scratchKeep?: string[] };
 export type Kind = 'claude' | 'codex';
 export type Worker = {
   name: string; kind?: Kind; model?: string; pair?: string; base?: string; prHead?: string; prRemote?: string; parent?: string; repo: string; repoPath?: string; task: string; branch: string; worktree: string;
@@ -34,15 +35,24 @@ export function parseProjects(md: string): Project[] {
   if (head < 0) return [];
   const col = (r: string[], name: string) => r[rows[head].indexOf(name)] ?? '';
   return rows.slice(head + 1).filter(r => r[0]).map(r => {
-    const clone = codeSpans(col(r, 'Clone')), scratch = codeSpans(col(r, 'Scratch'));
+    const clone = codeSpans(col(r, 'Clone')), spans = codeSpans(col(r, 'Scratch'));
+    // An exception must stay a path inside the worktree: `..` or a leading / would copy from, and save to, elsewhere.
+    // Without a trailing slash, so the containment check and the copy look at the same path.
+    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1).replace(/\/+$/, ''))
+      .filter(s => s && !s.startsWith('/') && !s.split('/').includes('..'));
     return {
       repo: r[0], path: expand(col(r, 'Path').replace(/`/g, '')), gates: codeSpans(col(r, 'Gates')), notes: col(r, 'Notes'),
-      ...clone.length ? { clone } : {}, ...scratch.length ? { scratch } : {},
+      ...clone.length ? { clone } : {}, ...scratch.length ? { scratch } : {}, ...scratchKeep.length ? { scratchKeep } : {},
     };
   });
 }
 
 const expand = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? '~');
+
+// A worker's project, for cleanup and disk-hygiene alike: by repo path when known (a name is only a folder's basename),
+// by name for old records without one. Two rows on one path: the first wins.
+export const projectFor = (registry: Project[], at: { path?: string; repo?: string }): Project | undefined =>
+  at.path ? registry.find(p => p.path === at.path) : registry.find(p => p.repo === at.repo);
 
 // Any git repo works: a registered name (with its gates), a path, or a folder name under ORCH_CODE_DIR (default ~/code).
 // gitTop returns the repo root for a path, or null.
@@ -192,16 +202,26 @@ const rebuildable = (base: string) => REBUILDABLE_DIRS.has(base) || base === '.D
 // --directory collapses an ignored folder to one entry, so each entry is its own top ignored ancestor: only its own name
 // decides whether it is rebuildable (data/build/x.csv is not). git also lists a folder that holds only ignored files
 // (deploy/) before its contents; that container is not itself at risk.
-// disposable: the repo's clone and scratch paths (projects.md), lost on purpose like build output.
-export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = []): string[] {
-  const keep = [...kept, ...disposable].map(k => k.replace(/\/+$/, ''));
+// disposable: the repo's clone and scratch paths (projects.md), lost on purpose like build output. except: paths under a
+// disposable or rebuildable one that are work all the same (parked art drafts in a scratch run folder, 20.12.); an
+// exception always wins. --directory collapses the scratch folder to one entry, so an exception that exists on disk
+// (exists, relative to the worktree; a dangling symlink exists) is listed by itself, once: one inside another is
+// covered by the outer one, unless a folder from the outer one down to it is a symlink (isLink): a link is saved as a
+// link, so what it points to would not be.
+export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = [], except: string[] = [],
+  exists: (rel: string) => boolean = () => false, isLink: (rel: string) => boolean = () => true): string[] {
+  const trim = (p: string) => p.replace(/\/+$/, '');
+  const under = (p: string, k: string) => p === k || p.startsWith(`${k}/`);
+  const keep = kept.map(trim), disp = disposable.map(trim), exc = except.map(trim);
+  const lost = (p: string) => (rebuildable(p.split('/').at(-1)!) || disp.some(d => under(p, d))) && !exc.some(e => under(p, e));
   const all = lsFilesZ.split('\0').filter(Boolean);
   const container = (p: string) => p.endsWith('/') && all.some(q => q !== p && q.startsWith(p));
-  return all.filter(p => !container(p)).filter(p => {
-    const path = p.replace(/\/+$/, '');
-    if (rebuildable(path.split('/').at(-1)!)) return false;
-    return !keep.some(k => path === k || path.startsWith(`${k}/`));
-  });
+  const listed = all.filter(p => !container(p));
+  const between = (o: string, e: string) => e.slice(o.length + 1).split('/').slice(0, -1).map((_, i, s) => [o, ...s.slice(0, i + 1)].join('/'));
+  const covers = (o: string, e: string) => o === e || (under(e, o) && ![o, ...between(o, e)].some(isLink));
+  const outer = exc.filter((e, i) => !exc.some((o, j) => j !== i && covers(o, e) && (o !== e || j < i)));
+  const collapsed = outer.filter(e => listed.some(p => trim(p) !== e && under(e, trim(p)) && lost(trim(p))) && exists(e));
+  return [...listed, ...collapsed].filter(p => !keep.some(k => under(trim(p), k)) && !lost(trim(p)));
 }
 
 // cleanup's flags. --keep needs a path after it, not another flag.

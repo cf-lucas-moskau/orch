@@ -1,13 +1,13 @@
 // The measuring and deleting behind src/hygiene.ts, run nightly by scripts/disk-hygiene.sh through src/hygiene-run.ts.
 import { execFile, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import {
   consumers, DATA_DAYS, DATA_SHOWN, DAY, gb, inUse, judgeWorktree, keepSizes, listed, parseDu, parseLsofCwds, plural, PRIVATE, renderConsumers,
   runRows, staleRuns, unsavedFiles, vmLine, WORKTREE_DAYS, type ConsumerState, type DataRun, type Sizes, type WorktreeFacts,
 } from './hygiene.ts';
 import { parseSwapGb } from './disk.ts';
-import { unsavedIgnored } from './dispatch.ts';
+import { parseProjects, projectFor, unsavedIgnored, type Project } from './dispatch.ts';
 
 const sh = (cmd: string, args: string[], timeout = 120_000, input?: string) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout, maxBuffer: 1 << 30, input });
@@ -17,6 +17,9 @@ const sh = (cmd: string, args: string[], timeout = 120_000, input?: string) => {
 const git = (dir: string, ...args: string[]) => sh('git', ['-C', dir, ...args], 10 * 60_000);
 const dirs = (p: string) => { try { return readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(p, d.name)); } catch { return []; } };
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+// Exists as a directory entry: a dangling symlink counts (existsSync follows it and says no).
+const present = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
+const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const step = (name: string, text: string) => `${name.padEnd(22)} ${text}`;
 
 // Every process's cwd and command line. ok is false when lsof or ps failed or lsof listed nothing: then everything
@@ -69,14 +72,17 @@ export async function measure(roots: string[], depth: number, skip: string[] = [
 }
 
 // 2. Orphan worktrees. What a removal must save: uncommitted and untracked files (symlinks too), gitignored files that
-// are not build output (unsavedIgnored, as orch cleanup decides), the unstaged and the staged diff, and HEAD.
-// undefined when any git command failed or timed out.
+// are not build output or the repo's scratch (unsavedIgnored, as orch cleanup decides, `!path` exceptions included), the
+// unstaged and the staged diff, and HEAD. undefined when any git command failed or timed out.
 type Rescue = { paths: string[]; kb: number; diff: string; staged: string; head: string; branch: string; orphanCommits: boolean };
-function rescue(path: string): Rescue | undefined {
+function rescue(path: string, projects: Project[]): Rescue | undefined {
   const status = git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all');
   const ignored = git(path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory');
   const diff = git(path, 'diff', '--binary', 'HEAD'), staged = git(path, 'diff', '--cached', '--binary'), head = git(path, 'rev-parse', 'HEAD');
   if (![status, ignored, diff, staged, head].every(r => r.ok)) return undefined;
+  const common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  if (!common.ok) return undefined;
+  const proj = projectFor(projects.map(p => ({ ...p, path: real(p.path) })), { path: real(dirname(common.out.trim())) });
   const branch = git(path, 'symbolic-ref', '-q', '--short', 'HEAD');
   let orphanCommits = false;
   if (!branch.ok) {
@@ -84,7 +90,11 @@ function rescue(path: string): Rescue | undefined {
     if (!c.ok) return undefined;
     orphanCommits = !c.out.trim();
   }
-  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out).map(p => p.replace(/\/+$/, ''))];
+  // An exception reached through a symlinked folder would save, and size, what lies outside the worktree: look by hand.
+  const top = real(path);
+  const outside = (e: string) => { const d = real(dirname(join(path, e))); return d !== top && !d.startsWith(`${top}/`); };
+  if ((proj?.scratchKeep ?? []).some(e => present(join(path, e)) && outside(e))) return undefined;
+  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => present(join(path, rel)), rel => isLink(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
   return {
     paths, kb: paths.reduce((s, p) => s + walk(join(path, p)).kb, 0), diff: diff.out, staged: staged.out,
     head: head.out.trim(), branch: branch.ok ? branch.out.trim() : '(detached)', orphanCommits,
@@ -94,7 +104,7 @@ function rescue(path: string): Rescue | undefined {
 // The facts per worktree folder, and the rescue of each candidate. The rescue runs once, and only for a worktree
 // that passed the cheap checks (worker, git, age, lock, busy): it can take minutes on a big one.
 type Worker = { worktree?: string; status?: string; name?: string };
-export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now: number): { facts: WorktreeFacts; rescue?: Rescue }[] {
+export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now: number, projects: Project[] = []): { facts: WorktreeFacts; rescue?: Rescue }[] {
   const owned = new Set(workers.filter(w => w.worktree && w.status !== 'closed').map(w => real(w.worktree!)));
   const busy = busyIn(procs);
   return dirs(root).flatMap(dirs).map(path => {
@@ -112,7 +122,7 @@ export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now
     const b = procs.ok ? busy(path) : 'unknown';
     const checked = { ...base, newestMs, locked, busy: b };
     if (locked || b !== false) return { facts: checked };
-    const r = rescue(path);
+    const r = rescue(path, projects);
     return { facts: { ...checked, gitOk: !!r, orphanCommits: r?.orphanCommits ?? false, unsavedKb: r?.kb ?? 0, unsaved: r?.paths.length ?? 0 }, rescue: r };
   });
 }
@@ -122,7 +132,11 @@ export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now
 // failure leaves the worktree. Returns an error or ''.
 export function removeWorktree(path: string, r: Rescue, saved: string): string {
   try {
-    for (const p of r.paths) cpSync(join(path, p), join(saved, 'files', p), { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+    // cpSync refuses a dangling symlink, so one is recreated as the link it is.
+    for (const p of r.paths) {
+      if (existsSync(join(path, p))) cpSync(join(path, p), join(saved, 'files', p), { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+      else { mkdirSync(dirname(join(saved, 'files', p)), { recursive: true }); symlinkSync(readlinkSync(join(path, p)), join(saved, 'files', p)); }
+    }
     mkdirSync(join(saved, 'meta'), { recursive: true });
     if (r.diff) writeFileSync(join(saved, 'meta', 'diff.patch'), r.diff);
     if (r.staged) writeFileSync(join(saved, 'meta', 'staged.patch'), r.staged);
@@ -156,7 +170,10 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
   if (!workers) lines.push(step('orphan worktrees', `ERROR: ${join(o.orch, 'workers.json')} unreadable; removed nothing`));
   else {
     const gone: { kb: number; what: string }[] = [], kept: string[] = [];
-    for (const { facts: f, rescue: r } of worktreeFacts(o.worktrees, workers, procs, o.now)) {
+    // Without projects.md no path is scratch, so everything ignored is saved.
+    let projects: Project[] = [];
+    try { projects = parseProjects(readFileSync(join(o.orch, 'projects.md'), 'utf8')); } catch {}
+    for (const { facts: f, rescue: r } of worktreeFacts(o.worktrees, workers, procs, o.now, projects)) {
       const v = judgeWorktree(f, o.now);
       if (!v.remove || !r) { kept.push(`${f.label} (${v.remove ? 'no rescue' : v.why})`); continue; }
       f.kb = walk(f.path).kb;
