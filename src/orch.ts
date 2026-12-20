@@ -521,9 +521,11 @@ function cleanup([name, ...args]: string[]) {
       return keepTarget(top, join(realpathSync(dirname(p)), basename(p))) ?? die(`not cleaned: --keep ${k} is not a path inside ${w.worktree}`);
     });
     // What run cloned in and the repo's scratch paths (test captures, projects.md) go with the worktree: saved/ grew to
-    // 8 GB of them by 2026-11-19. A configured clone path run did not clone is the worker's own and still refuses.
+    // 8 GB of them by 2026-11-19. A configured clone path run did not clone is the worker's own and still refuses, and so
+    // does a scratch exception (`!path`) that exists.
+    const proj = projectOf(w);
     const unsaved = unsavedIgnored(git(w.worktree, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'), kept,
-      [...w.cloned ?? [], ...projectOf(w).scratch ?? []]);
+      [...w.cloned ?? [], ...proj.scratch ?? []], proj.scratchKeep, rel => existsSync(join(w.worktree, rel)));
     const blocker = cleanupBlocker(
       git(w.worktree, 'status', '--porcelain'),
       git(w.worktree, 'rev-list', '--oneline', w.branch, '--not', `--exclude=${w.branch}`, '--branches', '--remotes'),

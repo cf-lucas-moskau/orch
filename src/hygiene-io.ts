@@ -7,7 +7,7 @@ import {
   runRows, staleRuns, unsavedFiles, vmLine, WORKTREE_DAYS, type ConsumerState, type DataRun, type Sizes, type WorktreeFacts,
 } from './hygiene.ts';
 import { parseSwapGb } from './disk.ts';
-import { unsavedIgnored } from './dispatch.ts';
+import { parseProjects, unsavedIgnored, type Project } from './dispatch.ts';
 
 const sh = (cmd: string, args: string[], timeout = 120_000, input?: string) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout, maxBuffer: 1 << 30, input });
@@ -69,14 +69,18 @@ export async function measure(roots: string[], depth: number, skip: string[] = [
 }
 
 // 2. Orphan worktrees. What a removal must save: uncommitted and untracked files (symlinks too), gitignored files that
-// are not build output (unsavedIgnored, as orch cleanup decides), the unstaged and the staged diff, and HEAD.
-// undefined when any git command failed or timed out.
+// are not build output or the repo's scratch (unsavedIgnored, as orch cleanup decides, `!path` exceptions included), the
+// unstaged and the staged diff, and HEAD. undefined when any git command failed or timed out.
 type Rescue = { paths: string[]; kb: number; diff: string; staged: string; head: string; branch: string; orphanCommits: boolean };
-function rescue(path: string): Rescue | undefined {
+function rescue(path: string, projects: Project[]): Rescue | undefined {
   const status = git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all');
   const ignored = git(path, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory');
   const diff = git(path, 'diff', '--binary', 'HEAD'), staged = git(path, 'diff', '--cached', '--binary'), head = git(path, 'rev-parse', 'HEAD');
   if (![status, ignored, diff, staged, head].every(r => r.ok)) return undefined;
+  const common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  if (!common.ok) return undefined;
+  const main = real(dirname(common.out.trim()));
+  const proj = projects.find(p => real(p.path) === main);
   const branch = git(path, 'symbolic-ref', '-q', '--short', 'HEAD');
   let orphanCommits = false;
   if (!branch.ok) {
@@ -84,7 +88,7 @@ function rescue(path: string): Rescue | undefined {
     if (!c.ok) return undefined;
     orphanCommits = !c.out.trim();
   }
-  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out).map(p => p.replace(/\/+$/, ''))];
+  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => existsSync(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
   return {
     paths, kb: paths.reduce((s, p) => s + walk(join(path, p)).kb, 0), diff: diff.out, staged: staged.out,
     head: head.out.trim(), branch: branch.ok ? branch.out.trim() : '(detached)', orphanCommits,
@@ -94,7 +98,7 @@ function rescue(path: string): Rescue | undefined {
 // The facts per worktree folder, and the rescue of each candidate. The rescue runs once, and only for a worktree
 // that passed the cheap checks (worker, git, age, lock, busy): it can take minutes on a big one.
 type Worker = { worktree?: string; status?: string; name?: string };
-export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now: number): { facts: WorktreeFacts; rescue?: Rescue }[] {
+export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now: number, projects: Project[] = []): { facts: WorktreeFacts; rescue?: Rescue }[] {
   const owned = new Set(workers.filter(w => w.worktree && w.status !== 'closed').map(w => real(w.worktree!)));
   const busy = busyIn(procs);
   return dirs(root).flatMap(dirs).map(path => {
@@ -112,7 +116,7 @@ export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now
     const b = procs.ok ? busy(path) : 'unknown';
     const checked = { ...base, newestMs, locked, busy: b };
     if (locked || b !== false) return { facts: checked };
-    const r = rescue(path);
+    const r = rescue(path, projects);
     return { facts: { ...checked, gitOk: !!r, orphanCommits: r?.orphanCommits ?? false, unsavedKb: r?.kb ?? 0, unsaved: r?.paths.length ?? 0 }, rescue: r };
   });
 }
@@ -156,7 +160,10 @@ export async function runHygiene(o: HygieneOpts): Promise<string[]> {
   if (!workers) lines.push(step('orphan worktrees', `ERROR: ${join(o.orch, 'workers.json')} unreadable; removed nothing`));
   else {
     const gone: { kb: number; what: string }[] = [], kept: string[] = [];
-    for (const { facts: f, rescue: r } of worktreeFacts(o.worktrees, workers, procs, o.now)) {
+    // Without projects.md no path is scratch, so everything ignored is saved.
+    let projects: Project[] = [];
+    try { projects = parseProjects(readFileSync(join(o.orch, 'projects.md'), 'utf8')); } catch {}
+    for (const { facts: f, rescue: r } of worktreeFacts(o.worktrees, workers, procs, o.now, projects)) {
       const v = judgeWorktree(f, o.now);
       if (!v.remove || !r) { kept.push(`${f.label} (${v.remove ? 'no rescue' : v.why})`); continue; }
       f.kb = walk(f.path).kb;

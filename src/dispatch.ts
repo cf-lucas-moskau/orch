@@ -2,8 +2,9 @@ import type { Merged } from './review.ts';
 // Pure rules for step 3: registry, worker records, and the checks orch runs before it touches a session.
 
 // clone: gitignored folders run copies from the main checkout as APFS clones (node_modules only while the lockfile
-// matches). scratch: gitignored test output that cleanup neither refuses on nor saves. Both are projects.md columns.
-export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[] };
+// matches). scratch: gitignored test output that cleanup neither refuses on nor saves. scratchKeep: the column's `!path`
+// entries, work parked under a scratch path that cleanup treats as unsaved. All are projects.md columns.
+export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[]; scratchKeep?: string[] };
 export type Kind = 'claude' | 'codex';
 export type Worker = {
   name: string; kind?: Kind; model?: string; pair?: string; base?: string; prHead?: string; prRemote?: string; parent?: string; repo: string; repoPath?: string; task: string; branch: string; worktree: string;
@@ -34,10 +35,11 @@ export function parseProjects(md: string): Project[] {
   if (head < 0) return [];
   const col = (r: string[], name: string) => r[rows[head].indexOf(name)] ?? '';
   return rows.slice(head + 1).filter(r => r[0]).map(r => {
-    const clone = codeSpans(col(r, 'Clone')), scratch = codeSpans(col(r, 'Scratch'));
+    const clone = codeSpans(col(r, 'Clone')), spans = codeSpans(col(r, 'Scratch'));
+    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1));
     return {
       repo: r[0], path: expand(col(r, 'Path').replace(/`/g, '')), gates: codeSpans(col(r, 'Gates')), notes: col(r, 'Notes'),
-      ...clone.length ? { clone } : {}, ...scratch.length ? { scratch } : {},
+      ...clone.length ? { clone } : {}, ...scratch.length ? { scratch } : {}, ...scratchKeep.length ? { scratchKeep } : {},
     };
   });
 }
@@ -192,16 +194,21 @@ const rebuildable = (base: string) => REBUILDABLE_DIRS.has(base) || base === '.D
 // --directory collapses an ignored folder to one entry, so each entry is its own top ignored ancestor: only its own name
 // decides whether it is rebuildable (data/build/x.csv is not). git also lists a folder that holds only ignored files
 // (deploy/) before its contents; that container is not itself at risk.
-// disposable: the repo's clone and scratch paths (projects.md), lost on purpose like build output.
-export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = []): string[] {
-  const keep = [...kept, ...disposable].map(k => k.replace(/\/+$/, ''));
+// disposable: the repo's clone and scratch paths (projects.md), lost on purpose like build output. except: paths under a
+// disposable one that are work all the same (parked art drafts in a scratch run folder, 20.12.). --directory collapses
+// the scratch folder to one entry, so an exception that exists on disk (exists, relative to the worktree) is listed
+// by itself.
+export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = [], except: string[] = [],
+  exists: (rel: string) => boolean = () => false): string[] {
+  const trim = (p: string) => p.replace(/\/+$/, '');
+  const under = (p: string, k: string) => p === k || p.startsWith(`${k}/`);
+  const keep = kept.map(trim), disp = disposable.map(trim), exc = except.map(trim);
+  const lost = (p: string) => disp.some(d => under(p, d)) && !exc.some(e => under(p, e));
   const all = lsFilesZ.split('\0').filter(Boolean);
   const container = (p: string) => p.endsWith('/') && all.some(q => q !== p && q.startsWith(p));
-  return all.filter(p => !container(p)).filter(p => {
-    const path = p.replace(/\/+$/, '');
-    if (rebuildable(path.split('/').at(-1)!)) return false;
-    return !keep.some(k => path === k || path.startsWith(`${k}/`));
-  });
+  const listed = all.filter(p => !container(p)).filter(p => !rebuildable(trim(p).split('/').at(-1)!));
+  const collapsed = exc.filter(e => listed.some(p => trim(p) !== e && under(e, trim(p)) && lost(trim(p))) && exists(e));
+  return [...listed, ...collapsed].filter(p => !keep.some(k => under(trim(p), k)) && !lost(trim(p)));
 }
 
 // cleanup's flags. --keep needs a path after it, not another flag.
