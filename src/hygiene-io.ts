@@ -19,6 +19,7 @@ const dirs = (p: string) => { try { return readdirSync(p, { withFileTypes: true 
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
 // Exists as a directory entry: a dangling symlink counts (existsSync follows it and says no).
 const present = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
+const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const step = (name: string, text: string) => `${name.padEnd(22)} ${text}`;
 
 // Every process's cwd and command line. ok is false when lsof or ps failed or lsof listed nothing: then everything
@@ -93,7 +94,7 @@ function rescue(path: string, projects: Project[]): Rescue | undefined {
   const top = real(path);
   const outside = (e: string) => { const d = real(dirname(join(path, e))); return d !== top && !d.startsWith(`${top}/`); };
   if ((proj?.scratchKeep ?? []).some(e => present(join(path, e)) && outside(e))) return undefined;
-  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => present(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
+  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => present(join(path, rel)), rel => isLink(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
   return {
     paths, kb: paths.reduce((s, p) => s + walk(join(path, p)).kb, 0), diff: diff.out, staged: staged.out,
     head: head.out.trim(), branch: branch.ok ? branch.out.trim() : '(detached)', orphanCommits,

@@ -36,6 +36,7 @@ import { FINDINGS_SCHEMA, mergeFindings, parseFindings, renderReview, reviewProm
 const root = process.env.ORCH_DIR ?? join(import.meta.dirname, '..');
 // Exists as a directory entry: a dangling symlink counts (existsSync follows it and says no).
 const present = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
+const isLink = (p: string) => { try { return lstatSync(p).isSymbolicLink(); } catch { return false; } };
 const read = (p: string, fallback = '') => { try { return readFileSync(join(root, p), 'utf8'); } catch { return fallback; } };
 const die = (msg: string): never => { console.error(msg); process.exit(1); };
 const stamp = () => new Date().toLocaleString('sv-SE').slice(0, 16);
@@ -525,7 +526,7 @@ function cleanup([name, ...args]: string[]) {
     // does a scratch exception (`!path`) that exists.
     const proj = projectOf(w);
     const unsaved = unsavedIgnored(git(w.worktree, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'), kept,
-      [...w.cloned ?? [], ...proj.scratch ?? []], proj.scratchKeep, rel => present(join(w.worktree, rel)));
+      [...w.cloned ?? [], ...proj.scratch ?? []], proj.scratchKeep, rel => present(join(w.worktree, rel)), rel => isLink(join(w.worktree, rel)));
     const blocker = cleanupBlocker(
       git(w.worktree, 'status', '--porcelain'),
       git(w.worktree, 'rev-list', '--oneline', w.branch, '--not', `--exclude=${w.branch}`, '--branches', '--remotes'),

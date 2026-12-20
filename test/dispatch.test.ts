@@ -139,16 +139,22 @@ test('a scratch exception always wins, also over build output, and is listed onc
     'a collapsed rebuildable folder still yields its exception');
   assert.deepEqual(unsavedIgnored('run/items3d/render.log\0run/items3d/x.log\0', [], ['run'], ['run/items3d'], () => true),
     ['run/items3d/render.log', 'run/items3d/x.log'], 'a .log under an exception is kept');
-  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], ['run/drafts/fit.blend', 'run/drafts', 'run/drafts'], () => true), ['run/drafts'],
+  const exc = ['run/drafts/a/fit.blend', 'run/drafts', 'run/drafts'];
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, () => false), ['run/drafts'],
     'nested and repeated exceptions are saved once, by the outer folder');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, p => p === 'run/drafts'), ['run/drafts/a/fit.blend', 'run/drafts'],
+    'an outer exception that is a symlink is saved as a link, so the file behind it is listed too');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true, p => p === 'run/drafts/a'), ['run/drafts/a/fit.blend', 'run/drafts'],
+    'so is one behind a linked folder between them');
+  assert.deepEqual(unsavedIgnored('run/\0', [], ['run'], exc, () => true), ['run/drafts/a/fit.blend', 'run/drafts'], 'unknown links: nothing is deduplicated');
 });
 
 test('scratch exceptions that leave the worktree are dropped', () => {
   const [p] = parseProjects(`| Repo | Path | Scratch |
 |---|---|---|
-| ev | ~/code/ev | \`run\`, \`!run/../secret\`, \`!/etc\`, \`!\`, \`!run/ok\` |
+| ev | ~/code/ev | \`run\`, \`!run/../secret\`, \`!/etc\`, \`!\`, \`!run/ok\`, \`!run/link/secret/\` |
 `);
-  assert.deepEqual(p.scratchKeep, ['run/ok']);
+  assert.deepEqual(p.scratchKeep, ['run/ok', 'run/link/secret'], 'a trailing slash is dropped, so the containment check sees the path the copy uses');
 });
 
 test('cleanup and disk-hygiene find a project the same way: by path, else by name for old records', () => {

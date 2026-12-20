@@ -130,6 +130,12 @@ function night() {
   symlinkSync('/nonexistent/latest', join(orphanEv, 'docs', 'alpha', 'img', '_run', 'latest'));
   writeFileSync(join(orch, 'projects.md'), `| Repo | Path | Scratch |\n|---|---|---|\n| ev | ${repo} | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\`, \`!docs/alpha/img/_run/latest\` |\n`);
   ageTree(orphanEv, 10);
+  const escaped = join(wts, 'ev', 'escaped'), outside = join(base, 'outside');
+  git(repo, 'worktree', 'add', '-q', '-b', 'escaped', escaped);
+  put(join(outside, 'items3d', 'private.blend'), 10, 100);
+  mkdirSync(join(escaped, 'docs', 'alpha', 'img'), { recursive: true });
+  symlinkSync(outside, join(escaped, 'docs', 'alpha', 'img', '_run'));
+  ageTree(escaped, 10);
   put(c('old/rounds/r1/page.png'), 30, 40000); put(c('old/notes.md'), 30);
   put(c('dead/a/x.png'), 20); put(c('dead/b.png'), 20);
   put(c('fresh/a/x.png'), 30); put(c('linked/x.png'), 30); symlinkSync('x.png', c('linked/l.png'));
@@ -151,7 +157,8 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     assert.match(dry, /^ +\d+\.\d GB  r\/orphan \(6 unsaved paths, 0\.0 GB, to saved\/r__orphan-20261214-0300\)$/m);
     assert.match(dry, /^ +\d+\.\d GB  ev\/orphanled \(3 unsaved paths, 0\.0 GB, to saved\/ev__orphanled-20261214-0300\)$/m);
     for (const k of ['r/worker (running worker)', 'r/recent (touched 1 day ago)', 'r/sat (in use by a process)',
-      'r/corrupt (git status or diff failed; look by hand)', 'r/detached (detached HEAD with commits on no branch; look by hand)'])
+      'r/corrupt (git status or diff failed; look by hand)', 'r/detached (detached HEAD with commits on no branch; look by hand)',
+      'ev/escaped (git status or diff failed; look by hand)'])
       assert.ok(dry.includes(k), k);
     const runs = ['     0.0 GB  data/citizen/old  untouched 30 days', '     0.0 GB  data/citizen/dead  untouched 20 days', '     0.0 GB  data/citizen/linked  untouched 30 days'];
     const step = dry.match(/^evrloot data runs +report only, deleted nothing: 3 runs untouched 14\+ days, 0\.0 GB \(all in (\S+\/notes\/disk-hygiene\/20261214-0300-dry-run\.txt)\)\n((?:  .*\n)*)/m);
@@ -174,6 +181,8 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     assert.equal(readFileSync(join(ev, 'docs', 'alpha', 'img', '_run', 'items3d', 'fit.blend'), 'utf8').length, 100);
     assert.doesNotMatch(git(n.main, 'worktree', 'list'), /orphan/);
     assert.match(git(n.main, 'branch', '--list', 'orphan'), /orphan/, 'the branch stays');
+    assert.ok(lstatSync(join(n.wt('x'), '..', '..', 'ev', 'escaped')).isDirectory(), 'an exception through a link out of the worktree keeps it');
+    assert.ok(!readdirSync(join(n.orch, 'saved')).some(s => s.includes('escaped')), 'nothing outside the worktree is saved');
     const saved = join(n.orch, 'saved', 'r__orphan-20261214-0300');
     const f = (p: string) => join(saved, 'files', p);
     assert.deepEqual(readdirSync(join(saved, 'files')).sort(), ['a.txt', 'b.txt', 'cfg.local', 'diff.patch', 'link', 'notes']);

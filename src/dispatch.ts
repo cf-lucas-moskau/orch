@@ -37,7 +37,8 @@ export function parseProjects(md: string): Project[] {
   return rows.slice(head + 1).filter(r => r[0]).map(r => {
     const clone = codeSpans(col(r, 'Clone')), spans = codeSpans(col(r, 'Scratch'));
     // An exception must stay a path inside the worktree: `..` or a leading / would copy from, and save to, elsewhere.
-    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1))
+    // Without a trailing slash, so the containment check and the copy look at the same path.
+    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1).replace(/\/+$/, ''))
       .filter(s => s && !s.startsWith('/') && !s.split('/').includes('..'));
     return {
       repo: r[0], path: expand(col(r, 'Path').replace(/`/g, '')), gates: codeSpans(col(r, 'Gates')), notes: col(r, 'Notes'),
@@ -205,9 +206,10 @@ const rebuildable = (base: string) => REBUILDABLE_DIRS.has(base) || base === '.D
 // disposable or rebuildable one that are work all the same (parked art drafts in a scratch run folder, 20.12.); an
 // exception always wins. --directory collapses the scratch folder to one entry, so an exception that exists on disk
 // (exists, relative to the worktree; a dangling symlink exists) is listed by itself, once: one inside another is
-// covered by the outer one.
+// covered by the outer one, unless a folder from the outer one down to it is a symlink (isLink): a link is saved as a
+// link, so what it points to would not be.
 export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = [], except: string[] = [],
-  exists: (rel: string) => boolean = () => false): string[] {
+  exists: (rel: string) => boolean = () => false, isLink: (rel: string) => boolean = () => true): string[] {
   const trim = (p: string) => p.replace(/\/+$/, '');
   const under = (p: string, k: string) => p === k || p.startsWith(`${k}/`);
   const keep = kept.map(trim), disp = disposable.map(trim), exc = except.map(trim);
@@ -215,7 +217,9 @@ export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable
   const all = lsFilesZ.split('\0').filter(Boolean);
   const container = (p: string) => p.endsWith('/') && all.some(q => q !== p && q.startsWith(p));
   const listed = all.filter(p => !container(p));
-  const outer = exc.filter((e, i) => !exc.some((o, j) => j !== i && under(e, o) && (o !== e || j < i)));
+  const between = (o: string, e: string) => e.slice(o.length + 1).split('/').slice(0, -1).map((_, i, s) => [o, ...s.slice(0, i + 1)].join('/'));
+  const covers = (o: string, e: string) => o === e || (under(e, o) && ![o, ...between(o, e)].some(isLink));
+  const outer = exc.filter((e, i) => !exc.some((o, j) => j !== i && covers(o, e) && (o !== e || j < i)));
   const collapsed = outer.filter(e => listed.some(p => trim(p) !== e && under(e, trim(p)) && lost(trim(p))) && exists(e));
   return [...listed, ...collapsed].filter(p => !keep.some(k => under(trim(p), k)) && !lost(trim(p)));
 }
