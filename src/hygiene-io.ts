@@ -1,13 +1,13 @@
 // The measuring and deleting behind src/hygiene.ts, run nightly by scripts/disk-hygiene.sh through src/hygiene-run.ts.
 import { execFile, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative } from 'node:path';
 import {
   consumers, DATA_DAYS, DATA_SHOWN, DAY, gb, inUse, judgeWorktree, keepSizes, listed, parseDu, parseLsofCwds, plural, PRIVATE, renderConsumers,
   runRows, staleRuns, unsavedFiles, vmLine, WORKTREE_DAYS, type ConsumerState, type DataRun, type Sizes, type WorktreeFacts,
 } from './hygiene.ts';
 import { parseSwapGb } from './disk.ts';
-import { parseProjects, unsavedIgnored, type Project } from './dispatch.ts';
+import { parseProjects, projectFor, unsavedIgnored, type Project } from './dispatch.ts';
 
 const sh = (cmd: string, args: string[], timeout = 120_000, input?: string) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', timeout, maxBuffer: 1 << 30, input });
@@ -17,6 +17,8 @@ const sh = (cmd: string, args: string[], timeout = 120_000, input?: string) => {
 const git = (dir: string, ...args: string[]) => sh('git', ['-C', dir, ...args], 10 * 60_000);
 const dirs = (p: string) => { try { return readdirSync(p, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => join(p, d.name)); } catch { return []; } };
 const real = (p: string) => { try { return realpathSync(p); } catch { return p; } };
+// Exists as a directory entry: a dangling symlink counts (existsSync follows it and says no).
+const present = (p: string) => { try { lstatSync(p); return true; } catch { return false; } };
 const step = (name: string, text: string) => `${name.padEnd(22)} ${text}`;
 
 // Every process's cwd and command line. ok is false when lsof or ps failed or lsof listed nothing: then everything
@@ -79,8 +81,7 @@ function rescue(path: string, projects: Project[]): Rescue | undefined {
   if (![status, ignored, diff, staged, head].every(r => r.ok)) return undefined;
   const common = git(path, 'rev-parse', '--path-format=absolute', '--git-common-dir');
   if (!common.ok) return undefined;
-  const main = real(dirname(common.out.trim()));
-  const proj = projects.find(p => real(p.path) === main);
+  const proj = projectFor(projects.map(p => ({ ...p, path: real(p.path) })), { path: real(dirname(common.out.trim())) });
   const branch = git(path, 'symbolic-ref', '-q', '--short', 'HEAD');
   let orphanCommits = false;
   if (!branch.ok) {
@@ -88,7 +89,11 @@ function rescue(path: string, projects: Project[]): Rescue | undefined {
     if (!c.ok) return undefined;
     orphanCommits = !c.out.trim();
   }
-  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => existsSync(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
+  // An exception reached through a symlinked folder would save, and size, what lies outside the worktree: look by hand.
+  const top = real(path);
+  const outside = (e: string) => { const d = real(dirname(join(path, e))); return d !== top && !d.startsWith(`${top}/`); };
+  if ((proj?.scratchKeep ?? []).some(e => present(join(path, e)) && outside(e))) return undefined;
+  const paths = [...unsavedFiles(status.out), ...unsavedIgnored(ignored.out, [], proj?.scratch, proj?.scratchKeep, rel => present(join(path, rel))).map(p => p.replace(/\/+$/, ''))];
   return {
     paths, kb: paths.reduce((s, p) => s + walk(join(path, p)).kb, 0), diff: diff.out, staged: staged.out,
     head: head.out.trim(), branch: branch.ok ? branch.out.trim() : '(detached)', orphanCommits,
@@ -126,7 +131,11 @@ export function worktreeFacts(root: string, workers: Worker[], procs: Procs, now
 // failure leaves the worktree. Returns an error or ''.
 export function removeWorktree(path: string, r: Rescue, saved: string): string {
   try {
-    for (const p of r.paths) cpSync(join(path, p), join(saved, 'files', p), { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+    // cpSync refuses a dangling symlink, so one is recreated as the link it is.
+    for (const p of r.paths) {
+      if (existsSync(join(path, p))) cpSync(join(path, p), join(saved, 'files', p), { recursive: true, verbatimSymlinks: true, force: false, errorOnExist: true });
+      else { mkdirSync(dirname(join(saved, 'files', p)), { recursive: true }); symlinkSync(readlinkSync(join(path, p)), join(saved, 'files', p)); }
+    }
     mkdirSync(join(saved, 'meta'), { recursive: true });
     if (r.diff) writeFileSync(join(saved, 'meta', 'diff.patch'), r.diff);
     if (r.staged) writeFileSync(join(saved, 'meta', 'staged.patch'), r.staged);

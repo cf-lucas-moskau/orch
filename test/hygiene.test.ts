@@ -127,7 +127,8 @@ function night() {
   writeFileSync(join(orphanEv, 'scratch.md'), 'notes\n');
   put(join(orphanEv, 'docs', 'alpha', 'img', '_run', 'items3d', 'fit.blend'), 10, 100);
   put(join(orphanEv, 'docs', 'alpha', 'img', '_run', 'citizen', 'shot.png'), 10, 100);
-  writeFileSync(join(orch, 'projects.md'), `| Repo | Path | Scratch |\n|---|---|---|\n| ev | ${repo} | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\` |\n`);
+  symlinkSync('/nonexistent/latest', join(orphanEv, 'docs', 'alpha', 'img', '_run', 'latest'));
+  writeFileSync(join(orch, 'projects.md'), `| Repo | Path | Scratch |\n|---|---|---|\n| ev | ${repo} | \`docs/alpha/img/_run\`, \`!docs/alpha/img/_run/items3d\`, \`!docs/alpha/img/_run/latest\` |\n`);
   ageTree(orphanEv, 10);
   put(c('old/rounds/r1/page.png'), 30, 40000); put(c('old/notes.md'), 30);
   put(c('dead/a/x.png'), 20); put(c('dead/b.png'), 20);
@@ -148,7 +149,7 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     const dry = (await runHygiene(n.opts(false))).join('\n');
     assert.match(dry, /^orphan worktrees +would free \d+\.\d GB \(2 untouched 7\+ days, no running worker's, not in use\)$/m);
     assert.match(dry, /^ +\d+\.\d GB  r\/orphan \(6 unsaved paths, 0\.0 GB, to saved\/r__orphan-20261214-0300\)$/m);
-    assert.match(dry, /^ +\d+\.\d GB  ev\/orphanled \(2 unsaved paths, 0\.0 GB, to saved\/ev__orphanled-20261214-0300\)$/m);
+    assert.match(dry, /^ +\d+\.\d GB  ev\/orphanled \(3 unsaved paths, 0\.0 GB, to saved\/ev__orphanled-20261214-0300\)$/m);
     for (const k of ['r/worker (running worker)', 'r/recent (touched 1 day ago)', 'r/sat (in use by a process)',
       'r/corrupt (git status or diff failed; look by hand)', 'r/detached (detached HEAD with commits on no branch; look by hand)'])
       assert.ok(dry.includes(k), k);
@@ -168,7 +169,8 @@ test('a night removes orphan worktrees; the data step lists stale runs with size
     assert.deepEqual(['orphan', 'worker', 'recent', 'sat', 'corrupt', 'detached'].map(w => { try { lstatSync(n.wt(w)); return true; } catch { return false; } }), [false, true, true, true, true, true]);
     const ev = join(n.orch, 'saved', 'ev__orphanled-20261214-0300', 'files');
     assert.ok(readdirSync(ev).includes('scratch.md'), 'the orphan evrloot worktree went, saved first');
-    assert.deepEqual(readdirSync(join(ev, 'docs', 'alpha', 'img', '_run')), ['items3d'], 'the scratch exception is saved, the rest of _run goes');
+    assert.deepEqual(readdirSync(join(ev, 'docs', 'alpha', 'img', '_run')).sort(), ['items3d', 'latest'], 'the scratch exceptions are saved, the rest of _run goes');
+    assert.equal(readlinkSync(join(ev, 'docs', 'alpha', 'img', '_run', 'latest')), '/nonexistent/latest', 'a dangling link exception is saved as a link');
     assert.equal(readFileSync(join(ev, 'docs', 'alpha', 'img', '_run', 'items3d', 'fit.blend'), 'utf8').length, 100);
     assert.doesNotMatch(git(n.main, 'worktree', 'list'), /orphan/);
     assert.match(git(n.main, 'branch', '--list', 'orphan'), /orphan/, 'the branch stays');

@@ -36,7 +36,9 @@ export function parseProjects(md: string): Project[] {
   const col = (r: string[], name: string) => r[rows[head].indexOf(name)] ?? '';
   return rows.slice(head + 1).filter(r => r[0]).map(r => {
     const clone = codeSpans(col(r, 'Clone')), spans = codeSpans(col(r, 'Scratch'));
-    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1));
+    // An exception must stay a path inside the worktree: `..` or a leading / would copy from, and save to, elsewhere.
+    const scratch = spans.filter(s => !s.startsWith('!')), scratchKeep = spans.filter(s => s.startsWith('!')).map(s => s.slice(1))
+      .filter(s => s && !s.startsWith('/') && !s.split('/').includes('..'));
     return {
       repo: r[0], path: expand(col(r, 'Path').replace(/`/g, '')), gates: codeSpans(col(r, 'Gates')), notes: col(r, 'Notes'),
       ...clone.length ? { clone } : {}, ...scratch.length ? { scratch } : {}, ...scratchKeep.length ? { scratchKeep } : {},
@@ -45,6 +47,11 @@ export function parseProjects(md: string): Project[] {
 }
 
 const expand = (p: string) => p.replace(/^~(?=\/|$)/, process.env.HOME ?? '~');
+
+// A worker's project, for cleanup and disk-hygiene alike: by repo path when known (a name is only a folder's basename),
+// by name for old records without one. Two rows on one path: the first wins.
+export const projectFor = (registry: Project[], at: { path?: string; repo?: string }): Project | undefined =>
+  at.path ? registry.find(p => p.path === at.path) : registry.find(p => p.repo === at.repo);
 
 // Any git repo works: a registered name (with its gates), a path, or a folder name under ORCH_CODE_DIR (default ~/code).
 // gitTop returns the repo root for a path, or null.
@@ -195,19 +202,21 @@ const rebuildable = (base: string) => REBUILDABLE_DIRS.has(base) || base === '.D
 // decides whether it is rebuildable (data/build/x.csv is not). git also lists a folder that holds only ignored files
 // (deploy/) before its contents; that container is not itself at risk.
 // disposable: the repo's clone and scratch paths (projects.md), lost on purpose like build output. except: paths under a
-// disposable one that are work all the same (parked art drafts in a scratch run folder, 20.12.). --directory collapses
-// the scratch folder to one entry, so an exception that exists on disk (exists, relative to the worktree) is listed
-// by itself.
+// disposable or rebuildable one that are work all the same (parked art drafts in a scratch run folder, 20.12.); an
+// exception always wins. --directory collapses the scratch folder to one entry, so an exception that exists on disk
+// (exists, relative to the worktree; a dangling symlink exists) is listed by itself, once: one inside another is
+// covered by the outer one.
 export function unsavedIgnored(lsFilesZ: string, kept: string[] = [], disposable: string[] = [], except: string[] = [],
   exists: (rel: string) => boolean = () => false): string[] {
   const trim = (p: string) => p.replace(/\/+$/, '');
   const under = (p: string, k: string) => p === k || p.startsWith(`${k}/`);
   const keep = kept.map(trim), disp = disposable.map(trim), exc = except.map(trim);
-  const lost = (p: string) => disp.some(d => under(p, d)) && !exc.some(e => under(p, e));
+  const lost = (p: string) => (rebuildable(p.split('/').at(-1)!) || disp.some(d => under(p, d))) && !exc.some(e => under(p, e));
   const all = lsFilesZ.split('\0').filter(Boolean);
   const container = (p: string) => p.endsWith('/') && all.some(q => q !== p && q.startsWith(p));
-  const listed = all.filter(p => !container(p)).filter(p => !rebuildable(trim(p).split('/').at(-1)!));
-  const collapsed = exc.filter(e => listed.some(p => trim(p) !== e && under(e, trim(p)) && lost(trim(p))) && exists(e));
+  const listed = all.filter(p => !container(p));
+  const outer = exc.filter((e, i) => !exc.some((o, j) => j !== i && under(e, o) && (o !== e || j < i)));
+  const collapsed = outer.filter(e => listed.some(p => trim(p) !== e && under(e, trim(p)) && lost(trim(p))) && exists(e));
   return [...listed, ...collapsed].filter(p => !keep.some(k => under(trim(p), k)) && !lost(trim(p)));
 }
 
