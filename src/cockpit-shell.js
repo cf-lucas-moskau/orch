@@ -1,0 +1,41 @@
+// The phone shell's logic (served to the page as /cockpit-shell.js; tested in test/cockpit.test.ts): which tab a URL
+// shows, what each tab's badge says, and what a pull down does. Below PHONE_MAX px wide the cockpit is a tab app
+// (docs/cockpit.md, On the phone); the desktop page never reads this.
+export const PHONE_MAX = 699;
+export const TABS = ['calls', 'todos', 'topics', 'talk', 'status'];
+
+// '#/todos' shows To-dos; anything else, an old anchor included, shows Calls.
+export function tabOf(hash) {
+  const t = String(hash ?? '').replace(/^#\/?/, '').split('/')[0];
+  return TABS.includes(t) ? t : 'calls';
+}
+
+// The newest orch reply as Talk last showed it: its row key and its text. A reply keeps its key while orch's turn goes
+// on and its text grows, so a reply read half-written is unread again once it says more.
+export function replyMark(talkRows) {
+  const r = [...(talkRows ?? [])].reverse().find(r => r.kind === 'orch');
+  if (!r) return '';
+  let h = 5381;
+  for (const c of String(r.text ?? '')) h = (h * 33 + c.codePointAt(0)) >>> 0;
+  return `${r.key}#${String(r.text ?? '').length}.${h.toString(36)}`;
+}
+
+// calls: the calls waiting on Lucas. todos: overdue to-dos only, so the number means something. talk: orch said
+// something since Talk was last open (seen: replyMark then). status: a routine wants a look.
+export function badges({ calls, todos, talkRows, seen, routines }) {
+  const mark = replyMark(talkRows);
+  return {
+    calls,
+    todos: (todos ?? []).filter(t => t.due?.late).length,
+    talk: !!mark && mark !== seen,
+    status: (routines ?? []).some(r => r.kind !== 'ok' && r.kind !== 'paused'),
+  };
+}
+
+// A pull down from the top of a tab, past PULL_REFRESH, fetches the cockpit and the talk now, in place: never a page
+// reload, which would lose what is typed and not yet sent.
+export const PULL_REFRESH = 70;
+export const pullAction = dy => dy >= PULL_REFRESH ? 'refresh' : 'none';
+
+// A poll that has not answered in POLL_TIMEOUT ms is given up, so a hung connection shows as stale, not live.
+export const POLL_TIMEOUT = 8000;

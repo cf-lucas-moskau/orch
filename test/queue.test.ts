@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { get, request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -9,27 +9,7 @@ import { buildQueue, checkAnswer, heldCodexBlocks, mediaPaths, reviewFor, sayTex
 import type { Worker } from '../src/dispatch.ts';
 import type { Idea } from '../src/ideas.ts';
 import { openBrowser } from './fixtures/browser.ts';
-
-const decision = (id: string, status: string, opened: string, extra = '') => ({ id, md: `# ${id}: Push the fix?
-
-- Session: fixer (w1, w1:p1)
-- Opened: ${opened}
-- Status: ${status}
-- Stakes: pushes to main
-- Gates: npm test passed
-
-## Facts
-- The fix is in /tmp/q/shot.png and clips/run.mp4.${extra}
-
-## Options
-1. Push now
-2. Wait
-
-## Recommendation
-1, the tests pass.
-
-## Outcome
-` });
+import { decision, startCockpit } from './fixtures/cockpit-server.ts';
 
 const worker = (name: string, sid: string, extra: Partial<Worker> = {}): Worker =>
   ({ name, sid, repo: 'game', task: `task of ${name}`, branch: `orch/${name}`, worktree: `/w/${name}`, pane: 'w9:p1', status: 'running', ...extra } as Worker);
@@ -335,46 +315,15 @@ test('the watcher starts the queue page when its port is down, and it outlives t
   }
 });
 
-// A server on an orch folder of its own, with a fake herdr that records what orch would be sent.
-// holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
-// tailscale: what the fake `tailscale status --json` prints; without it the fake prints <dir>/tailscale.json once a
-// test writes it, and fails until then, as on a Mac whose Tailscale is not up.
+// A server on an orch folder of its own (test/fixtures/cockpit-server.ts: fake herdr, gh and tailscale), stopped when
+// the test ends.
 async function page(t: { after: (fn: () => void) => void }, holdMs = 0, env: Record<string, string> = {}, tailscale?: object) {
-  const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
-  const bin = join(dir, 'bin');
-  mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
-  writeFileSync(join(dir, 'decisions', 'D-7.md'), decision('D-7', 'open', '2026-11-09 09:00').md);
-  writeFileSync(join(dir, 'decisions', 'D-8.md'), decision('D-8', 'open', '2026-11-09 10:00').md);
-  // orch's transcript, where the talk panel reads; the fake orch writes to it only once a test makes its folder.
-  const home = join(dir, 'home');
-  const transcript = join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'orch-sid.jsonl');
-  writeFileSync(join(bin, 'herdr'), `#!/bin/bash
-case "$1 $2" in
-  "agent list") echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch","agent_session":{"value":"orch-sid"}}]}}';;
-  "agent read") printf '\\xe2\\x9d\\xaf \\n\\xe2\\x94\\x80\\xe2\\x94\\x80\\n';;
-  "agent prompt") sleep 1; printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; "${process.execPath}" "${join(import.meta.dirname, 'fixtures', 'fake-orch.mjs')}" "${transcript}" "$4"; echo '{"result":{}}';;
-  "agent get") echo '{"result":{"agent":{"agent_status":"working"}}}';;
-esac
-`);
-  writeFileSync(join(bin, 'gh'), '#!/bin/bash\necho OPEN\n');
-  writeFileSync(join(bin, 'tailscale'), tailscale ? `#!/bin/bash\ncat <<'JSON'\n${JSON.stringify(tailscale)}\nJSON\n` : `#!/bin/bash\n[ -f "${dir}/tailscale.json" ] && exec cat "${dir}/tailscale.json"\nexit 1\n`);
-  for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
-    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  t.after(() => { srv.kill(); rmSync(dir, { recursive: true, force: true }); });
-  let out = '', err = '', exited: number | null | undefined;
-  srv.stdout!.on('data', d => { out += d; });
-  srv.stderr!.on('data', d => { err += d; });
-  srv.on('exit', c => { exited = c; });
-  await new Promise<void>((res, rej) => { srv.stdout!.on('data', () => out.includes('queue on http://127.0.0.1') && res()); srv.on('exit', c => rej(new Error(`exit ${c}`))); });
-  const base = `http://127.0.0.1:${port}`;
-  const items = async (): Promise<Item[]> => (await (await fetch(`${base}/api/queue`)).json()).items;
-  const post = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }, url = base) =>
+  const c = await startCockpit({ holdMs, env, tailscale });
+  t.after(c.stop);
+  const items = async (): Promise<Item[]> => (await (await fetch(`${c.base}/api/queue`)).json()).items;
+  const post = (body: unknown, headers: Record<string, string> = { 'x-orch': 'queue' }, url = c.base) =>
     fetch(`${url}/api/answer`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
-  const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
-  return { dir, port, base, items, post, prompts, transcript, out: () => out, err: () => err, exited: () => exited };
+  return { ...c, items, post };
 }
 
 // A request with any Host and headers (fetch may not set Host), as tailscale serve sends them to the 127.0.0.1 listener.
@@ -448,6 +397,38 @@ test('behind tailscale serve: the owner\'s login opens the cockpit and answers; 
   assert.equal(ok.status, 200, `the page's own https origin may answer: ${ok.body}`);
   assert.match(p.prompts(), /^w1:p1 D-7: /);
   assert.equal(JSON.parse(await (await fetch(`${p.base}/api/cockpit`)).text()).local, true, 'a browser on this Mac is still local');
+});
+
+test('a running cockpit serves the page and modules it started with, under its version, whatever changes on disk', async t => {
+  // The server from a copy of src/, so the test can change the page's files under it as a merge would.
+  const app = mkdtempSync(join(tmpdir(), 'orch-app-'));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  cpSync(join(import.meta.dirname, '../src'), join(app, 'src'), { recursive: true });
+  symlinkSync(join(import.meta.dirname, '../mod'), join(app, 'mod'));
+  const c = await startCockpit({ src: join(app, 'src') });
+  t.after(c.stop);
+  const html = await (await fetch(`${c.base}/`)).text();
+  const { version } = await (await fetch(`${c.base}/api/cockpit`)).json();
+  assert.match(version, /^[0-9a-f]{12}$/);
+  assert.ok(!html.includes('__COCKPIT_VERSION__'));
+  for (const m of ['cockpit-patch.js', 'cockpit-links.js', 'cockpit-shell.js']) assert.ok(html.includes(`'/${m}?v=${version}'`), m);
+  assert.equal(html.match(/const PAGE_VERSION = '([^']+)'/)?.[1], version);
+  const shell = await (await fetch(`${c.base}/cockpit-shell.js?v=${version}`)).text();
+  const { rev } = await (await fetch(`${c.base}/api/cockpit`)).json();
+  assert.equal((await (await fetch(`${c.base}/api/cockpit?rev=${rev}`)).json()).version, version);
+
+  // A merge lands new files while this server runs: it keeps serving its own, so page and server never mix.
+  writeFileSync(join(app, 'src', 'queue.html'), '<!DOCTYPE html><p>newer page</p>');
+  writeFileSync(join(app, 'src', 'cockpit-shell.js'), 'export const NEWER = 1;');
+  assert.equal(await (await fetch(`${c.base}/`)).text(), html);
+  assert.equal(await (await fetch(`${c.base}/cockpit-shell.js?v=${version}`)).text(), shell);
+  assert.equal((await (await fetch(`${c.base}/api/cockpit`)).json()).version, version);
+
+  // Restarted on the new files, it names a new version, which tells an open old page to load again.
+  const c2 = await startCockpit({ src: join(app, 'src') });
+  t.after(c2.stop);
+  assert.notEqual((await (await fetch(`${c2.base}/api/cockpit`)).json()).version, version);
+  assert.equal(await (await fetch(`${c2.base}/cockpit-shell.js`)).text(), 'export const NEWER = 1;');
 });
 
 test('no other page may frame the cockpit: every response says so, refusals included', async t => {
@@ -663,10 +644,10 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'nowCalls', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'nowCalls', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'version', 'workers']);
   // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
   const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
-  assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);
+  assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same', 'version']);
   assert.deepEqual([again.rev, again.same], [c.rev, true]);
   const stale = await (await fetch(`${p.base}/api/cockpit?rev=older`)).json();
   assert.equal(stale.rev, c.rev, 'another rev gets the whole build, the same one');

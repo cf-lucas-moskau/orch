@@ -1,0 +1,37 @@
+// The desktop page at 1440 px is the page it was before the phone shell: no tab bar, the header with its gauges and
+// Talk button, every section shown, the routines beside the main column. Resizing to phone width and back switches
+// the shell on and puts everything back.
+import { expect, test } from './seed.ts';
+
+test('at 1440 px the desktop page is unchanged by the phone shell', async ({ page, cockpit }) => {
+  await page.goto(cockpit.base);
+  await expect(page.locator('#headline')).not.toHaveText('Loading…');
+  expect(await page.evaluate(() => document.body.classList.contains('phone'))).toBe(false);
+  expect(await page.evaluate(() => document.body.dataset.tab)).toBeUndefined();
+  await expect(page.locator('#tabbar')).toBeHidden();
+  await expect(page.locator('#live')).toBeHidden();
+  await expect(page.locator('.artlink')).toBeHidden();
+  await expect(page.locator('header #gauges')).toBeVisible();
+  await expect(page.locator('#talkBtn')).toBeVisible();
+  for (const s of ['#asks', '#todoInput', '#tlist', '#routines']) await expect(page.locator(s)).toBeVisible();
+  const main = await page.locator('main').boundingBox(), aside = await page.locator('aside').boundingBox();
+  expect(aside!.x).toBeGreaterThan(main!.x + main!.width - 1);
+  await page.screenshot({ path: 'test-results/phone/desktop-1440.png' });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('#tabbar')).toBeVisible();
+  await expect(page.locator('aside #gauges')).toBeAttached();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator('#tabbar')).toBeHidden();
+  await expect(page.locator('header #gauges')).toBeVisible();
+  for (const s of ['#asks', '#todoInput', '#tlist', '#routines']) await expect(page.locator(s)).toBeVisible();
+});
+
+test('a Talk opened on desktop stays a docked panel and takes the focus', async ({ page, cockpit }) => {
+  await page.goto(cockpit.base);
+  await expect(page.locator('#headline')).not.toHaveText('Loading…');
+  await page.locator('#talkBtn').click();
+  await expect(page.locator('#talk')).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('tkInput');
+  expect(new URL(page.url()).hash).toBe('');
+});

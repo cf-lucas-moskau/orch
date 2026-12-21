@@ -36,6 +36,7 @@ talk/
 accounts/*
 !accounts/README.md
 .playwright-mcp/
+test-results/
 secrets/
 
 # Copies --keep saved before orch cleanup removed a worktree
