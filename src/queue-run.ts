@@ -14,7 +14,7 @@ import type { FeedEvent } from './board.ts';
 import type { Worker } from './dispatch.ts';
 import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
-import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
+import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
@@ -283,6 +283,8 @@ function fingerprint(): string {
   // other sessions' calls change nothing.
   const idx = toolIndex(workers), at = Date.now();
   parts.push(JSON.stringify(workers.filter(w => w.status === 'running').map(w => pulseOf(idx, w, at))));
+  // A Codex prompt leaving its hold becomes a call without any file changing.
+  parts.push(JSON.stringify(heldCodexBlocks(workers, ev, at)));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
 }

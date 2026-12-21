@@ -5,7 +5,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { get } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { buildQueue, checkAnswer, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
+import { buildQueue, checkAnswer, heldCodexBlocks, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
 import type { Idea } from '../src/ideas.ts';
 import { openBrowser } from './fixtures/browser.ts';
@@ -87,6 +87,35 @@ test('a Codex worker has no session id; its events are found by its worktree', (
       ev('other', '2026-11-09T11:00:00Z', 'Stop', 'Should I merge?', { cwd: '/w/elsewhere', agent: 'codex' })],
   }));
   assert.deepEqual(q.map(i => [i.key, i.detail]), [['worker:cx@2026-11-09T10:00:00Z', 'Want me to push?']]);
+});
+
+test('a Codex permission prompt becomes a call only after 3 minutes open, saying orch was told; Claude blocks show at once', () => {
+  const t0 = Date.parse('2026-11-09T10:00:00Z');
+  const workers = [worker('cx', '', { worktree: '/w/cx', kind: 'codex' }), worker('cl', 'cl-sid')];
+  const feed = [ev('codex-sid', '2026-11-09T10:00:00Z', 'Notification', 'Codex needs your permission: run the town perf comparison?', { cwd: '/w/cx', agent: 'codex' }),
+    ev('cl-sid', '2026-11-09T10:00:00Z', 'Notification', 'Claude needs your permission to use Bash')];
+  const at = (ms: number) => buildQueue(ledger({ workers, feed, now: t0 + ms }));
+
+  assert.deepEqual(at(2 * 60_000 + 59_000).map(i => i.key), ['worker:cl@2026-11-09T10:00:00Z']);
+  assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 60_000), ['worker:cx@2026-11-09T10:00:00Z']);
+
+  const due = at(3 * 60_000);
+  assert.deepEqual(due.map(i => i.key), ['worker:cl@2026-11-09T10:00:00Z', 'worker:cx@2026-11-09T10:00:00Z']);
+  const cx = due.find(i => i.key.startsWith('worker:cx'))!;
+  assert.equal(cx.title, 'cx is blocked: Codex needs your permission: run the town perf comparison?');
+  assert.match(cx.detail, /^Codex needs your permission: run the town perf comparison\?\n\norch was told at \d\d:\d\d and approves Codex prompts itself; this shows because it is still open after 3 minutes\.$/);
+  assert.equal(due.find(i => i.key.startsWith('worker:cl'))!.detail, 'Claude needs your permission to use Bash');
+  assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 3 * 60_000), []);
+});
+
+test('a Codex prompt that cleared within its hold never shows; a Codex question is not held', () => {
+  const t0 = Date.parse('2026-11-09T10:00:00Z');
+  const workers = [worker('cx', '', { worktree: '/w/cx', kind: 'codex' })];
+  const cleared = [ev('x', '2026-11-09T10:00:00Z', 'Notification', 'Codex needs your permission: build?', { cwd: '/w/cx', agent: 'codex' }),
+    ev('x', '2026-11-09T10:01:30Z', 'Stop', 'Build finished.', { cwd: '/w/cx', agent: 'codex' })];
+  assert.deepEqual(buildQueue(ledger({ workers, feed: cleared, now: t0 + 10 * 60_000 })), []);
+  const asks = [ev('x', '2026-11-09T10:00:00Z', 'Stop', 'Want me to push?', { cwd: '/w/cx', agent: 'codex' })];
+  assert.deepEqual(buildQueue(ledger({ workers, feed: asks, now: t0 })).map(i => i.kind), ['question']);
 });
 
 test('idea asks are open questions keyed by when they were asked; deploys are ideas being put live', () => {
