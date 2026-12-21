@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { get, request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -399,6 +399,38 @@ test('behind tailscale serve: the owner\'s login opens the cockpit and answers; 
   assert.equal(JSON.parse(await (await fetch(`${p.base}/api/cockpit`)).text()).local, true, 'a browser on this Mac is still local');
 });
 
+test('a running cockpit serves the page and modules it started with, under its version, whatever changes on disk', async t => {
+  // The server from a copy of src/, so the test can change the page's files under it as a merge would.
+  const app = mkdtempSync(join(tmpdir(), 'orch-app-'));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  cpSync(join(import.meta.dirname, '../src'), join(app, 'src'), { recursive: true });
+  symlinkSync(join(import.meta.dirname, '../mod'), join(app, 'mod'));
+  const c = await startCockpit({ src: join(app, 'src') });
+  t.after(c.stop);
+  const html = await (await fetch(`${c.base}/`)).text();
+  const { version } = await (await fetch(`${c.base}/api/cockpit`)).json();
+  assert.match(version, /^[0-9a-f]{12}$/);
+  assert.ok(!html.includes('__COCKPIT_VERSION__'));
+  for (const m of ['cockpit-patch.js', 'cockpit-links.js', 'cockpit-shell.js']) assert.ok(html.includes(`'/${m}?v=${version}'`), m);
+  assert.equal(html.match(/const PAGE_VERSION = '([^']+)'/)?.[1], version);
+  const shell = await (await fetch(`${c.base}/cockpit-shell.js?v=${version}`)).text();
+  const { rev } = await (await fetch(`${c.base}/api/cockpit`)).json();
+  assert.equal((await (await fetch(`${c.base}/api/cockpit?rev=${rev}`)).json()).version, version);
+
+  // A merge lands new files while this server runs: it keeps serving its own, so page and server never mix.
+  writeFileSync(join(app, 'src', 'queue.html'), '<!DOCTYPE html><p>newer page</p>');
+  writeFileSync(join(app, 'src', 'cockpit-shell.js'), 'export const NEWER = 1;');
+  assert.equal(await (await fetch(`${c.base}/`)).text(), html);
+  assert.equal(await (await fetch(`${c.base}/cockpit-shell.js?v=${version}`)).text(), shell);
+  assert.equal((await (await fetch(`${c.base}/api/cockpit`)).json()).version, version);
+
+  // Restarted on the new files, it names a new version, which tells an open old page to load again.
+  const c2 = await startCockpit({ src: join(app, 'src') });
+  t.after(c2.stop);
+  assert.notEqual((await (await fetch(`${c2.base}/api/cockpit`)).json()).version, version);
+  assert.equal(await (await fetch(`${c2.base}/cockpit-shell.js`)).text(), 'export const NEWER = 1;');
+});
+
 test('no other page may frame the cockpit: every response says so, refusals included', async t => {
   const ts = { Self: { DNSName: 'mac.tail0.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'lucas@example.com' } } };
   const p = await page(t, 0, {}, ts);
@@ -594,10 +626,10 @@ test('the cockpit: free text reaches orch quoted, a topic is told, closed into t
   assert.deepEqual(c.asks.map((a: { key: string; topic?: { id: string } }) => [a.key, a.topic?.id]), [['D-7', 'ship'], ['D-8', 'ship']], 'a decision joins the topic its session belongs to');
   assert.deepEqual(c.topics.map((x: { id: string; stage: string; asks: string[] }) => [x.id, x.stage, x.asks]), [['ship', 'you', ['D-7', 'D-8']]]);
   assert.equal(c.local, true);
-  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'nowCalls', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'workers']);
+  assert.deepEqual(Object.keys(c).sort(), ['archive', 'asks', 'at', 'local', 'nowCalls', 'quiet', 'rev', 'routines', 'seats', 'tells', 'todos', 'topics', 'unsorted', 'version', 'workers']);
   // The no-change poll: the page sends the rev it shows; with nothing new on disk only that rev comes back.
   const again = await (await fetch(`${p.base}/api/cockpit?rev=${c.rev}`)).json();
-  assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same']);
+  assert.deepEqual(Object.keys(again).sort(), ['at', 'rev', 'same', 'version']);
   assert.deepEqual([again.rev, again.same], [c.rev, true]);
   const stale = await (await fetch(`${p.base}/api/cockpit?rev=older`)).json();
   assert.equal(stale.rev, c.rev, 'another rev gets the whole build, the same one');

@@ -31,10 +31,11 @@ export const decision = (id: string, status: string, opened: string, extra = '')
 // tailscale: what the fake `tailscale status --json` prints; without it the fake prints <dir>/tailscale.json once a
 // test writes it, and fails until then, as on a Mac whose Tailscale is not up.
 // seed: writes the test's own ledger files into the folder before the server starts.
-export type CockpitOptions = { holdMs?: number; env?: Record<string, string>; tailscale?: object; seed?: (dir: string) => void };
+// src: the folder the server runs from (default the repo's src/), for a test that changes the page's files under it.
+export type CockpitOptions = { holdMs?: number; env?: Record<string, string>; tailscale?: object; seed?: (dir: string) => void; src?: string };
 export type Cockpit = Awaited<ReturnType<typeof startCockpit>>;
 
-export async function startCockpit({ holdMs = 0, env = {}, tailscale, seed }: CockpitOptions = {}) {
+export async function startCockpit({ holdMs = 0, env = {}, tailscale, seed, src = join(import.meta.dirname, '../../src') }: CockpitOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
@@ -56,7 +57,7 @@ esac
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   seed?.(dir);
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../../src/queue-run.ts')], {
+  const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(src, 'queue-run.ts')], {
     env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '', err = '', exited: number | null | undefined;

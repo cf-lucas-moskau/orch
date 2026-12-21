@@ -3,7 +3,7 @@
 // has no swipe), which proves the page's handling, not how a finger feels: that check is Lucas's, on his phone.
 import type { Page } from '@playwright/test';
 import { startCockpit } from '../fixtures/cockpit-server.ts';
-import { expect, seed, test } from './seed.ts';
+import { expect, pull, seed, test } from './seed.ts';
 
 const shot = (page: Page, name: string) => page.screenshot({ path: `test-results/phone/${test.info().project.name.replace(/\W+/g, '-')}-${name}.png` });
 const tab = (page: Page, name: string) => page.locator(`#tabbar [data-go="${name}"]`);
@@ -106,22 +106,6 @@ test('a worker or a topic link from elsewhere lands on Topics', async ({ page })
   expect(await shown(page)).toBe('topics');
   await expect(page.locator('.topic[data-key="alpha"]')).toBeVisible();
 });
-
-// Touch events as a finger sends them; WebKit builds them where it can, else a plain event carrying the touches.
-async function pull(page: Page, dy: number) {
-  await page.evaluate(async dy => {
-    const fire = (type: string, y: number) => {
-      const t = { identifier: 1, target: document.body, clientX: 180, clientY: y, pageX: 180, pageY: y, screenX: 180, screenY: y };
-      let e: Event;
-      try { const touch = new Touch(t as TouchInit); e = new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch], bubbles: true }); }
-      catch { e = new Event(type, { bubbles: true }); Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [t] }); }
-      document.dispatchEvent(e);
-    };
-    fire('touchstart', 100);
-    for (let i = 1; i <= 10; i++) { fire('touchmove', 100 + (dy * i) / 10); await new Promise(r => setTimeout(r, 16)); }
-    fire('touchend', 100 + dy);
-  }, dy);
-}
 
 test('a pull from the top fetches the cockpit now; a short one does nothing', async ({ page }) => {
   const fresh: string[] = [];

@@ -1,6 +1,6 @@
 // The ledger the phone tests run on: two open decisions (the server fixture's D-7 and D-8), three to-dos (one overdue),
 // two topics with a running worker, a routine whose last run wants a look, and a talk transcript with one orch reply.
-import { test as base } from '@playwright/test';
+import { test as base, type Page } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { startCockpit, type Cockpit } from '../fixtures/cockpit-server.ts';
@@ -32,6 +32,25 @@ export function seed(dir: string) {
     { type: 'assistant', timestamp: at(110), message: { role: 'assistant', content: [{ type: 'text', text: 'The Behemoth shield passed the critic and ships with the next deploy.' }] } },
     { type: 'system', subtype: 'turn_duration', timestamp: at(109) },
   ].map(l => JSON.stringify(l)).join('\n') + '\n');
+}
+
+// A finger pulling down by dy px from on (a selector; the page itself by default), as touch events: WebKit builds them
+// where it can, else plain events carrying the touches. Playwright has no swipe; this proves the page's handling.
+export async function pull(page: Page, dy: number, on = 'body') {
+  await page.evaluate(async ({ dy, on }) => {
+    const el = document.querySelector(on)!, box = el.getBoundingClientRect();
+    const x = box.left + Math.min(20, box.width / 2), y0 = box.top + Math.min(10, box.height / 2);
+    const fire = (type: string, y: number) => {
+      const t = { identifier: 1, target: el, clientX: x, clientY: y, pageX: x, pageY: y, screenX: x, screenY: y };
+      let e: Event;
+      try { const touch = new Touch(t as TouchInit); e = new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch], bubbles: true }); }
+      catch { e = new Event(type, { bubbles: true }); Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [t] }); }
+      el.dispatchEvent(e);
+    };
+    fire('touchstart', y0);
+    for (let i = 1; i <= 10; i++) { fire('touchmove', y0 + (dy * i) / 10); await new Promise(r => setTimeout(r, 16)); }
+    fire('touchend', y0 + dy);
+  }, { dy, on });
 }
 
 // One seeded cockpit per spec file and worker; the specs share it read-mostly.

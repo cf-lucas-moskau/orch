@@ -10,19 +10,32 @@ export function tabOf(hash) {
   return TABS.includes(t) ? t : 'calls';
 }
 
+// The newest orch reply as Talk last showed it: its row key and its text. A reply keeps its key while orch's turn goes
+// on and its text grows, so a reply read half-written is unread again once it says more.
+export function replyMark(talkRows) {
+  const r = [...(talkRows ?? [])].reverse().find(r => r.kind === 'orch');
+  if (!r) return '';
+  let h = 5381;
+  for (const c of String(r.text ?? '')) h = (h * 33 + c.codePointAt(0)) >>> 0;
+  return `${r.key}#${String(r.text ?? '').length}.${h.toString(36)}`;
+}
+
 // calls: the calls waiting on Lucas. todos: overdue to-dos only, so the number means something. talk: orch said
-// something since Talk was last open (seen: the key of the newest reply then). status: a routine wants a look.
+// something since Talk was last open (seen: replyMark then). status: a routine wants a look.
 export function badges({ calls, todos, talkRows, seen, routines }) {
-  const lastReply = [...(talkRows ?? [])].reverse().find(r => r.kind === 'orch')?.key ?? '';
+  const mark = replyMark(talkRows);
   return {
     calls,
     todos: (todos ?? []).filter(t => t.due?.late).length,
-    talk: !!lastReply && lastReply !== seen,
+    talk: !!mark && mark !== seen,
     status: (routines ?? []).some(r => r.kind !== 'ok' && r.kind !== 'paused'),
   };
 }
 
-// A pull down from the top of a tab: past PULL_REFRESH it fetches the cockpit now, past PULL_RELOAD it reloads the
-// page, the reload button a home-screen app does not have.
-export const PULL_REFRESH = 70, PULL_RELOAD = 160;
-export const pullAction = dy => dy >= PULL_RELOAD ? 'reload' : dy >= PULL_REFRESH ? 'refresh' : 'none';
+// A pull down from the top of a tab, past PULL_REFRESH, fetches the cockpit and the talk now, in place: never a page
+// reload, which would lose what is typed and not yet sent.
+export const PULL_REFRESH = 70;
+export const pullAction = dy => dy >= PULL_REFRESH ? 'refresh' : 'none';
+
+// A poll that has not answered in POLL_TIMEOUT ms is given up, so a hung connection shows as stale, not live.
+export const POLL_TIMEOUT = 8000;

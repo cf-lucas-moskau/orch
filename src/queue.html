@@ -589,9 +589,11 @@ body.phone .ptr.go { color: var(--ink); }
 <div id="toast"></div>
 <div id="tip" role="tooltip" hidden></div>
 <script type="module">
-import { patchHtml, patchList } from '/cockpit-patch.js';
-import { linkView } from '/cockpit-links.js';
-import { PHONE_MAX, TABS, badges, pullAction, tabOf } from '/cockpit-shell.js';
+import { patchHtml, patchList } from '/cockpit-patch.js?v=__COCKPIT_VERSION__';
+import { linkView } from '/cockpit-links.js?v=__COCKPIT_VERSION__';
+import { PHONE_MAX, POLL_TIMEOUT, TABS, badges, pullAction, replyMark, tabOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
+// The server's version of this page (src/queue-run.ts PAGE_VERSION): a poll naming another means the cockpit restarted on new code.
+const PAGE_VERSION = '__COCKPIT_VERSION__';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -633,7 +635,13 @@ const S = {
   // Workers whose recent activity list is unfolded on their live card.
   rawOpen: new Set(),
 };
-const saveLater = () => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
+// Drafts the previous page kept when the cockpit restarted on new code (newVersion), back in their boxes.
+try {
+  const kept = JSON.parse(sessionStorage.getItem('orch.drafts') || 'null');
+  sessionStorage.removeItem('orch.drafts');
+  if (kept) { Object.assign(S.drafts, kept.drafts); Object.assign(S.draftRev, kept.draftRev); if (kept.todo) $('todoInput').value = kept.todo; }
+} catch {}
+const saveLater =() => localStorage.setItem('orch.later', JSON.stringify([...S.later]));
 
 // The poll sends the revision it shows; when nothing changed the server says so and the page is not touched.
 // force: after this page changed something itself, fetch the whole build.
@@ -644,10 +652,13 @@ async function load(force = false) {
   if (loading) { again ||= force; return; }
   loading = true;
   const seq = ++loadSeq;
+  // A poll that hangs (a phone between networks, a stuck proxy) is given up, so the page says stale instead of live.
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), POLL_TIMEOUT);
   try {
-    const r = await fetch(`/api/cockpit${S.data && !force ? `?rev=${encodeURIComponent(S.data.rev)}` : ''}`, { cache: 'no-store' });
+    const r = await fetch(`/api/cockpit${S.data && !force ? `?rev=${encodeURIComponent(S.data.rev)}` : ''}`, { cache: 'no-store', signal: ctl.signal });
     if (!r.ok) throw new Error((await r.json()).error || r.statusText);
     const d = await r.json();
+    if (d.version && d.version !== PAGE_VERSION && newVersion(d.version)) return;
     if ($('conn').textContent) $('conn').textContent = '';
     S.okAt = Date.now(); S.connErr = '';
     S.skew = Date.parse(d.at) - Date.now();
@@ -657,8 +668,20 @@ async function load(force = false) {
     S.data = d;
     prune();
     render();
-  } catch (e) { S.connErr = e.message; $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(e.message)}</span>`; }
-  finally { loading = false; if (again) { again = false; load(true); } }
+  } catch (e) {
+    const why = ctl.signal.aborted ? `no answer in ${POLL_TIMEOUT / 1000} s` : e.message;
+    S.connErr = why; $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(why)}</span>`;
+    liveState();
+  }
+  finally { clearTimeout(timer); loading = false; if (again) { again = false; load(true); } }
+}
+// The cockpit restarted on new code: this page's modules and the server's answers may no longer fit, so the page loads
+// again, once per server version, with every unsent draft kept for the new page (sessionStorage orch.drafts).
+function newVersion(v) {
+  if (sessionStorage.getItem('orch.reloadedFor') === v) return false;
+  sessionStorage.setItem('orch.reloadedFor', v);
+  sessionStorage.setItem('orch.drafts', JSON.stringify({ drafts: S.drafts, draftRev: S.draftRev, todo: $('todoInput').value }));
+  location.reload();
 }
 // What this tab keeps about items that left the queue goes with them.
 function prune() {
@@ -1623,7 +1646,8 @@ function renderTalk() {
     const made = d.pending.find(p => p.key === T.lastNew)?.topic ?? d.rows.find(r => r.sent === T.lastNew)?.made;
     if (made) { T.lastNew = null; if (T.target.kind === 'new') setTarget({ kind: 'topic', id: made }); }
   }
-  if (!T.open) return;
+  // The tab bar's Talk badge follows orch's replies while the panel is closed too.
+  if (!T.open) return shellBadges();
   const [cls, txt] = T.error ? ['pill off', 'offline'] : !d ? ['pill off', 'loading'] : !d.found ? ['pill off', 'replies not found'] : busy ? ['pill busy', 'working'] : ['pill', 'listening'];
   const pill = $('tkPill');
   if (pill.className !== cls) pill.className = cls;
@@ -1936,8 +1960,8 @@ function showTab(tab, { keep = false } = {}) {
   shellBadges();
 }
 function markTalkSeen() {
-  const key = [...(T.data?.rows ?? [])].reverse().find(r => r.kind === 'orch')?.key;
-  if (key && key !== SH.seen) { SH.seen = key; localStorage.setItem('orch.talk.seen', key); }
+  const mark = replyMark(T.data?.rows);
+  if (mark && mark !== SH.seen) { SH.seen = mark; localStorage.setItem('orch.talk.seen', mark); }
 }
 function shellBadges() {
   if (!isPhone() || !S.data) return;
@@ -1971,30 +1995,32 @@ phoneQuery.addEventListener('change', applyPhone);
 const typable = el => el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable="true"]');
 document.addEventListener('focusin', e => { if (isPhone()) document.body.classList.toggle('typing', !!typable(e.target)); });
 document.addEventListener('focusout', e => { if (isPhone() && !typable(e.relatedTarget)) document.body.classList.remove('typing'); });
-// Pull down from the top of a tab: fetch now, or past PULL_RELOAD reload the page (src/cockpit-shell.js).
+// Pull down from the top of a tab: fetch the cockpit and the talk now, in place (src/cockpit-shell.js). Never a reload,
+// so nothing typed is lost; and only a pull on the page itself at its top: not from a grip, a box, a sideways list,
+// while a to-do is dragged or the side panel is open, and given up the moment a drag starts.
 let pull = null;
+const pullBlocked = t => !!t?.closest?.('[data-tgrip], input, textarea, .tk-chips, .seg, #overlay, #talk, #tabbar');
+const endPull = () => { pull = null; const p = $('ptr'); p.style.height = '0px'; p.textContent = ''; p.classList.remove('go'); };
 document.addEventListener('touchstart', e => {
-  if (!isPhone() || T.open || S.panel || scrollY > 0 || e.touches.length !== 1) return;
+  if (!isPhone() || T.open || S.panel || drag || scrollY > 0 || e.touches.length !== 1 || pullBlocked(e.target)) return;
   pull = { y: e.touches[0].clientY, dy: 0 };
 }, { passive: true });
 document.addEventListener('touchmove', e => {
   if (!pull) return;
+  if (drag || S.panel || e.touches.length !== 1) return endPull();
   pull.dy = Math.max(0, e.touches[0].clientY - pull.y);
   const act = pullAction(pull.dy), p = $('ptr');
   p.style.height = `${Math.min(pull.dy, 120) * 0.6}px`;
-  p.textContent = act === 'reload' ? 'Release to reload' : act === 'refresh' ? 'Release to refresh' : pull.dy > 12 ? 'Pull to refresh' : '';
+  p.textContent = act === 'refresh' ? 'Release to refresh' : pull.dy > 12 ? 'Pull to refresh' : '';
   p.classList.toggle('go', act !== 'none');
 }, { passive: true });
 document.addEventListener('touchend', () => {
   if (!pull) return;
-  const act = pullAction(pull.dy);
-  pull = null;
-  const p = $('ptr');
-  p.style.height = '0px'; p.textContent = ''; p.classList.remove('go');
-  if (act === 'reload') location.reload();
-  else if (act === 'refresh') { load(true); loadTalk(true); }
+  const act = drag || S.panel ? 'none' : pullAction(pull.dy);
+  endPull();
+  if (act === 'refresh') { load(true); loadTalk(true); }
 });
-document.addEventListener('touchcancel', () => { pull = null; $('ptr').style.height = '0px'; $('ptr').textContent = ''; });
+document.addEventListener('touchcancel', endPull);
 applyPhone();
 // The Talk badge needs orch's replies from the start, not at the closed panel's first slow poll.
 if (isPhone()) loadTalk();

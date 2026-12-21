@@ -3,7 +3,7 @@
 // which logs it to log.md, and a topic's × and Reopen go through `orch topic`, which writes the topic and logs.
 // Tailnet requests need a token cookie (secrets/queue-token), set by a one-time login link printed to stdout; localhost needs none.
 import { execFile, spawnSync } from 'node:child_process';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { appendFileSync, closeSync, constants as fsConstants, createReadStream, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { lookup as dnsLookup } from 'node:dns';
 import { createServer, get as httpGet, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -653,6 +653,13 @@ function newLoginLink() {
   if (host) console.log(`queue login link (one use): http://${host}:${port}/login?code=${loginCode}`);
 }
 
+// The page and its modules as this process read them at start (docs/cockpit.md On the phone): a running cockpit serves
+// the page its own code answers, never a newer one from disk that asks for a module or a field it does not have. The
+// version, in the page's module URLs and in every /api/cockpit answer, tells an open page that the server changed.
+const PAGE_MODULES = new Set(['/cockpit-patch.js', '/cockpit-links.js', '/cockpit-shell.js']);
+const pageFiles = new Map(['/queue.html', ...PAGE_MODULES].map(p => [p, readFileSync(join(import.meta.dirname, p.slice(1)), 'utf8')]));
+const PAGE_VERSION = createHash('sha256').update([...pageFiles.values(), readFileSync(import.meta.filename, 'utf8')].join('\0')).digest('hex').slice(0, 12);
+const PAGE_HTML = pageFiles.get('/queue.html')!.replaceAll('__COCKPIT_VERSION__', PAGE_VERSION);
 const TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
 
 // A live card's picture, as it is now: a plain file, no symlink at any point of its path, inside its worker's worktree.
@@ -741,11 +748,11 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
   if (gate === 'auth') return reply(res, 401, { error: local ? `only ${owner || 'the tailnet owner'}'s devices open this cockpit` : 'open the one-time login link from ~/Library/Logs/orch.queue.log first' });
   if (req.method === 'GET' && url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(readFileSync(join(import.meta.dirname, 'queue.html')));
+    return res.end(PAGE_HTML);
   }
-  if (req.method === 'GET' && (['/cockpit-patch.js', '/cockpit-links.js', '/cockpit-shell.js'].includes(url.pathname))) {
+  if (req.method === 'GET' && PAGE_MODULES.has(url.pathname)) {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(readFileSync(join(import.meta.dirname, url.pathname.slice(1))));
+    return res.end(pageFiles.get(url.pathname));
   }
   if (req.method === 'GET' && url.pathname === '/art') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -762,8 +769,8 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     let c = cockpit();
     if (pruneOutbox(c.asks.map(i => i.key))) c = cockpit();
     res.setHeader('x-orch-builds', String(builds));
-    if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, at: new Date().toISOString() });
-    return reply(res, 200, { ...c, at: new Date().toISOString(), local: onMac });
+    if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, version: PAGE_VERSION, at: new Date().toISOString() });
+    return reply(res, 200, { ...c, version: PAGE_VERSION, at: new Date().toISOString(), local: onMac });
   }
   // The talk panel's exchange; ?rev= as for the cockpit.
   if (req.method === 'GET' && url.pathname === '/api/talk') {

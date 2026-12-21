@@ -11,6 +11,8 @@ export default defineConfig({
   expect: { timeout: 10_000 },
   workers: 2,
   reporter: [['list']],
+  // The offline worker (src/sw.js, tested in test/install.test.ts) would hide the page's requests from page.route.
+  use: { serviceWorkers: 'block' },
   projects: [
     { name: 'iPhone 15', use: { ...devices['iPhone 15'] }, testIgnore: /desktop\.spec/ },
     { name: 'iPhone SE', use: { ...devices['iPhone SE (3rd gen)'] }, testIgnore: /desktop\.spec/ },
