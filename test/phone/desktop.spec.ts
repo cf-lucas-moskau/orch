@@ -16,6 +16,13 @@ test('at 1440 px the desktop page is unchanged by the phone shell', async ({ pag
   for (const s of ['#asks', '#todoInput', '#tlist', '#routines']) await expect(page.locator(s)).toBeVisible();
   const main = await page.locator('main').boundingBox(), aside = await page.locator('aside').boundingBox();
   expect(aside!.x).toBeGreaterThan(main!.x + main!.width - 1);
+  // The open call as before: its buttons and reply box in the card, the key hints, Enter sends.
+  expect(await page.locator('.card .opts').evaluate(e => getComputedStyle(e).position)).toBe('static');
+  await expect(page.locator('.card .say textarea')).toBeVisible();
+  await expect(page.locator('.card .replyb')).toBeHidden();
+  await expect(page.locator('.card .reply-h')).toBeHidden();
+  await expect(page.locator('.card .opt.primary kbd')).toBeVisible();
+  await expect(page.locator('.card .hint')).toHaveText('Enter sends, Shift+Enter is a new line. Goes to orch as your words for D-7.');
   await page.screenshot({ path: 'test-results/phone/desktop-1440.png' });
 
   await page.setViewportSize({ width: 390, height: 844 });

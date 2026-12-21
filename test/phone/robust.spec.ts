@@ -43,9 +43,9 @@ test('a pull starting on a to-do\'s grip, or while a to-do is dragged, does noth
 test('a long pull refreshes in place: no reload, and a reply draft stays in its box', async ({ page, cockpit }) => {
   await page.goto(cockpit.base); await ready(page);
   const box = page.locator('textarea[data-say]').first();
-  await box.tap();
+  await page.locator('.card .replyb').tap();
   await box.fill('reboot tonight, not now');
-  await box.blur();
+  await page.locator('.card [data-replyx]').tap();
   await page.evaluate(() => scrollTo(0, 0));
   await mark(page);
   const seen = forced(page);
@@ -100,8 +100,9 @@ test.describe('the Talk badge', () => {
 test('a cockpit restarted on new code reloads the page once, with the unsent drafts back in their boxes', async ({ page, cockpit }) => {
   await page.goto(cockpit.base); await ready(page);
   const box = page.locator('textarea[data-say]').first();
+  await page.locator('.card .replyb').tap();
   await box.fill('ship it after lunch');
-  await box.blur();
+  await page.locator('.card [data-replyx]').tap();
   await tab(page, 'todos').tap();
   await page.locator('#todoInput').fill('call the bank');
   await page.locator('#todoInput').blur();

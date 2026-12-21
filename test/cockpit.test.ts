@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { linkView } from '../src/cockpit-links.js';
-import { badges, pullAction, replyMark, tabOf } from '../src/cockpit-shell.js';
+import { badges, pullAction, replyMark, swipeLater, swipeLock, tabOf } from '../src/cockpit-shell.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -293,4 +293,12 @@ test('a reply read half-written is unread again once orch says more in the same 
 
 test('the phone shell pull: short does nothing, past 70 px a refresh in place, never a reload', () => {
   assert.deepEqual([0, 69, 70, 159, 160, 400].map(pullAction), ['none', 'none', 'refresh', 'refresh', 'refresh', 'refresh']);
+});
+
+test('a call row swipe: the axis is decided once the finger moved 10 px, Later only past 80 px to the left', () => {
+  assert.equal(swipeLock(5, 3), null);
+  assert.equal(swipeLock(-12, 4), 'x');
+  assert.equal(swipeLock(-8, 30), 'y');
+  assert.equal(swipeLock(10, 10), 'y');
+  assert.deepEqual([-79, -80, -200, 0, 120].map(swipeLater), [false, true, true, false, false]);
 });
