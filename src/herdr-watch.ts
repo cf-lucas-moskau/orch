@@ -18,6 +18,39 @@ export type Followed = { name: string; pane: string; worktree: string; sid?: str
 export const herdrFollowed = <W extends Followed>(workers: W[], hooked: Set<string>): W[] =>
   workers.filter(w => w.status === 'running' && w.pane && w.prompted && !w.sid && !hooked.has(w.worktree));
 
+// Codex's own auto-review (--approve-for-me) shows as blocked while it "Reviewing approval request (Ns ...)" and
+// clears by itself. Such a pane counts as working until it has shown that for GRACE_MS; then it is blocked, said once.
+export const REVIEWING = /Reviewing approval request/;
+export const GRACE_MS = 180_000;
+// One entry per pane in review: when it was first seen, the BLOCKED line it owes, and whether that line was said.
+// Persisted by the watcher (review-hold.json), so a re-arm keeps the hold and the sweep still says a real block.
+export type Hold = { since: number; line: string; said: boolean };
+export type ReviewGate = Map<string, Hold>;
+// true: the line is held (the sweep says it once if the block outlasts the grace; later lines of the same review
+// are absorbed). false: say it now. A screen that cannot be read (null) or no longer shows the review always says,
+// and forgets the pane.
+export function holdLine(gate: ReviewGate, pane: string, line: string, screen: string | null, now: number): boolean {
+  if (screen === null || !REVIEWING.test(screen)) { gate.delete(pane); return false; }
+  if (!gate.has(pane)) gate.set(pane, { since: now, line, said: false });
+  return true;
+}
+// What herdr says of a held pane now.
+export type PaneNow = 'blocked' | 'unblocked' | 'failed';
+// Says each held line that outlived the grace, once. A pane that is no longer blocked drops its entry (answered or
+// cleared by itself). Anything else, a failed check included, says the line: a real block must surface.
+// The entry is looked up again after the check, so a line the event path said meanwhile is not said twice.
+export async function sweepHeld(gate: ReviewGate, now: number, check: (pane: string) => Promise<PaneNow>, say: (line: string) => void) {
+  for (const [pane, h] of [...gate]) {
+    if (!h.said && now - h.since <= GRACE_MS) continue;
+    const r = await check(pane);
+    if (gate.get(pane) !== h) continue;
+    if (r === 'unblocked') { gate.delete(pane); continue; }
+    if (h.said) continue;
+    h.said = true;
+    say(h.line);
+  }
+}
+
 export const RETRY = 5000;
 export type FollowDeps = {
   get: () => Promise<HerdrReply>;

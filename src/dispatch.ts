@@ -134,6 +134,8 @@ export function workerComposeProjects(w: Pick<Worker, 'name' | 'repo' | 'worktre
   return ps.filter(p => names.has(p.Name)).map(p => p.Name);
 }
 
+const codexFooter = /^\s+\S.* · (~|\/)\S*|^\s*← for agents|for shortcuts\s*$/;
+
 // What the user has typed into a Claude (❯) or Codex (›) input box, from an ANSI screen.
 // The box runs from the last prompt line to the next ─ rule. Dim or grey runs are
 // suggestions and placeholders, not the user's text.
@@ -143,9 +145,13 @@ export function inputDraft(ansiScreen: string): string | null {
   let i = -1;
   for (let k = lines.length - 1; k >= 0; k--) if (/^(\x1b\[[0-9;]*m)*\s*[❯›]/.test(lines[k])) { i = k; break; }
   if (i < 0) return null;
+  const codex = lines[i].includes('›');
   const box: string[] = [];
   for (let k = i; k < lines.length; k++) {
     if (k > i && /^(\x1b\[[0-9;]*m)*\s*─/.test(lines[k])) break;
+    // Codex has no rule under its box: the model/status line ("GPT-6.3 default · ~/path · title") and the
+    // "← for agents · ? for shortcuts" line follow the draft.
+    if (k > i && codex && codexFooter.test(lines[k].replace(/\x1b\[[0-9;]*m/g, ''))) break;
     box.push(k === i ? lines[k].replace(/^(\x1b\[[0-9;]*m|\s)*[❯›]/, '') : lines[k]);
   }
   let out = '', hidden = false;
@@ -164,7 +170,8 @@ export function inputDraft(ansiScreen: string): string | null {
       else if (c === 2 || c === 90) hidden = true;
     }
   }
-  return out.replace(/\s+/g, ' ').trim();
+  const draft = out.replace(/\s+/g, ' ').trim();
+  return codex && draft === 'Ask Codex to do anything' ? '' : draft;
 }
 
 // Never type over what the user is typing, never answer an approval dialog for them.
