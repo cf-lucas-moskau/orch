@@ -39,3 +39,19 @@ export const pullAction = dy => dy >= PULL_REFRESH ? 'refresh' : 'none';
 
 // A poll that has not answered in POLL_TIMEOUT ms is given up, so a hung connection shows as stale, not live.
 export const POLL_TIMEOUT = 8000;
+
+// Calls on the phone. A finger on a call row decides its axis once it moved SWIPE_LOCK px: sideways swipes the row,
+// up or down scrolls the page. Let go past SWIPE_LATER px to the left and the call moves to Later; nothing that
+// answers a call works by swipe.
+export const SWIPE_LOCK = 10, SWIPE_LATER = 80;
+export function swipeLock(dx, dy) {
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_LOCK) return null;
+  return Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+}
+export const swipeLater = dx => dx <= -SWIPE_LATER;
+// Held this long, an option button shows the words orch will get; let go on it to answer, anywhere else to cancel.
+// Moving the finger more than PRESS_SLOP px first means it was a scroll, not a press.
+export const LONG_PRESS = 450, PRESS_SLOP = 10;
+// After an answer the bar stays locked at least BAR_LOCK ms (and until the server has it), so the second tap of a
+// double tap lands on nothing instead of on the next call's buttons.
+export const BAR_LOCK = 700;

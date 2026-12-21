@@ -34,24 +34,26 @@ export function seed(dir: string) {
   ].map(l => JSON.stringify(l)).join('\n') + '\n');
 }
 
-// A finger pulling down by dy px from on (a selector; the page itself by default), as touch events: WebKit builds them
-// where it can, else plain events carrying the touches. Playwright has no swipe; this proves the page's handling.
-export async function pull(page: Page, dy: number, on = 'body') {
-  await page.evaluate(async ({ dy, on }) => {
+// A finger moving by dx, dy px from on (a selector; first match), as touch events: WebKit builds them where it can,
+// else plain events carrying the touches. Playwright has no swipe; this proves the page's handling, not the feel.
+export async function touchDrag(page: Page, on: string, dx: number, dy: number) {
+  await page.evaluate(async ({ dx, dy, on }) => {
     const el = document.querySelector(on)!, box = el.getBoundingClientRect();
-    const x = box.left + Math.min(20, box.width / 2), y0 = box.top + Math.min(10, box.height / 2);
-    const fire = (type: string, y: number) => {
+    const x0 = dx < 0 ? box.right - 20 : box.left + Math.min(20, box.width / 2), y0 = box.top + Math.min(10, box.height / 2);
+    const fire = (type: string, x: number, y: number) => {
       const t = { identifier: 1, target: el, clientX: x, clientY: y, pageX: x, pageY: y, screenX: x, screenY: y };
       let e: Event;
       try { const touch = new Touch(t as TouchInit); e = new TouchEvent(type, { touches: type === 'touchend' ? [] : [touch], changedTouches: [touch], bubbles: true }); }
       catch { e = new Event(type, { bubbles: true }); Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [t] }); }
       el.dispatchEvent(e);
     };
-    fire('touchstart', y0);
-    for (let i = 1; i <= 10; i++) { fire('touchmove', y0 + (dy * i) / 10); await new Promise(r => setTimeout(r, 16)); }
-    fire('touchend', y0 + dy);
-  }, { dy, on });
+    fire('touchstart', x0, y0);
+    for (let i = 1; i <= 10; i++) { fire('touchmove', x0 + (dx * i) / 10, y0 + (dy * i) / 10); await new Promise(r => setTimeout(r, 16)); }
+    fire('touchend', x0 + dx, y0 + dy);
+  }, { dx, dy, on });
 }
+// A pull down by dy px from on (the page itself by default).
+export const pull = (page: Page, dy: number, on = 'body') => touchDrag(page, on, 0, dy);
 
 // One seeded cockpit per spec file and worker; the specs share it read-mostly.
 export const test = base.extend<{}, { cockpit: Cockpit }>({
