@@ -25,7 +25,7 @@ import { isMerged, mergedHeads } from './merged.ts';
 import { impl as implCmd, team as teamCmd } from './team-io.ts';
 import { account as accountCmd } from './accounts-cli.ts';
 import { tempo as tempoCmd } from './tempo-io.ts';
-import { attachTopic, topic as topicCmd } from './topics-io.ts';
+import { attachTopic, retitleTopic, topic as topicCmd } from './topics-io.ts';
 import { todo as todoCmd } from './todos-io.ts';
 import { cleanTitle } from './topics.ts';
 import { inside, parseMark, parseSteps } from './progress.ts';
@@ -277,11 +277,16 @@ function topicArg(args: string[]): string | undefined {
   if (at >= 0 && (!given || given.startsWith('--'))) die('--topic needs a topic id');
   return given;
 }
+const pendingTitles: Promise<void>[] = [];
 function placeOnTopic(w: { names: string[]; repo: string; task: string; routine?: string }, given: string | undefined): string | undefined {
   const placed = attachTopic(root, w, given, stamp());
   if (typeof placed === 'string') die(placed);
   if (placed.how === 'none') { console.log(`no topic (routine ${w.routine})`); return undefined; }
-  if (placed.how === 'new') log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
+  if (placed.how === 'new') {
+    log(`topic new ${placed.id}: ${placed.title} (for ${w.names[0]})`);
+    // The title Haiku writes replaces the task's first line once the worker has started; the dispatcher waits for it.
+    pendingTitles.push(retitleTopic(root, placed.id, stamp()).then(t => { if (t) log(`topic retitle ${placed.id}: ${t}`); }, () => undefined));
+  }
   console.log(`topic ${placed.id} (${placed.how === 'new' ? `new: ${placed.title}` : placed.how})`);
   return placed.id;
 }
@@ -1262,4 +1267,5 @@ async function diskReport() {
 
 const [cmd, ...args] = process.argv.slice(2);
 const cmds: Record<string, (a: string[]) => void | Promise<void>> = { run, steer, progress, gates, 'accept-touches': acceptTouches, cleanup, workers, continue: cont, brief, review, judge, restore, prs, address, 'post-review': postReview, push, 'open-pr': openPr, merge, overlap, routine, tick, idea, team, impl, lead, decision, disk: diskReport, saved, account: a => accountCmd(root, a, log, die), tempo: a => tempoCmd(root, a, { log, die }), topic: a => topicCmd(root, a, { log, die, now: stamp() }), todo: a => todoCmd(root, a, { log, die, now: stamp() }) };
-(cmds[cmd] ?? (() => die(`commands: ${Object.keys(cmds).join(', ')}`)))(args);
+await (cmds[cmd] ?? (() => die(`commands: ${Object.keys(cmds).join(', ')}`)))(args);
+await Promise.all(pendingTitles);

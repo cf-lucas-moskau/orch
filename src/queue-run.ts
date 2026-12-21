@@ -19,7 +19,7 @@ import { orchPane, parseRoutine, type Routine, type RoutineState } from './routi
 import { access, cockpitRev, inFolder, localStamp, manifest, tailnetLookup, tailscaleSelf, probeAllowed, quietEvents, requestOrigins, routineResult, routineRows, sameOrigin, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { iconPng, ICONS } from './icons.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
-import { changeTopicAsync, loadTopics } from './topics-io.ts';
+import { changeTopicAsync, loadTopics, retitleTopic } from './topics-io.ts';
 import { live, todoBoard, todoMessage, todoSay, validTodoId, type TodoRow } from './todos.ts';
 import { feedTurns, todoThread, type Turn } from './tags.ts';
 import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from './todos-io.ts';
@@ -931,8 +931,12 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
         const taken = existsSync(join(root, 'topics')) ? readdirSync(join(root, 'topics')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
         for (let i = 0; !t && i < 3; i++) {
           const n = newTopicFrom(words, taken, new Date());
-          const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title }, stamp());
-          if (typeof made !== 'string') { t = made; logLine(`topic new ${made.id}: ${made.title}`); }
+          const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title, asked: words }, stamp());
+          if (typeof made !== 'string') {
+            t = made; logLine(`topic new ${made.id}: ${made.title}`);
+            // Titled by the model in the background, once: the message does not wait for it.
+            void retitleTopic(root, made.id, stamp(), 12_000).then(x => { if (x) logLine(`topic retitle ${made.id}: ${x}`); }, () => undefined);
+          }
           else if (/exists already/.test(made)) taken.push(n.id);
           else return { ok: false, msg: `the new topic: ${made}` };
         }
