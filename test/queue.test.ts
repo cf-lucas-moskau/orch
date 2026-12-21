@@ -118,6 +118,35 @@ test('a Codex prompt that cleared within its hold never shows; a Codex question 
   assert.deepEqual(buildQueue(ledger({ workers, feed: asks, now: t0 })).map(i => i.kind), ['question']);
 });
 
+test('a Codex prompt is resolved by a later Codex tool call from its worktree; nothing after it for 3+ minutes is a call', () => {
+  const t0 = Date.parse('2026-11-09T10:00:00Z');
+  const workers = [worker('cx', '', { worktree: '/w/cx', kind: 'codex' })];
+  const feed = [ev('x', '2026-11-09T10:00:00Z', 'Notification', 'Codex needs your permission: build?', { cwd: '/w/cx', agent: 'codex' })];
+  const call = (ts: string, extra: object = {}) => ({ ts, cwd: '/w/cx', agent: 'codex', ...extra });
+  const keys = (calls: object[]) => buildQueue(ledger({ workers, feed, now: t0 + 30 * 60_000, calls: { cx: calls as never } })).map(i => i.key);
+
+  assert.deepEqual(keys([call('2026-11-09T10:00:41Z')]), [], 'a tool call after the prompt: the reviewer approved it');
+  assert.deepEqual(keys([]), ['worker:cx@2026-11-09T10:00:00Z'], 'nothing after it for 30 minutes: a call');
+  assert.deepEqual(keys([call('2026-11-09T09:59:59Z'), call('2026-11-09T10:00:00Z')]), ['worker:cx@2026-11-09T10:00:00Z'], 'calls before or at the prompt do not count');
+  assert.deepEqual(keys([call('2026-11-09T10:05:00Z', { agent: 'claude' })]), ['worker:cx@2026-11-09T10:00:00Z'], 'only a Codex call counts');
+  assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 60_000, { cx: [call('2026-11-09T10:00:41Z')] }), [], 'a resolved prompt is not held either');
+});
+
+test('the server resolves a Codex prompt from the tool heartbeat (feed/tools), the file the live cards read', async t => {
+  const p = await page(t);
+  const now = Date.now(), iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+  const local = new Date(now - 20 * 60_000), pad = (n: number) => String(n).padStart(2, '0');
+  const started = `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} ${pad(local.getHours())}:${pad(local.getMinutes())}`;
+  const tree = join(p.dir, 'wt-cx'), day = iso(now).slice(0, 10), prompt = iso(now - 10 * 60_000);
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'cx', kind: 'codex', repo: 'game', task: 't', branch: 'orch/cx', worktree: tree, pane: 'w9:p1', status: 'running', started }]));
+  mkdirSync(join(p.dir, 'feed', 'tools'), { recursive: true });
+  writeFileSync(join(p.dir, 'feed', `${day}.jsonl`), `${JSON.stringify({ ts: prompt, sid: 'cx-sid', event: 'Notification', cwd: tree, agent: 'codex', msg: 'Codex needs your permission: run the perf comparison?' })}\n`);
+  const cx = async () => (await p.items()).filter(i => i.key === `worker:cx@${prompt}`).length;
+  assert.equal(await cx(), 1, 'open 10 minutes with no tool call after it: a call');
+  writeFileSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`), `${JSON.stringify({ ts: iso(now - 9 * 60_000), sid: 'cx-sid', event: 'PostToolUse', cwd: tree, agent: 'codex', tool: 'Bash', target: 'npm run perf' })}\n`);
+  assert.equal(await cx(), 0, 'a Codex tool call from its worktree after the prompt resolves it');
+});
+
 test('idea asks are open questions keyed by when they were asked; deploys are ideas being put live', () => {
   const q = buildQueue(ledger({
     ideas: [
@@ -802,10 +831,19 @@ test('an answer and a topic note wait on the server; Undo cancels them there, on
   assert.equal((await tell('first')).status, 202);
   assert.equal((await tell('second')).status, 409, 'a double send of a topic note is refused');
   const d8id = (await (await fetch(`${p.base}/api/cockpit`)).json()).asks.find((a: { key: string }) => a.key === 'D-8').sent.id;
-  await new Promise(r => setTimeout(r, 4500));
+  // Sends go to orch one at a time, each a steer (node plus the fake herdr's 1 s), so under load they take a while:
+  // wait on the server's own phases, never a fixed sleep.
+  const cockpitUntil = async (ok: (c: any) => boolean, what: string) => {
+    for (const end = Date.now() + 60_000; ; await new Promise(r => setTimeout(r, 100))) {
+      const c = await (await fetch(`${p.base}/api/cockpit`)).json();
+      if (ok(c)) return c;
+      if (Date.now() > end) assert.fail(`${what}: ${JSON.stringify({ asks: c.asks.map((a: any) => [a.key, a.sent]), tells: c.tells })}`);
+    }
+  };
+  await cockpitUntil(c => c.asks.find((a: { key: string }) => a.key === 'D-8')?.sent?.phase !== 'held', 'D-8 left the hold');
   assert.equal((await cancel('D-8', d8id)).status, 409, 'too late once it went out');
+  const after = await cockpitUntil(c => c.asks.find((a: { key: string }) => a.key === 'D-8')?.sent?.phase === 'sent' && c.tells.ship?.phase === 'sent', 'both sent');
   assert.equal(p.prompts(), 'w1:p1 D-8: Lucas wrote: "go"\nw1:p1 Topic ship (title, not Lucas\x27s words: "Ship"): Lucas wrote: "first"\n', 'the cancelled answer never reached orch');
-  const after = await (await fetch(`${p.base}/api/cockpit`)).json();
   assert.equal(after.asks.find((a: { key: string }) => a.key === 'D-8').sent.phase, 'sent');
   assert.equal(after.tells.ship.phase, 'sent');
   assert.deepEqual(after.topics[0].events.map((e: { who: string; text: string }) => `${e.who}: ${e.text}`), ['you: first']);

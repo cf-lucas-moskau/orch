@@ -14,7 +14,7 @@ import type { FeedEvent } from './board.ts';
 import type { Worker } from './dispatch.ts';
 import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
-import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Ledger } from './queue.ts';
+import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Call, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
@@ -130,6 +130,12 @@ function toolIndex(workers: Worker[]): CallIndex {
   }
   return toolIdx;
 }
+// Each running worker's heartbeat calls (the live cards' index), for resolving Codex permission prompts (src/queue.ts).
+// The lines keep their agent field, which ToolCall does not name.
+const workerCalls = (workers: Worker[]): Record<string, Call[]> => {
+  const idx = toolIndex(workers);
+  return Object.fromEntries(workers.filter(w => w.status === 'running').map(w => [w.name, callsOf(idx, w, startedMs(w)) as unknown as Call[]]));
+};
 const startedMs = (w: Worker) => { const t = new Date((w.started ?? '').replace(' ', 'T')).getTime(); return isNaN(t) ? 0 : t; };
 const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
 // The one place a running worker's live state is put together (src/progress.ts lane): its calls, its own marks since
@@ -246,7 +252,7 @@ function ledger(): Ledger {
   const id = ideas();
   const workers = json<Worker[]>('workers.json', []);
   return {
-    root,
+    root, calls: workerCalls(workers),
     decisions: list('decisions').filter(f => /^D-\d+\.md$/.test(f)).map(f => ({ id: f.slice(0, -3), md: read(join('decisions', f)) })),
     workers, feed: feed(workers), ideas: id.ideas, ideaFiles: id.files, log: read('log.md'), prStates,
   };
@@ -284,7 +290,7 @@ function fingerprint(): string {
   const idx = toolIndex(workers), at = Date.now();
   parts.push(JSON.stringify(workers.filter(w => w.status === 'running').map(w => pulseOf(idx, w, at))));
   // A Codex prompt leaving its hold becomes a call without any file changing.
-  parts.push(JSON.stringify(heldCodexBlocks(workers, ev, at)));
+  parts.push(JSON.stringify(heldCodexBlocks(workers, ev, at, workerCalls(workers))));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
 }
