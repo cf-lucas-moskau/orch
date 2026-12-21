@@ -22,17 +22,33 @@ export const herdrFollowed = <W extends Followed>(workers: W[], hooked: Set<stri
 // clears by itself. Such a pane counts as working until it has shown that for GRACE_MS; then it is blocked, said once.
 export const REVIEWING = /Reviewing approval request/;
 export const GRACE_MS = 180_000;
-export type ReviewGate = Map<string, { since: number; said: boolean }>;
-// say: tell the user now. hold: look again once the grace is over. skip: already said for this review.
-// A screen that no longer shows the review (answered, or a real dialog) always says and forgets the pane.
-export function reviewGate(gate: ReviewGate, pane: string, screen: string, now: number): 'say' | 'hold' | 'skip' {
-  if (!REVIEWING.test(screen)) { gate.delete(pane); return 'say'; }
-  const g = gate.get(pane) ?? { since: now, said: false };
-  gate.set(pane, g);
-  if (g.said) return 'skip';
-  if (now - g.since <= GRACE_MS) return 'hold';
-  g.said = true;
-  return 'say';
+// One entry per pane in review: when it was first seen, the BLOCKED line it owes, and whether that line was said.
+// Persisted by the watcher (review-hold.json), so a re-arm keeps the hold and the sweep still says a real block.
+export type Hold = { since: number; line: string; said: boolean };
+export type ReviewGate = Map<string, Hold>;
+// true: the line is held (the sweep says it once if the block outlasts the grace; later lines of the same review
+// are absorbed). false: say it now. A screen that cannot be read (null) or no longer shows the review always says,
+// and forgets the pane.
+export function holdLine(gate: ReviewGate, pane: string, line: string, screen: string | null, now: number): boolean {
+  if (screen === null || !REVIEWING.test(screen)) { gate.delete(pane); return false; }
+  if (!gate.has(pane)) gate.set(pane, { since: now, line, said: false });
+  return true;
+}
+// What herdr says of a held pane now.
+export type PaneNow = 'blocked' | 'unblocked' | 'failed';
+// Says each held line that outlived the grace, once. A pane that is no longer blocked drops its entry (answered or
+// cleared by itself). Anything else, a failed check included, says the line: a real block must surface.
+// The entry is looked up again after the check, so a line the event path said meanwhile is not said twice.
+export async function sweepHeld(gate: ReviewGate, now: number, check: (pane: string) => Promise<PaneNow>, say: (line: string) => void) {
+  for (const [pane, h] of [...gate]) {
+    if (!h.said && now - h.since <= GRACE_MS) continue;
+    const r = await check(pane);
+    if (gate.get(pane) !== h) continue;
+    if (r === 'unblocked') { gate.delete(pane); continue; }
+    if (h.said) continue;
+    h.said = true;
+    say(h.line);
+  }
 }
 
 export const RETRY = 5000;
