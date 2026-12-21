@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#131210">
+<meta name="color-scheme" content="dark">
+<title>orch cockpit</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23F0A24B'/%3E%3C/svg%3E">
+<style>
+html, body { margin: 0; height: 100%; background: #131210; color: #EDEBE6; font: 16px/1.5 -apple-system, system-ui, sans-serif; }
+main { min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 14px;
+  padding: calc(env(safe-area-inset-top) + 24px) 28px calc(env(safe-area-inset-bottom) + 24px); max-width: 520px; margin: 0 auto; }
+.dot { width: 14px; height: 14px; border-radius: 50%; background: #F0A24B; }
+h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
+p { margin: 0; color: #A29E94; }
+button { margin-top: 10px; align-self: flex-start; min-height: 50px; padding: 0 28px; border: 0; border-radius: 14px; background: #EDEBE6; color: #131210; font: 600 16px -apple-system, system-ui, sans-serif; }
+button:active { opacity: .8; }
+</style>
+</head>
+<body>
+<main>
+  <span class="dot" aria-hidden="true"></span>
+  <h1>Can't reach the cockpit</h1>
+  <p>The Mac orch runs on didn't answer. Turn Tailscale on in its app, then try again.</p>
+  <button id="retry">Retry</button>
+</main>
+<script>
+document.getElementById('retry').addEventListener('click', () => location.replace('/'));
+</script>
+</body>
+</html>

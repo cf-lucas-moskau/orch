@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cockpitRev, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
+import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
+import { linkView } from '../src/cockpit-links.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -180,4 +181,83 @@ test('a poll that brings nothing new patches nothing: same rows keep their nodes
   assert.equal(planPatch(rows, [rows[1], rows[0], rows[2]]).reorder, true);
   assert.equal(cockpitRev({ a: 1, b: [2] }), cockpitRev({ a: 1, b: [2] }));
   assert.notEqual(cockpitRev({ a: 1 }), cockpitRev({ a: 2 }));
+});
+
+test('access: this Mac is trusted, tailscale serve passes only the owner\'s login, the tailnet listener only the cookie', () => {
+  const base = { port: 7390, hosts: ['127.0.0.1', '100.75.11.36'], magicDns: 'spare-mbp.tailaf0ef9.ts.net', owner: 'lucas@example.com', cookie: false, forwarded: false };
+  const local = (host: string, extra: Partial<AccessInput> = {}) => access({ ...base, listener: 'local', host, ...extra });
+  const tailnet = (host: string, extra: Partial<AccessInput> = {}) => access({ ...base, listener: 'tailnet', host, ...extra });
+  const served = { forwarded: true, login: 'lucas@example.com' };
+
+  assert.equal(local('127.0.0.1:7390'), 'ok', 'a browser on this Mac');
+  assert.equal(local('localhost:7390'), 'ok');
+  assert.equal(local('evil.example:7390'), 'host', 'a rebinding name');
+  assert.equal(local('127.0.0.1:9999'), 'host', 'another port');
+
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net:8443', served), 'ok', 'serve on 8443, the owner');
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net', served), 'ok', 'serve on 443 sends no port');
+  assert.equal(local('SPARE-MBP.tailaf0ef9.ts.net:8443', served), 'ok', 'names are case-blind');
+  assert.equal(local('127.0.0.1:7390', served), 'ok', 'serve rewriting the Host still needs, and has, the login');
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net:8443', { forwarded: true, login: 'mallory@example.com' }), 'auth', 'another tailnet user');
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net:8443', { forwarded: true }), 'auth', 'a tagged device: serve sends no login');
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net:8443'), 'auth', 'the tailnet name without serve\'s headers is not this Mac');
+  assert.equal(local('127.0.0.1:7390', { forwarded: true }), 'auth', 'forwarded to loopback without a login is not trusted as local');
+  assert.equal(local('spare-mbp.tailaf0ef9.ts.net:8443', { forwarded: true, cookie: true }), 'ok', 'the login cookie still works');
+  assert.equal(local('evil.example', served), 'host', 'a stray name, even with the headers');
+  assert.equal(access({ ...base, owner: '', listener: 'local', host: 'spare-mbp.tailaf0ef9.ts.net:8443', forwarded: true, login: '' }), 'auth', 'no owner known: nobody passes by login');
+
+  assert.equal(tailnet('100.75.11.36:7390', { cookie: true }), 'ok');
+  assert.equal(tailnet('spare-mbp:7390', { cookie: true }), 'ok', 'the short name');
+  assert.equal(tailnet('100.75.11.36:7390', served), 'auth', 'identity headers count for nothing on the tailnet listener');
+  assert.equal(tailnet('evil.example:7390', { cookie: true }), 'host');
+});
+
+test('sameOrigin: exactly the page\'s own scheme, host and port, as the request was made', () => {
+  const served = requestOrigins('127.0.0.1:7390', 'spare-mbp.tailaf0ef9.ts.net:8443', 'https');
+  assert.deepEqual(served, ['http://127.0.0.1:7390', 'https://spare-mbp.tailaf0ef9.ts.net:8443']);
+  assert.equal(sameOrigin('https://spare-mbp.tailaf0ef9.ts.net:8443', served), true, 'the phone\'s page through serve');
+  assert.equal(sameOrigin('http://spare-mbp.tailaf0ef9.ts.net:8443', served), false, 'another scheme');
+  assert.equal(sameOrigin('https://spare-mbp.tailaf0ef9.ts.net:9443', served), false, 'another port');
+  assert.equal(sameOrigin('https://spare-mbp.tailaf0ef9.ts.net', served), false, 'the default port is another port here');
+  assert.equal(sameOrigin('https://evil.example', served), false);
+  assert.equal(sameOrigin('null', served), false, 'an opaque origin');
+  assert.equal(sameOrigin('ftp://127.0.0.1:7390', served), false, 'not http(s)');
+
+  const local = requestOrigins('127.0.0.1:7390');
+  assert.deepEqual(local, ['http://127.0.0.1:7390']);
+  assert.equal(sameOrigin('http://127.0.0.1:7390', local), true, 'a browser on this Mac');
+  assert.equal(sameOrigin('https://127.0.0.1:7390', local), false, 'the listener speaks plain http only');
+  assert.equal(sameOrigin('http://localhost:7390', local), false, 'another host');
+  assert.equal(sameOrigin('https://spare-mbp.tailaf0ef9.ts.net', requestOrigins('127.0.0.1:7390', 'spare-mbp.tailaf0ef9.ts.net:443', 'https')), true, 'a default port written out is the same origin');
+  assert.deepEqual(requestOrigins('127.0.0.1:7390', 'mac.ts.net', 'http'), ['http://127.0.0.1:7390', 'http://mac.ts.net']);
+});
+
+test('tailscaleSelf: the tailnet name and its owner\'s login; output that does not parse gives nothing', () => {
+  const s = JSON.stringify({ Self: { DNSName: 'spare-mbp.tailaf0ef9.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'lucas@example.com' } } });
+  assert.deepEqual(tailscaleSelf(s), { magicDns: 'spare-mbp.tailaf0ef9.ts.net', owner: 'lucas@example.com' });
+  assert.deepEqual(tailscaleSelf(s, 'other@example.com'), { magicDns: 'spare-mbp.tailaf0ef9.ts.net', owner: 'other@example.com' });
+  assert.deepEqual(tailscaleSelf('failed to connect to local tailscaled'), { magicDns: '', owner: '' });
+});
+
+test('linkView: http pages open in their own tab when the cockpit is on https; loopback only on this Mac', () => {
+  const phone = { https: true, local: false }, mac = { https: false, local: true };
+  assert.equal(linkView('https://github.com/o/r/pull/7', mac), 'pr');
+  assert.equal(linkView('mail:123', mac), 'plain');
+  assert.equal(linkView('http://localhost:3470/', phone), 'loopback');
+  assert.equal(linkView('http://localhost:3470/', mac), 'probe');
+  assert.equal(linkView('http://spare-mbp:3461/', phone), 'insecure', 'an http page would be blocked inside the https cockpit');
+  assert.equal(linkView('http://spare-mbp:3461/', mac), 'probe', 'the http cockpit frames it as before');
+  assert.equal(linkView('https://spare-mbp.tailaf0ef9.ts.net:10000/', phone), 'probe', 'an https page may still be framed');
+});
+
+test('the manifest opens standalone on the cockpit with its icons, the 512 also maskable', () => {
+  assert.deepEqual(manifest({ '/apple-touch-icon.png': 180, '/icons/icon-192.png': 192, '/icons/icon-512.png': 512 }), {
+    name: 'orch cockpit', short_name: 'orch', id: '/', start_url: '/', scope: '/', display: 'standalone',
+    background_color: '#131210', theme_color: '#131210',
+    icons: [
+      { src: '/icons/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ],
+  });
 });

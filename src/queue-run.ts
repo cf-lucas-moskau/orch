@@ -16,7 +16,8 @@ import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
-import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
+import { access, cockpitRev, inFolder, localStamp, manifest, tailnetLookup, tailscaleSelf, probeAllowed, quietEvents, requestOrigins, routineResult, routineRows, sameOrigin, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
+import { iconPng, ICONS } from './icons.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
 import { live, todoBoard, todoMessage, todoSay, validTodoId, type TodoRow } from './todos.ts';
@@ -616,15 +617,20 @@ function tailnetIps(): string[] {
 }
 const LOCAL = '127.0.0.1';
 const hosts = [LOCAL, ...tailnetIps()];
-const magicDns = (() => {
-  const r = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 });
-  try { return String(JSON.parse(r.stdout).Self?.DNSName ?? '').replace(/\.$/, ''); } catch { return ''; }
-})();
-// A Host header we serve; anything else is a rebinding attempt or a stray proxy.
-const okHost = (h = '') => {
-  const name = h.replace(/:\d+$/, '');
-  return h.endsWith(`:${port}`) && (hosts.includes(name) || name === 'localhost' || (!!magicDns && (name === magicDns || name === magicDns.split('.')[0])));
-};
+// This Mac's tailnet name, and the login of the tailnet user it belongs to: the one whose devices `tailscale serve`
+// lets in (ORCH_COCKPIT_LOGIN overrides it). Read at start; a request refused for its host or its identity reads it
+// again, at most every ORCH_TAILSCALE_TTL_MS, so a cockpit started before Tailscale was up still lets the phone in.
+let { magicDns, owner } = tailscaleSelf(spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 }).stdout ?? '', process.env.ORCH_COCKPIT_LOGIN);
+const TAILSCALE_TTL = Number(process.env.ORCH_TAILSCALE_TTL_MS ?? 10_000);
+let tailscaleAt = Date.now();
+async function rereadTailscale(): Promise<boolean> {
+  if (Date.now() - tailscaleAt < TAILSCALE_TTL) return false;
+  tailscaleAt = Date.now();
+  const now = tailscaleSelf((await run('tailscale', ['status', '--json'], 5000)).out, process.env.ORCH_COCKPIT_LOGIN);
+  const moved = now.magicDns !== magicDns || now.owner !== owner;
+  ({ magicDns, owner } = now);
+  return moved;
+}
 
 // The tailnet token: random, kept in secrets/ (gitignored), the same across restarts so a set cookie keeps working.
 const token = (() => {
@@ -698,9 +704,32 @@ function reply(res: ServerResponse, code: number, data: unknown) {
   res.end(JSON.stringify(data));
 }
 
+// The home-screen install (docs/cockpit.md, On the phone): manifest, icons, the offline page and its service worker,
+// the fonts. They hold no data, so they answer before the identity check: iOS fetches icons on its own.
+const icons = new Map(Object.entries(ICONS).map(([p, n]) => [p, iconPng(n)]));
+const FONTS: Record<string, string> = { '/fonts/inter.woff2': 'inter.woff2', '/fonts/space-grotesk.woff2': 'space-grotesk.woff2', '/fonts/jetbrains-mono.woff2': 'jetbrains-mono.woff2' };
+function install(path: string, res: ServerResponse): boolean {
+  const send = (type: string, body: Buffer | string, cache = 'no-cache') => { res.writeHead(200, { 'content-type': type, 'cache-control': cache }); res.end(body); return true; };
+  if (path === '/manifest.webmanifest') return send('application/manifest+json', JSON.stringify(manifest(ICONS)));
+  if (icons.has(path)) return send('image/png', icons.get(path)!, 'max-age=86400');
+  if (FONTS[path]) return send('font/woff2', readFileSync(join(import.meta.dirname, 'fonts', FONTS[path])), 'max-age=604800');
+  if (path === '/sw.js') return send('text/javascript; charset=utf-8', readFileSync(join(import.meta.dirname, 'sw.js')));
+  if (path === '/offline.html') return send('text/html; charset=utf-8', readFileSync(join(import.meta.dirname, 'offline.html')));
+  return false;
+}
+const header = (req: IncomingMessage, name: string) => { const v = req.headers[name]; return Array.isArray(v) ? v[0] : v; };
+
 async function handle(local: boolean, req: IncomingMessage, res: ServerResponse) {
-  if (!okHost(req.headers.host)) return reply(res, 421, { error: 'unknown host' });
+  const cookie = same(cookieOf(req), token), host = req.headers.host ?? '', login = header(req, 'tailscale-user-login');
+  const forwarded = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'].some(h => header(req, h) !== undefined);
+  const check = () => access({ listener: local ? 'local' : 'tailnet', host, port, hosts, magicDns, owner, cookie, login, forwarded });
+  let gate = check();
+  if (gate !== 'ok' && await rereadTailscale()) gate = check();
+  // The browser runs on this Mac itself (not the phone through serve): only then do localhost links open.
+  const onMac = local && !forwarded && login === undefined && /^(127\.0\.0\.1|localhost):\d+$/i.test(host);
+  if (gate === 'host') return reply(res, 421, { error: 'unknown host' });
   const url = new URL(req.url ?? '/', 'http://x');
+  if (req.method === 'GET' && install(url.pathname, res)) return;
   if (req.method === 'GET' && url.pathname === '/login') {
     const code = url.searchParams.get('code') ?? '';
     if (!loginCode || !same(code, loginCode)) return reply(res, 403, { error: 'that login link was used already or is old; ask orch for the new one in ~/Library/Logs/orch.queue.log' });
@@ -708,15 +737,15 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     res.writeHead(303, { location: '/', 'set-cookie': `${COOKIE}=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=31536000` });
     return res.end();
   }
-  // Tailnet requests carry the token; localhost needs none.
-  if (!local && !same(cookieOf(req), token)) return reply(res, 401, { error: 'open the one-time login link from ~/Library/Logs/orch.queue.log first' });
+  // Tailnet requests carry the token, serve's carry the owner's login; this Mac's own need neither.
+  if (gate === 'auth') return reply(res, 401, { error: local ? `only ${owner || 'the tailnet owner'}'s devices open this cockpit` : 'open the one-time login link from ~/Library/Logs/orch.queue.log first' });
   if (req.method === 'GET' && url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, 'queue.html')));
   }
-  if (req.method === 'GET' && url.pathname === '/cockpit-patch.js') {
+  if (req.method === 'GET' && (url.pathname === '/cockpit-patch.js' || url.pathname === '/cockpit-links.js')) {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(readFileSync(join(import.meta.dirname, 'cockpit-patch.js')));
+    return res.end(readFileSync(join(import.meta.dirname, url.pathname.slice(1))));
   }
   if (req.method === 'GET' && url.pathname === '/art') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -734,7 +763,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     if (pruneOutbox(c.asks.map(i => i.key))) c = cockpit();
     res.setHeader('x-orch-builds', String(builds));
     if (url.searchParams.get('rev') === c.rev) return reply(res, 200, { rev: c.rev, same: true, at: new Date().toISOString() });
-    return reply(res, 200, { ...c, at: new Date().toISOString(), local });
+    return reply(res, 200, { ...c, at: new Date().toISOString(), local: onMac });
   }
   // The talk panel's exchange; ?rev= as for the cockpit.
   if (req.method === 'GET' && url.pathname === '/api/talk') {
@@ -761,7 +790,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     return reply(res, 200, { frameable: await frameable(u) });
   }
   // A custom header forces a CORS preflight this server never grants, so no other site can post here.
-  const forged = () => req.headers['x-orch'] !== 'queue' || (!!req.headers.origin && !okHost(req.headers.origin.replace(/^https?:\/\//, '')));
+  const forged = () => req.headers['x-orch'] !== 'queue' || (!!req.headers.origin && !sameOrigin(req.headers.origin, requestOrigins(host, header(req, 'x-forwarded-host'), header(req, 'x-forwarded-proto'))));
   if (req.method === 'POST' && url.pathname === '/api/topic') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
     let a: { id?: string; op?: string; text?: string };
@@ -960,7 +989,13 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
 }
 
 for (const h of hosts) {
-  const server = createServer((req, res) => void handle(h === LOCAL, req, res).catch(e => reply(res, 500, { error: String(e?.message ?? e) })));
+  const server = createServer((req, res) => {
+    // No other page may frame the cockpit: serve's login comes with every request, so a frame could click its buttons.
+    // The cockpit frames other pages (topic links), never itself.
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('content-security-policy', "frame-ancestors 'none'");
+    void handle(h === LOCAL, req, res).catch(e => reply(res, 500, { error: String(e?.message ?? e) }));
+  });
   // Without localhost the page is useless and the watcher must see it down; a tailnet address that fails is logged and skipped.
   server.on('error', e => {
     console.error(`Error: queue cannot listen on ${h}:${port}: ${e.message}`);
