@@ -3,7 +3,9 @@
 // for Later, Reply opens the reply box as a sheet where Return is a new line. Each test has its own cockpit, holding
 // answers 6 s as the live one does, so what one test answers never shows in another.
 import type { Page } from '@playwright/test';
-import { startCockpit, type Cockpit } from '../fixtures/cockpit-server.ts';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { decision, startCockpit, type Cockpit } from '../fixtures/cockpit-server.ts';
 import { expect, seed, test, touchDrag } from './seed.ts';
 
 let c: Cockpit;
@@ -27,6 +29,9 @@ async function down(page: Page, sel: string) {
     (window as any).__at = { x, y };
     el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y, button: 0 }));
   }, { sel, x, y });
+}
+async function move(page: Page, x: number, y: number) {
+  await page.evaluate(({ x, y }) => (window as any).__pressed.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 7, pointerType: "touch", isPrimary: true, clientX: x, clientY: y })), { x, y });
 }
 async function up(page: Page, upAt?: { x: number; y: number }) {
   await page.evaluate(upAt => {
@@ -169,4 +174,117 @@ test('the dim area closes the sheet', async ({ page }) => {
   await expect(page.locator('#sheetDim')).toBeVisible();
   await page.locator('#sheetDim').tap({ position: { x: 20, y: 40 } });
   await expect(page.locator('.card .reply')).toBeHidden();
+});
+
+// Review round 1.
+const api = async (path: string, body?: object) => {
+  const r = await fetch(`${c.base}${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-orch': 'queue' }, body: JSON.stringify(body) } : {});
+  return r.json();
+};
+const askOf = async (key: string) => (await api('/api/cockpit')).asks.find((a: { key: string }) => a.key === key);
+const openDecision = (id: string, status = 'open') => writeFileSync(join(c.dir, 'decisions', `${id}.md`), decision(id, status, '2026-11-09 11:00').md);
+
+test('an Undo toast takes back only its own answer, never a newer one to the same call', async ({ page }) => {
+  // A longer hold, so the toast is still up after another device answered again and a poll brought that in.
+  c.stop();
+  c = await startCockpit({ seed, holdMs: 20_000 });
+  await page.goto(c.base);
+  await page.locator('.card .opt[data-pick="1"]').tap();
+  await expect(page.locator('#toast .toast.hold')).toContainText('Push now for D-7');
+  // Another device takes it back and answers again.
+  const first = (await askOf('D-7')).sent;
+  expect((await api('/api/cancel', { key: 'D-7', id: first.id })).ok).toBe(true);
+  await api('/api/answer', { key: 'D-7', rev: (await askOf('D-7')).rev, text: 'D-7: option 2 (Wait).' });
+  const second = (await askOf('D-7')).sent;
+  expect(second.id).not.toBe(first.id);
+  await page.waitForTimeout(6_000); // a poll brings the newer answer to the page
+  await page.locator('#toastAct').tap();
+  await expect(page.locator('#toast')).toContainText('Not undone');
+  const now = (await askOf('D-7')).sent;
+  expect(now?.id).toBe(second.id);
+  expect(now?.phase).toBe('held');
+});
+
+test('a press that slides off the button answers nothing, even back on it, held or not', async ({ page }) => {
+  const pick = '.card .opt[data-pick="1"]';
+  const b = await box(page, pick), away = { x: b.x + b.width / 2, y: b.y - 60 };
+  // Quick: down, out, up outside.
+  await down(page, pick); await move(page, away.x, away.y); await up(page, away);
+  // Out and back in before letting go.
+  await down(page, pick); await move(page, away.x, away.y); await move(page, b.x + b.width / 2, b.y + b.height / 2); await up(page);
+  // Held until the words show, then out and back in.
+  await down(page, pick); await expect(page.locator('#peek')).toBeVisible();
+  await move(page, away.x, away.y); await expect(page.locator('#peek')).toBeHidden();
+  await move(page, b.x + b.width / 2, b.y + b.height / 2); await up(page);
+  await page.waitForTimeout(800);
+  await expect(page.locator('#toast .toast.hold')).toHaveCount(0);
+  await expect(page.locator('.done')).toHaveCount(0);
+  await expect(focused(page)).toHaveText('D-7');
+  // A plain press still answers.
+  await press(page, pick, 100);
+  await expect(page.locator('#toast .toast.hold')).toContainText('Push now for D-7');
+});
+
+test('swiping another row to Later leaves the open call and its bar alone', async ({ page }) => {
+  openDecision('D-9');
+  await expect(page.locator('.ask .row[data-focus="D-9"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.ask .row[data-focus="D-9"]').tap();
+  await expect(focused(page)).toHaveText('D-9');
+  await touchDrag(page, '.ask .row[data-focus="D-8"]', -140, 4);
+  await expect(page.locator('.ask .row[data-focus="D-8"]')).toHaveClass(/laterd/);
+  await expect(focused(page)).toHaveText('D-9');
+  await expect(bar(page)).toHaveAttribute('data-key', 'D-9');
+  await page.locator('#toast').evaluate(t => { t.innerHTML = ''; });
+  await page.locator('.card .opt[data-pick="1"]').tap();
+  await expect(page.locator('#toast .toast.hold')).toContainText('Push now for D-9');
+});
+
+test('a double tap on the bar answers one call; the next one\'s bar unlocks after', async ({ page }) => {
+  const b = await box(page, '.card .opt.primary'), x = b.x + b.width / 2, y = b.y + b.height / 2;
+  await page.touchscreen.tap(x, y);
+  await page.waitForTimeout(120);
+  await page.touchscreen.tap(x, y);
+  await expect(page.locator('#toast .toast.hold')).toContainText('As orch says for D-7');
+  await expect(focused(page)).toHaveText('D-8');
+  await page.waitForTimeout(400);
+  await expect(page.locator('.done')).toHaveCount(1);
+  await expect(page.locator('body')).toHaveClass(/barlock/);
+  await expect(page.locator('body')).not.toHaveClass(/barlock/, { timeout: 3_000 });
+  await page.touchscreen.tap(x, y);
+  await expect(page.locator('#toast .toast.hold')).toContainText('As orch says for D-8');
+  await expect(page.locator('.done')).toHaveCount(2);
+});
+
+test('a call that leaves while its reply is typed: the sheet closes, the tab bar and buttons come back, the words stay', async ({ page }) => {
+  await page.locator('.card .replyb').tap();
+  await page.keyboard.type('draft words');
+  await expect(page.locator('#tabbar')).toBeHidden();
+  openDecision('D-7', 'accepted');
+  await expect(page.locator('#toast')).toContainText('D-7 left the queue while you wrote', { timeout: 15_000 });
+  await expect(page.locator('body')).not.toHaveClass(/typing|replying/);
+  await expect(page.locator('#tabbar')).toBeVisible();
+  await expect(bar(page)).toBeVisible();
+  await expect(bar(page)).toHaveAttribute('data-key', 'D-8');
+  // It comes back: the words are in its box.
+  openDecision('D-7');
+  await expect(page.locator('.ask .row[data-focus="D-7"]')).toBeVisible({ timeout: 15_000 });
+  await page.locator('.ask .row[data-focus="D-7"]').tap();
+  await page.locator('.card .replyb').tap();
+  await expect(page.locator('.card [data-say="D-7"]')).toHaveValue('draft words');
+});
+
+test('the room under the call is measured when Calls shows, not on the tab the page loaded on', async ({ page }) => {
+  await page.goto(`${c.base}/#/todos`);
+  await expect(page.locator('#todoInput')).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.locator('#tabbar [data-go="calls"]').tap();
+  const barh = () => page.evaluate(() => [document.body.style.getPropertyValue('--barh'), `${(document.querySelector('.card .opts') as HTMLElement).offsetHeight}px`]);
+  const [set, real] = await barh();
+  expect(set).toBe(real);
+  expect(parseInt(set)).toBeGreaterThan(100);
+  // A resize measures again.
+  await page.evaluate(() => { (document.querySelector('.card .opt.primary') as HTMLElement).style.minHeight = '90px'; dispatchEvent(new Event('resize')); });
+  const [set2, real2] = await barh();
+  expect(set2).toBe(real2);
+  expect(parseInt(set2)).toBeGreaterThan(parseInt(set));
 });

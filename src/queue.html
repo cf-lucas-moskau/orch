@@ -535,6 +535,7 @@ body.phone .card .opts .later, body.phone .card .opts .replyb { min-height: 44px
 body.phone .opt:active, body.phone .row:active { opacity: .7; }
 body.phone .opt.peeking { outline: 2px solid var(--amber); outline-offset: 2px; }
 body.phone.typing:not(.replying) .card .opts { display: none; }
+body.phone.barlock .card .opts button { pointer-events: none; opacity: .45; }
 .sheetdim, .peek { display: none; }
 body.phone.replying .sheetdim { display: block; position: fixed; inset: 0; z-index: 24; background: rgba(0, 0, 0, .55); }
 body.phone .card .reply { display: none; }
@@ -647,7 +648,7 @@ body.phone details.full summary { min-height: 44px; display: flex; align-items: 
 <script type="module">
 import { patchHtml, patchList } from '/cockpit-patch.js?v=__COCKPIT_VERSION__';
 import { linkView } from '/cockpit-links.js?v=__COCKPIT_VERSION__';
-import { LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, badges, pullAction, replyMark, swipeLater, swipeLock, tabOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
+import { BAR_LOCK, LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, badges, pullAction, replyMark, swipeLater, swipeLock, tabOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
 // The server's version of this page (src/queue-run.ts PAGE_VERSION): a poll naming another means the cockpit restarted on new code.
 const PAGE_VERSION = '__COCKPIT_VERSION__';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
@@ -744,7 +745,10 @@ function prune() {
   const keys = new Set(S.data.asks.map(a => a.key));
   for (const k of [...S.later]) if (!keys.has(k)) S.later.delete(k);
   saveLater();
-  for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:') && !k.startsWith('todo:')) delete m[k];
+  // A reply being written when its call left is kept (S.kept): its words come back if the call does.
+  S.kept ??= new Set();
+  if (S.replying && !keys.has(S.replying) && S.drafts[S.replying]?.trim()) S.kept.add(S.replying);
+  for (const m of [S.drafts, S.draftRev, S.pending, S.dismissed]) for (const k of Object.keys(m)) if (!keys.has(k) && !k.startsWith('tell:') && !k.startsWith('todo:') && !((m === S.drafts || m === S.draftRev) && S.kept.has(k))) delete m[k];
   // A topic note or a to-do message that failed gives its words back once.
   for (const [id, t] of Object.entries(S.data.tells ?? {})) if (t.phase === 'failed' && !S.givenBack.has(t.id)) { S.givenBack.add(t.id); giveBack(id, t.words); }
   for (const r of S.data.todos?.open ?? []) if (r.orch?.phase === 'failed' && r.orch.text.startsWith(`To-do ${r.id} (`) && !S.givenBack.has(r.orch.id)) { S.givenBack.add(r.orch.id); giveBack(r.id, r.orch.words, 'todo'); }
@@ -943,7 +947,7 @@ function renderAsks() {
       ${a.links.length || a.docs.length ? `<div class="chips">${linkChips(a.links, a.docs, 'ask:' + a.key)}</div>` : ''}
       ${a.media.length ? `<div class="thumbs">${thumbs(a.media, 'ask:' + a.key)}</div>` : ''}
       ${a.detail ? `<details class="full"><summary>Everything ${a.kind === 'decision' ? 'in ' + esc(a.key) : 'it said'}</summary><pre>${esc(a.detail)}</pre></details>` : ''}
-      <div class="opts" data-n="${a.answers.options.length}">${a.answers.options.map((o, i) => `<button class="opt${i === 0 ? ' primary' : ''}" data-pick="${i}" title="${esc(o.text)}">${esc(o.label)}${i === 0 ? '<kbd>a</kbd>' : ''}</button>`).join('')}
+      <div class="opts" data-key="${esc(a.key)}" data-n="${a.answers.options.length}">${a.answers.options.map((o, i) => `<button class="opt${i === 0 ? ' primary' : ''}" data-pick="${i}" title="${esc(o.text)}">${esc(o.label)}${i === 0 ? '<kbd>a</kbd>' : ''}</button>`).join('')}
         <button class="ghost later" data-later="${esc(a.key)}">Later</button><button class="ghost replyb phone-only" data-reply="${esc(a.key)}">Reply in words</button></div>
       <div class="reply" role="group" aria-label="Reply to ${esc(tag)}">
         <div class="reply-h phone-only"><b>Reply to ${esc(tag)}</b><button class="ghost" data-replyx="1">Close</button></div>
@@ -1005,15 +1009,17 @@ async function answer(a, body, label, rev = a.rev) {
   render(); load(true);
 }
 // Undo while the server still holds it; Back after a refusal or a failure brings the card back.
-async function undo(key) {
+// id: the outbox entry an Undo was made for (the phone's toast); it never cancels a newer answer to the same call.
+async function undo(key, id) {
   const a = S.data.asks.find(x => x.key === key);
+  if (id !== undefined && a?.sent?.id !== id) { toast('Not undone: that answer was already taken back or replaced.'); load(true); return; }
   // The words come back from the server's copy, so the device that undoes gets them even if another one typed them.
   const words = a?.sent?.words;
   if (S.pending[key]?.phase === 'error' || a?.sent?.phase === 'failed') {
     delete S.pending[key]; S.dismissed[key] = true;
     if (a && S.draftRev[key] && S.draftRev[key] !== a.rev) S.draftRev[key] = a.rev;
   } else {
-    try { await post('/api/cancel', { key, id: a?.sent?.id }); if (a) a.sent = undefined; }
+    try { await post('/api/cancel', { key, id: id ?? a?.sent?.id }); if (a) a.sent = undefined; }
     catch (e) { toast(`Not undone: ${e.message}`); load(true); return; }
   }
   if (words && !S.drafts[key]?.trim()) S.drafts[key] = words;
@@ -1023,7 +1029,9 @@ async function undo(key) {
 function later(key) {
   S.later.add(key); saveLater();
   const next = askState().ordered.find(x => x.key !== key && !S.later.has(x.key));
-  S.focus = next?.key ?? key; render();
+  // Only Later on the open call opens the next one; a row swiped to Later leaves the open call, and its bar, alone.
+  if (S.focus === key) S.focus = next?.key ?? key;
+  render();
   // On the phone, where a swipe does it too, Later says so and can be undone.
   if (isPhone()) {
     const a = S.data.asks.find(x => x.key === key);
@@ -1543,7 +1551,8 @@ function holdToast(a, label, until) {
   clearTimeout(S.toastTimer);
   const ms = Math.max(0, until - Date.now());
   $('toast').innerHTML = `<div class="toast hold" role="status"><svg class="ring" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><circle class="arc" cx="12" cy="12" r="10" style="animation-duration:${ms}ms"></circle></svg><span><b>${esc(label)}</b> for ${esc(tagOf(a))} · <span class="nw" data-until="${until}" data-short="1"></span></span><button id="toastAct">Undo</button></div>`;
-  $('toastAct').onclick = () => { $('toast').innerHTML = ''; undo(a.key); };
+  const id = a.sent?.id;
+  $('toastAct').onclick = () => { $('toast').innerHTML = ''; undo(a.key, id); };
   S.toastTimer = setTimeout(() => { $('toast').innerHTML = ''; }, ms);
   tick();
 }
@@ -1911,7 +1920,7 @@ document.addEventListener('click', e => {
   if (b.tagName === 'A') e.preventDefault();
   const d = b.dataset;
   if (d.focus) { S.focus = d.focus; render(); return; }
-  if (d.pick !== undefined) { const a = S.data.asks.find(x => x.key === S.focus); const o = a?.answers.options[+d.pick]; if (o) answer(a, { text: o.text }, o.label); return; }
+  if (d.pick !== undefined) return pick(b);
   if (d.later) return later(d.later);
   if (d.reply) return openReply(d.reply);
   if (d.replyx) return closeReply();
@@ -2026,6 +2035,7 @@ function showTab(tab, { keep = false } = {}) {
   if (tab === 'talk' && from && from !== 'talk') SH.prev = from;
   SH.tab = tab;
   document.body.dataset.tab = tab;
+  measureBar();
   if (location.hash !== `#/${tab}`) history.replaceState(history.state, '', `#/${tab}`);
   for (const b of $('tabbar').querySelectorAll('[data-go]')) {
     if (b.dataset.go === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -2079,10 +2089,22 @@ document.addEventListener('focusout', e => { if (isPhone() && !typable(e.related
 // (CSS), and the page leaves room for it (--barh). Reply opens the call's own reply box as a sheet over the keyboard.
 function callsShell() {
   if (!isPhone()) return;
-  if (S.replying && (S.replying !== S.focus || !document.querySelector('.card .reply'))) closeReply();
+  paintBarLock();
+  if (S.replying && (S.replying !== S.focus || !document.querySelector('.card .reply'))) {
+    const key = S.replying, words = S.drafts[key]?.trim(), gone = !S.data.asks.some(a => a.key === key);
+    closeReply();
+    if (gone && words) toast(`${key} left the queue while you wrote. Your words are kept for it.`, { label: 'Copy', run: () => navigator.clipboard?.writeText(words).catch(() => {}) });
+  }
+  measureBar();
+}
+// The bar's height, for the room the page leaves under the call. Only measured where Calls shows (elsewhere it has
+// none); again on every switch to Calls and every resize.
+function measureBar() {
+  if (!isPhone() || document.body.dataset.tab !== 'calls') return;
   const h = document.querySelector('.card .opts')?.offsetHeight ?? 0;
   if (document.body.style.getPropertyValue('--barh') !== `${h}px`) document.body.style.setProperty('--barh', `${h}px`);
 }
+addEventListener('resize', measureBar);
 function openReply(key) {
   if (key !== S.focus) return;
   S.replying = key;
@@ -2095,6 +2117,8 @@ function closeReply() {
   S.replying = null;
   document.body.classList.remove('replying');
   if (document.activeElement?.dataset?.say !== undefined) document.activeElement.blur();
+  // A box taken out of the page under the keyboard sends no focusout: typing ends here too.
+  if (!typable(document.activeElement)) document.body.classList.remove('typing');
 }
 $('sheetDim').addEventListener('click', closeReply);
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.replying) closeReply(); });
@@ -2103,20 +2127,43 @@ if (window.visualViewport) {
   const kb = () => document.documentElement.style.setProperty('--kb', `${Math.max(0, Math.round(innerHeight - visualViewport.height - visualViewport.offsetTop))}px`);
   visualViewport.addEventListener('resize', kb); visualViewport.addEventListener('scroll', kb);
 }
-// A long press or a swipe already did its thing: the click its release brings on that element is swallowed, no other.
+// A press or a swipe already did its thing: the click its release brings is swallowed, on that element or, for an
+// option, on whichever option now sits under the finger (the next call's, once the answered one left the bar).
 let swallow = null;
-document.addEventListener('click', e => { if (swallow && Date.now() < swallow.until && swallow.el.contains(e.target)) { swallow = null; e.preventDefault(); e.stopImmediatePropagation(); } }, true);
-const swallowClick = el => { swallow = { el, until: Date.now() + 600 }; };
-// Long press on an option: the words orch will get, above the bar. Let go on the button answers, elsewhere cancels.
+document.addEventListener('click', e => {
+  if (!swallow || Date.now() >= swallow.until || !(swallow.el.contains(e.target) || (swallow.sel && e.target.closest?.(swallow.sel)))) return;
+  swallow = null; e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+const swallowClick = (el, sel) => { swallow = { el, sel, until: Date.now() + 600 }; };
+// An option answers the call its bar was drawn for (data-key), never whatever is open by then. On the phone the bar
+// then locks until the server has the answer and BAR_LOCK ms passed, so a double tap never answers the next call too.
+let barUntil = 0;
+const barLocked = () => Date.now() < barUntil || Object.values(S.pending).some(p => p.phase === 'post');
+function paintBarLock() { document.body.classList.toggle('barlock', isPhone() && barLocked()); }
+function pick(b) {
+  if (isPhone() && barLocked()) return;
+  const a = S.data.asks.find(x => x.key === (b.closest('.opts')?.dataset.key ?? S.focus)), o = a?.answers.options[+b.dataset.pick];
+  if (!o) return;
+  if (isPhone()) { barUntil = Date.now() + BAR_LOCK; setTimeout(paintBarLock, BAR_LOCK + 20); }
+  answer(a, { text: o.text }, o.label);
+}
+// On the phone an option answers on its own press: the finger goes down on it and comes up inside it. Moving out, or
+// moving like a scroll before the long press shows, cancels; held LONG_PRESS ms it shows the words orch will get.
 let press = null;
 const hidePeek = () => { $('peek').hidden = true; document.querySelectorAll('.opt.peeking').forEach(b => b.classList.remove('peeking')); };
+const inside = (el, x, y) => { const r = el.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; };
+function cancelPress() {
+  if (!press) return;
+  clearTimeout(press.timer); hidePeek(); swallowClick(press.b, '.card .opt'); press = null;
+}
 document.addEventListener('pointerdown', e => {
   const b = e.target.closest?.('.card .opt[data-pick]');
   if (!b || !isPhone() || e.button > 0) return;
-  const p = press = { b, x: e.clientX, y: e.clientY, long: false };
+  cancelPress();
+  const p = press = { b, id: e.pointerId, x: e.clientX, y: e.clientY, long: false };
   p.timer = setTimeout(() => {
     if (press !== p) return;
-    const a = S.data.asks.find(x => x.key === S.focus), o = a?.answers.options[+b.dataset.pick];
+    const a = S.data.asks.find(x => x.key === b.closest('.opts')?.dataset.key), o = a?.answers.options[+b.dataset.pick];
     if (!o) return;
     p.long = true; b.classList.add('peeking');
     $('peek').innerHTML = `<span>orch gets</span>${esc(o.text)}<small>Let go here to send · slide off to cancel</small>`;
@@ -2124,19 +2171,16 @@ document.addEventListener('pointerdown', e => {
   }, LONG_PRESS);
 });
 document.addEventListener('pointermove', e => {
-  if (!press || press.long) return;
-  if (Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP) { clearTimeout(press.timer); press = null; }
+  if (!press || e.pointerId !== press.id) return;
+  if (!inside(press.b, e.clientX, e.clientY) || (!press.long && Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP)) cancelPress();
 });
 document.addEventListener('pointerup', e => {
-  if (!press) return;
-  const p = press; press = null; clearTimeout(p.timer);
-  if (!p.long) return;
-  hidePeek(); swallowClick(p.b);
-  if (document.elementFromPoint(e.clientX, e.clientY)?.closest('.opt') !== p.b) return;
-  const a = S.data.asks.find(x => x.key === S.focus), o = a?.answers.options[+p.b.dataset.pick];
-  if (o) answer(a, { text: o.text }, o.label);
+  if (!press || e.pointerId !== press.id) return;
+  const p = press; press = null; clearTimeout(p.timer); hidePeek();
+  swallowClick(p.b, '.card .opt');
+  if (p.b.isConnected && inside(p.b, e.clientX, e.clientY)) pick(p.b);
 });
-document.addEventListener('pointercancel', () => { if (press) { clearTimeout(press.timer); press = null; hidePeek(); } });
+document.addEventListener('pointercancel', e => { if (press && e.pointerId === press.id) cancelPress(); });
 // Swipe a call row left for Later; it follows the finger and springs back short of SWIPE_LATER.
 let swipe = null;
 document.addEventListener('touchstart', e => {

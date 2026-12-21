@@ -52,3 +52,6 @@ export const swipeLater = dx => dx <= -SWIPE_LATER;
 // Held this long, an option button shows the words orch will get; let go on it to answer, anywhere else to cancel.
 // Moving the finger more than PRESS_SLOP px first means it was a scroll, not a press.
 export const LONG_PRESS = 450, PRESS_SLOP = 10;
+// After an answer the bar stays locked at least BAR_LOCK ms (and until the server has it), so the second tap of a
+// double tap lands on nothing instead of on the next call's buttons.
+export const BAR_LOCK = 700;

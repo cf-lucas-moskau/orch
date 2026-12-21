@@ -168,6 +168,8 @@ test('orch run records the topic on the worker it starts, and refuses a bare --t
 if [ "$1" = worktree ]; then echo '{"result":{"root_pane":{"pane_id":"w9:p1"},"workspace":{"workspace_id":"w9"},"worktree":{"path":"${dir}/wt"}}}'; exit 0; fi
 echo '{"error":{"code":"stub","message":"stub"}}'
 `, { mode: 0o755 });
+  // A stub df with 100 GB free, so the disk floor never refuses the run, however full this Mac is.
+  writeFileSync(join(bin, 'df'), '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "/dev/disk3s5 482797652 1 104857600 50% /System/Volumes/Data"\n', { mode: 0o755 });
   const env = { ...process.env, ORCH_DIR: orch, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
   spawnSync('/bin/sh', ['-c', 'git init -q -b main && git commit -q --allow-empty -m init'], { cwd: repo, env });
