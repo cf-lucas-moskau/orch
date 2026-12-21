@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addCalls, callsOf, checklist, imageCandidates, isMark, jsonLines, lane, newIndex, parseMark, parseSteps, planOf, pulseOf, SPARK_MS, STALL_MS, type Mark, type ToolCall } from '../src/progress.ts';
+import { addCalls, callsOf, checklist, imageCandidates, isMark, jsonLines, lane, newestCodexCall, newIndex, parseMark, parseSteps, planOf, pulseOf, SPARK_MS, STALL_MS, type Mark, type ToolCall } from '../src/progress.ts';
 import type { Worker } from '../src/dispatch.ts';
 
 const call = (ts: string, tool: string, extra: Partial<ToolCall> = {}): ToolCall => ({ ts, sid: 's1', cwd: '/w/a', tool, target: '', ...extra });
@@ -79,6 +79,21 @@ test('marks from before the worker started belong to an earlier worker of that n
   const marks: Mark[] = [{ ts: '2026-12-17T10:00:00Z', step: '2', text: 'old run', eta: 5 }];
   const l = lane(worker({ steps: ['a', 'b'] }), { calls: [call('2026-12-18T08:05:00Z', 'TodoWrite', { plan: [{ text: 'Read', status: 'in_progress' }] })], marks, images: [], since: started }, started + 600_000);
   assert.deepEqual([l.source, l.step?.text, l.eta], ['plan', 'Read', undefined]);
+});
+
+test('newestCodexCall: the newest Codex call in a worker\'s worktree or below it; Claude calls and other folders do not count', () => {
+  const idx = newIndex();
+  const w = { worktree: '/w/a' };
+  assert.equal(newestCodexCall(idx, w), '', 'no calls');
+  addCalls(idx, [
+    call('2026-12-18T08:01:00Z', 'Bash', { agent: 'codex', cwd: '/w/a' }),
+    call('2026-12-18T08:03:00Z', 'Bash', { agent: 'codex', cwd: '/w/a/sub' }),
+    call('2026-12-18T08:04:00Z', 'Edit', { agent: 'claude', cwd: '/w/a' }),
+    call('2026-12-18T08:05:00Z', 'Bash', { agent: 'codex', cwd: '/w/ab' }),
+  ]);
+  assert.equal(newestCodexCall(idx, w), '2026-12-18T08:03:00Z');
+  addCalls(idx, [call('2026-12-18T08:06:00Z', 'Read', { agent: 'codex', cwd: '/w/a' })]);
+  assert.equal(newestCodexCall(idx, w), '2026-12-18T08:06:00Z', 'moves with the index as calls arrive');
 });
 
 test('the call index finds a worker\'s calls by session and by folder, since it started, and its pulse moves with each call', () => {

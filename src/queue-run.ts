@@ -14,7 +14,7 @@ import type { FeedEvent } from './board.ts';
 import type { Worker } from './dispatch.ts';
 import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
-import { buildQueue, checkAnswer, openedPrs, type Item, type Ledger } from './queue.ts';
+import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
@@ -24,7 +24,7 @@ import { feedTurns, todoThread, type Turn } from './tags.ts';
 import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from './todos-io.ts';
 import { claim, newTopicFrom, parseEntry, parseTarget, talkMessage, talkRows, turns, working, type Entry, type Target } from './talk.ts';
 import { readTail, type Tail } from './transcript-io.ts';
-import { addCalls, callsOf, imageCandidates, inside, isCall, isMark, jsonLines, lane, newIndex, pulseOf, type CallIndex, type Lane, type Mark, type ToolCall } from './progress.ts';
+import { addCalls, callsOf, imageCandidates, inside, isCall, isMark, jsonLines, lane, newestCodexCall, newIndex, pulseOf, type CallIndex, type Lane, type Mark, type ToolCall } from './progress.ts';
 import { entryOf, laneNow, NOW_MS, parseNowConfig, usage as nowUsage, workerId } from './now.ts';
 import { loadCache as loadNow, nowRound } from './now-io.ts';
 import { parseCap } from './dispatch.ts';
@@ -129,6 +129,18 @@ function toolIndex(workers: Worker[]): CallIndex {
     indexed.set(f, { events: evs, n: evs.length });
   }
   return toolIdx;
+}
+// What clears an approved Codex permission prompt (src/queue.ts): herdr's pane states, and each running worker's newest
+// Codex call from the live cards' index. A heartbeat that cannot be read clears nothing and never stops an answer.
+function codexSignals(workers: Worker[], idx?: CallIndex): Pick<Ledger, 'codexCalls' | 'panes'> {
+  const panes = livePanes ? Object.fromEntries(livePanes) : undefined;
+  try {
+    const i = idx ?? toolIndex(workers);
+    return { panes, codexCalls: Object.fromEntries(workers.filter(w => w.status === 'running').map(w => [w.name, newestCodexCall(i, w)])) };
+  } catch (e) {
+    console.error(`heartbeat: ${(e as Error).message}`);
+    return { panes };
+  }
 }
 const startedMs = (w: Worker) => { const t = new Date((w.started ?? '').replace(' ', 'T')).getTime(); return isNaN(t) ? 0 : t; };
 const real = (p: string) => { try { return realpathSync(p); } catch { return null; } };
@@ -246,7 +258,7 @@ function ledger(): Ledger {
   const id = ideas();
   const workers = json<Worker[]>('workers.json', []);
   return {
-    root,
+    root, ...codexSignals(workers),
     decisions: list('decisions').filter(f => /^D-\d+\.md$/.test(f)).map(f => ({ id: f.slice(0, -3), md: read(join('decisions', f)) })),
     workers, feed: feed(workers), ideas: id.ideas, ideaFiles: id.files, log: read('log.md'), prStates,
   };
@@ -283,6 +295,8 @@ function fingerprint(): string {
   // other sessions' calls change nothing.
   const idx = toolIndex(workers), at = Date.now();
   parts.push(JSON.stringify(workers.filter(w => w.status === 'running').map(w => pulseOf(idx, w, at))));
+  // A Codex prompt leaving its hold becomes a call without any file changing.
+  parts.push(JSON.stringify(heldCodexBlocks(workers, ev, at, codexSignals(workers, idx))));
   parts.push(JSON.stringify([...(livePanes ?? [])]), JSON.stringify(prStates), activeOrg ?? '', String(outboxStamp), String(Math.floor(Date.now() / 600_000)));
   return parts.join('|');
 }
