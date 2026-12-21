@@ -11,7 +11,7 @@ export type PlanItem = { text: string; status: PlanStatus };
 // it wrote, rendered or opened). plan: a whole checklist (Claude's TodoWrite, Codex's update_plan). task: one entry of
 // Claude's task list (TaskCreate has a subject, TaskUpdate an id and a status).
 export type ToolCall = {
-  ts: string; sid: string; cwd: string; tool: string; target: string;
+  ts: string; sid: string; cwd: string; tool: string; target: string; agent?: string;
   paths?: string[]; plan?: PlanItem[]; task?: { id?: string; subject?: string; status?: string };
 };
 // What `orch progress <step> "<line>" [--eta 10m]` appends. step: a number or the step's words.
@@ -157,6 +157,17 @@ export function callsOf(idx: CallIndex, w: Pick<Worker, 'sid' | 'worktree'>, sta
   for (const [cwd, cs] of idx.byCwd) if (cwd === w.worktree || inside(cwd, w.worktree)) for (const c of cs) mine.add(c);
   const since = new Date(startedMs).toISOString();
   return [...mine].filter(c => c.ts >= since.slice(0, 19)).sort((a, b) => a.ts.localeCompare(b.ts));
+}
+
+// The newest Codex tool call made in a worker's worktree, or '' (src/queue.ts: it clears an approved permission prompt).
+// Cheap for every poll: each matching bucket is read from its end to its newest Codex call, nothing is copied or sorted.
+export function newestCodexCall(idx: CallIndex, w: Pick<Worker, 'worktree'>): string {
+  let best = '';
+  for (const [cwd, cs] of idx.byCwd) {
+    if (cwd !== w.worktree && !inside(cwd, w.worktree)) continue;
+    for (let i = cs.length - 1; i >= 0; i--) if (cs[i].agent === 'codex') { if (cs[i].ts > best) best = cs[i].ts; break; }
+  }
+  return best;
 }
 
 // What changes a worker's card, cheaply, for the cockpit's fingerprint: how many calls its buckets hold, the newest

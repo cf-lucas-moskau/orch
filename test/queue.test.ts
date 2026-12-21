@@ -103,7 +103,7 @@ test('a Codex permission prompt becomes a call only after 3 minutes open, saying
   assert.deepEqual(due.map(i => i.key), ['worker:cl@2026-11-09T10:00:00Z', 'worker:cx@2026-11-09T10:00:00Z']);
   const cx = due.find(i => i.key.startsWith('worker:cx'))!;
   assert.equal(cx.title, 'cx is blocked: Codex needs your permission: run the town perf comparison?');
-  assert.match(cx.detail, /^Codex needs your permission: run the town perf comparison\?\n\norch was told at \d\d:\d\d and approves Codex prompts itself; this shows because it is still open after 3 minutes\.$/);
+  assert.match(cx.detail, /^Codex needs your permission: run the town perf comparison\?\n\norch answers Codex prompts and was told at \d\d:\d\d; you only see one still open after 3 minutes\.$/);
   assert.equal(due.find(i => i.key.startsWith('worker:cl'))!.detail, 'Claude needs your permission to use Bash');
   assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 3 * 60_000), []);
 });
@@ -122,14 +122,27 @@ test('a Codex prompt is resolved by a later Codex tool call from its worktree; n
   const t0 = Date.parse('2026-11-09T10:00:00Z');
   const workers = [worker('cx', '', { worktree: '/w/cx', kind: 'codex' })];
   const feed = [ev('x', '2026-11-09T10:00:00Z', 'Notification', 'Codex needs your permission: build?', { cwd: '/w/cx', agent: 'codex' })];
-  const call = (ts: string, extra: object = {}) => ({ ts, cwd: '/w/cx', agent: 'codex', ...extra });
-  const keys = (calls: object[]) => buildQueue(ledger({ workers, feed, now: t0 + 30 * 60_000, calls: { cx: calls as never } })).map(i => i.key);
+  const keys = (s: Partial<Ledger>) => buildQueue(ledger({ workers, feed, now: t0 + 30 * 60_000, ...s })).map(i => i.key);
 
-  assert.deepEqual(keys([call('2026-11-09T10:00:41Z')]), [], 'a tool call after the prompt: the reviewer approved it');
-  assert.deepEqual(keys([]), ['worker:cx@2026-11-09T10:00:00Z'], 'nothing after it for 30 minutes: a call');
-  assert.deepEqual(keys([call('2026-11-09T09:59:59Z'), call('2026-11-09T10:00:00Z')]), ['worker:cx@2026-11-09T10:00:00Z'], 'calls before or at the prompt do not count');
-  assert.deepEqual(keys([call('2026-11-09T10:05:00Z', { agent: 'claude' })]), ['worker:cx@2026-11-09T10:00:00Z'], 'only a Codex call counts');
-  assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 60_000, { cx: [call('2026-11-09T10:00:41Z')] }), [], 'a resolved prompt is not held either');
+  assert.deepEqual(keys({ codexCalls: { cx: '2026-11-09T10:00:41Z' } }), [], 'a tool call after the prompt: the reviewer approved it');
+  assert.deepEqual(keys({ codexCalls: { cx: '' } }), ['worker:cx@2026-11-09T10:00:00Z'], 'nothing after it for 30 minutes: a call');
+  assert.deepEqual(keys({ codexCalls: { cx: '2026-11-09T10:00:00Z' } }), ['worker:cx@2026-11-09T10:00:00Z'], 'a call at or before the prompt does not count');
+  assert.deepEqual(keys({}), ['worker:cx@2026-11-09T10:00:00Z'], 'no heartbeat read: nothing clears');
+  assert.deepEqual(heldCodexBlocks(workers, feed, t0 + 60_000, { codexCalls: { cx: '2026-11-09T10:00:41Z' } }), [], 'a resolved prompt is not held either');
+});
+
+test('an approved long-running Codex command never surfaces: herdr shows its pane working, not blocked', () => {
+  const t0 = Date.parse('2026-11-09T10:00:00Z');
+  const workers = [worker('cx', '', { worktree: '/w/cx', kind: 'codex', pane: 'wC:p1' }), worker('cl', 'cl-sid', { pane: 'wL:p1' })];
+  const feed = [ev('x', '2026-11-09T10:00:00Z', 'Notification', 'Codex needs your permission: render the 10-minute atlas?', { cwd: '/w/cx', agent: 'codex' }),
+    ev('cl-sid', '2026-11-09T10:00:00Z', 'Notification', 'Claude needs your permission to use Bash')];
+  // A 10-minute render: no tool call lands until it ends, the pane says working the whole time.
+  const keys = (panes?: Record<string, string>) => buildQueue(ledger({ workers, feed, now: t0 + 10 * 60_000, codexCalls: { cx: '' }, panes })).map(i => i.key);
+  assert.deepEqual(keys({ 'wC:p1': 'working', 'wL:p1': 'working' }), ['worker:cl@2026-11-09T10:00:00Z'], 'approved and running: no call; a Claude block is not touched');
+  assert.deepEqual(keys({ 'wC:p1': 'done', 'wL:p1': 'blocked' }), ['worker:cl@2026-11-09T10:00:00Z'], 'the turn ended: no call');
+  assert.deepEqual(keys({ 'wC:p1': 'blocked', 'wL:p1': 'blocked' }), ['worker:cl@2026-11-09T10:00:00Z', 'worker:cx@2026-11-09T10:00:00Z'], 'still on screen after 3 minutes: a call');
+  assert.deepEqual(keys({ 'wL:p1': 'blocked' }), ['worker:cl@2026-11-09T10:00:00Z', 'worker:cx@2026-11-09T10:00:00Z'], 'pane unknown to herdr: the time rule alone');
+  assert.deepEqual(keys(undefined), ['worker:cl@2026-11-09T10:00:00Z', 'worker:cx@2026-11-09T10:00:00Z'], 'herdr not answered yet: the time rule alone');
 });
 
 test('the server resolves a Codex prompt from the tool heartbeat (feed/tools), the file the live cards read', async t => {
@@ -145,6 +158,23 @@ test('the server resolves a Codex prompt from the tool heartbeat (feed/tools), t
   assert.equal(await cx(), 1, 'open 10 minutes with no tool call after it: a call');
   writeFileSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`), `${JSON.stringify({ ts: iso(now - 9 * 60_000), sid: 'cx-sid', event: 'PostToolUse', cwd: tree, agent: 'codex', tool: 'Bash', target: 'npm run perf' })}\n`);
   assert.equal(await cx(), 0, 'a Codex tool call from its worktree after the prompt resolves it');
+});
+
+test('an unreadable heartbeat clears no Codex prompt and never stops an answer', async t => {
+  const p = await page(t);
+  const now = Date.now(), iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+  const tree = join(p.dir, 'wt-cx'), day = iso(now).slice(0, 10), prompt = iso(now - 10 * 60_000);
+  writeFileSync(join(p.dir, 'workers.json'), JSON.stringify([{ name: 'cx', kind: 'codex', repo: 'game', task: 't', branch: 'orch/cx', worktree: tree, pane: 'w9:p1', status: 'running', started: '2026-01-01 00:00' }]));
+  mkdirSync(join(p.dir, 'feed'));
+  writeFileSync(join(p.dir, 'feed', `${day}.jsonl`), `${JSON.stringify({ ts: prompt, sid: 'cx-sid', event: 'Notification', cwd: tree, agent: 'codex', msg: 'Codex needs your permission: build?' })}\n`);
+  // A directory where the day's heartbeat file should be: every read of it fails.
+  mkdirSync(join(p.dir, 'feed', 'tools', `${day}.jsonl`), { recursive: true });
+  const items = await p.items();
+  assert.deepEqual(items.map(i => i.key).sort(), ['D-7', 'D-8', `worker:cx@${prompt}`], 'nothing cleared, the queue still builds');
+  const d7 = items.find(i => i.key === 'D-7')!;
+  const r = await p.post({ key: 'D-7', rev: d7.rev, text: d7.answers.accept });
+  assert.equal(r.status, 200, 'an unrelated answer still goes through');
+  assert.match(p.prompts(), /^w1:p1 D-7: /);
 });
 
 test('idea asks are open questions keyed by when they were asked; deploys are ideas being put live', () => {
