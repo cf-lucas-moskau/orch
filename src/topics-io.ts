@@ -93,12 +93,12 @@ export async function haikuTitle(root: string, input: TitleInput, ms = 20_000): 
 }
 // Retitle one topic from its own words, line and summary; the old title is kept as `asked` when nothing else is.
 // The new title, or null when the topic stayed as it was.
-export async function retitleTopic(root: string, id: string, now: string, ms?: number): Promise<string | null> {
+export async function retitleTopic(root: string, id: string, now: string, ms?: number, force = false): Promise<string | null> {
   const t = loadTopic(root, id);
-  if (!t) return null;
+  if (!t || (t.titleBy === 'hand' && !force)) return null;
   const title = await haikuTitle(root, { asked: t.asked || t.title, line: t.line, summary: t.summary }, ms);
   if (!title) return null;
-  const next = await changeTopicAsync(root, id, { op: 'retitle', title, was: t.title }, now, 10_000);
+  const next = await changeTopicAsync(root, id, { op: 'retitle', title, from: t.title, force }, now, 10_000);
   return typeof next === 'string' ? null : next.title;
 }
 
@@ -140,7 +140,7 @@ export function attachTopic(root: string, w: { names: string[]; repo: string; ta
 }
 
 const USAGE = `usage: orch topic new <id> "<what it is about>" [--match name,repo,...]   (titled by Haiku)
-       orch topic retitle --all | <id>
+       orch topic retitle --all [--force] | <id>
        orch topic move <id> <new|plan|build|check|you|shipped> [--who you]
        orch topic note <id> "<text>" [--who you|orch|<worker>] [--at "YYYY-MM-DD HH:MM"] [--ref <url|path>]
        orch topic link <id> "<label>" <url|path>
@@ -167,8 +167,10 @@ export async function topic(root: string, [sub, id, ...args]: string[], io: { lo
     return;
   }
   if (sub === 'retitle' && id === '--all') {
+    const force = args.includes('--force');
     for (const t of loadTopics(root).filter(x => !x.closed).sort((a, b) => a.id.localeCompare(b.id))) {
-      const title = await retitleTopic(root, t.id, io.now);
+      if (t.titleBy === 'hand' && !force) { console.log(`${t.id.padEnd(16)} kept (set by hand): ${t.title}`); continue; }
+      const title = await retitleTopic(root, t.id, io.now, undefined, force);
       console.log(`${t.id.padEnd(16)} ${title ? `${t.title} -> ${title}` : `unchanged: ${t.title}`}`);
     }
     return;
@@ -177,7 +179,7 @@ export async function topic(root: string, [sub, id, ...args]: string[], io: { lo
   const { rest, got } = flags(args, ['who', 'at', 'ref', 'match']);
   const text = rest.join(' ');
   if (sub === 'retitle') {
-    const title = await retitleTopic(root, id, io.now);
+    const title = await retitleTopic(root, id, io.now, undefined, true);
     return console.log(title ? `${id}: ${title}` : `${id}: unchanged (no topic, or no title from the model)`);
   }
   const titled = sub === 'new' && text ? await haikuTitle(root, { asked: text }) : null;

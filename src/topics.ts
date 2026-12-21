@@ -24,6 +24,8 @@ export type Topic = {
   auto?: true;
   // Lucas's own words (or the task) the topic was opened from, kept when title is rewritten as a ticket title.
   asked?: string;
+  // Set when a person wrote the title (`topic set title`): the model's retitle --all leaves it alone.
+  titleBy?: 'hand';
 };
 
 export const validTopicId = (id: string) => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -43,6 +45,7 @@ export function parseTopic(raw: string): Topic | null {
       ...(Array.isArray(t.match) && t.match.length ? { match: t.match.map(String) } : {}),
       ...(t.auto === true ? { auto: true as const } : {}),
       ...(typeof t.asked === 'string' && t.asked ? { asked: t.asked } : {}),
+      ...(t.titleBy === 'hand' ? { titleBy: 'hand' as const } : {}),
     };
   } catch { return null; }
 }
@@ -51,7 +54,7 @@ export const renderTopic = (t: Topic) => `${JSON.stringify(t, null, 2)}\n`;
 // The CLI's changes, each a new topic or the reason it can't be made.
 export type Op =
   | { op: 'new'; id: string; title: string; match?: string[]; auto?: boolean; asked?: string }
-  | { op: 'retitle'; title: string; was?: string }
+  | { op: 'retitle'; title: string; from: string; force?: boolean }
   | { op: 'move'; stage: string; who?: string }
   | { op: 'note'; text: string; who?: string; at?: string; ref?: string }
   | { op: 'link'; label: string; url: string }
@@ -81,10 +84,15 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
     }
     case 'set':
       if (!['title', 'line', 'summary'].includes(o.field)) return `${o.field}: set title, line or summary`;
-      return { ...t, [o.field]: o.text.trim() };
-    case 'retitle':
+      return { ...t, [o.field]: o.text.trim(), ...(o.field === 'title' ? { titleBy: 'hand' as const } : {}) };
+    case 'retitle': {
       if (!o.title.trim()) return 'a topic needs a title';
-      return { ...t, title: o.title.trim(), ...(t.asked || !o.was?.trim() ? {} : { asked: o.was.trim() }) };
+      // The model answers seconds after it read the topic: a title written meanwhile, or by hand, is not overwritten.
+      if (t.title !== o.from) return 'the title changed meanwhile';
+      if (t.titleBy === 'hand' && !o.force) return 'the title was set by hand';
+      const { titleBy: _, ...rest } = t;
+      return { ...rest, title: o.title.trim(), ...(t.asked || !o.from.trim() ? {} : { asked: o.from.trim() }) };
+    }
     case 'match':
       return { ...t, match: [...new Set([...(t.match ?? []), ...o.names.filter(Boolean)])] };
     case 'close':
@@ -370,6 +378,11 @@ export const titlePrompt = (i: TitleInput) =>
   [`Lucas's words: ${cleanTitle(i.asked, 400)}`, i.line?.trim() && `Current state: ${cleanTitle(i.line, 200)}`, i.summary?.trim() && `Summary: ${cleanTitle(i.summary, 400)}`, 'Title:'].filter(Boolean).join('\n');
 // The model's reply as a title, or null when it is not one (empty, more than 6 words, a single word, too long).
 export function cleanModelTitle(raw: string): string | null {
+  // An Ollama reply comes as JSON ({"title": "..."}): take the title; any other JSON or brackets is no title.
+  if (/^\s*[{[]/.test(raw)) {
+    try { const o = JSON.parse(raw); raw = o && typeof o === 'object' && !Array.isArray(o) && typeof o.title === 'string' ? o.title : ''; } catch { return null; }
+  }
+  if (/[{}[\]]/.test(raw)) return null;
   const line = raw.split('\n').map(l => l.trim()).find(Boolean) ?? '';
   const t = cleanTitle(line.replace(/^(title|titel)\s*:\s*/i, '').replace(/^[\s"'`*#_“”‘’„«»]+|[\s"'`*_“”‘’„«»]+$/g, '').replace(/[\s.!?:;,\u2013\u2014-]+$/u, ''), 200);
   const words = t.split(' ').filter(Boolean).length;
