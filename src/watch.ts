@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import type { FeedEvent } from './board.ts';
 import { classify, feedLine, screenTail, workerFor, workerIn } from './triage.ts';
 import { due, finishKey, step as stepFinish, type Finishes } from './finish.ts';
-import { follow as followWorker, herdrFollowed, type Followed, type HerdrReply } from './herdr-watch.ts';
+import { follow as followWorker, herdrFollowed, holdLine, sweepHeld, type ReviewGate, type Followed, type HerdrReply } from './herdr-watch.ts';
 import { loadConfig, loadIdeas, openDecisions } from './ideas-io.ts';
 import { bridgeShouldStart, pendingLines } from './ideas.ts';
 import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type LeadPane } from './lead.ts';
@@ -68,7 +68,35 @@ const up = (name: string) => leadUp(readBeat(root, name), record(name), Date.now
 const workerRepo = (name: string) => json('workers.json', []).find((w: any) => w.status === 'running' && w.name === name)?.repo;
 // orch's watcher makes every line, a lead's included, and never drops one: a line of a lead that is up goes to that
 // lead's inbox, which only its watcher prints. A lead's watcher prints only its own lines.
+// Codex auto-review holds (src/herdr-watch.ts), kept in review-hold.json so a watcher re-arm keeps them.
+const reviews: ReviewGate = new Map(Object.entries(json('review-hold.json', {})));
+const saveReviews = () => writeFileSync(join(root, 'review-hold.json'), JSON.stringify(Object.fromEntries(reviews), null, 2) + '\n');
+// Async herdr call with a timeout; null when it fails or hangs.
+function herdrText(args: string[]): Promise<string | null> {
+  return new Promise(resolve => {
+    const c = spawn('herdr', args);
+    let out = '';
+    const kill = setTimeout(() => { c.kill(); resolve(null); }, 10_000);
+    c.stdout.on('data', d => { out += d; });
+    c.on('error', () => { clearTimeout(kill); resolve(null); });
+    c.on('close', code => { clearTimeout(kill); resolve(code === 0 ? out : null); });
+  });
+}
+async function paneNow(pane: string) {
+  const r = await herdrText(['agent', 'get', pane]);
+  return r === null ? 'failed' as const : /"agent_status":"blocked"/.test(r) ? 'blocked' as const : 'unblocked' as const;
+}
+const sweepReviews = () => sweepHeld(reviews, Date.now(), paneNow, l => emit(l)).finally(saveReviews);
+// A BLOCKED worker line goes through the hold; every other line, and a line without a pane, is said at once.
 function say(line: string) {
+  const pane = me ? undefined : /^BLOCKED worker \S+ \[([^\]]+)\]/.exec(line)?.[1];
+  if (!pane || pane === '?') return emit(line);
+  void herdrText(['agent', 'read', pane, '--source', 'visible']).then(screen => {
+    if (!holdLine(reviews, pane, line, screen, Date.now())) emit(line);
+    saveReviews();
+  });
+}
+function emit(line: string) {
   if (!me && line.startsWith('DONE worker ')) saveCapacity(noteDone(capacity(), line, Date.now()));
   const owner = ownerOf(line, workerRepo);
   if (shows(owner, me, up)) return console.log(line);
@@ -303,6 +331,8 @@ function startOrchSide() {
   setInterval(() => { try { checkLeads(); } catch (e) { inboxError(e); } }, Number(process.env.ORCH_LEAD_CHECK_MS ?? 60_000));
   syncFollowers();
   setInterval(syncFollowers, 30_000);
+  void sweepReviews();
+  setInterval(() => void sweepReviews(), 30_000);
   sayStalls(startStalls);
   setInterval(() => sayStalls(tickStalls(stalls, Date.now())), Number(process.env.ORCH_STALL_CHECK_MS ?? 60_000));
   sayNowFlags();

@@ -388,6 +388,25 @@ test('inputDraft ignores dim suggestions and grey prompt, keeps typed text', () 
   assert.equal(inputDraft('no prompt here'), null);
 });
 
+// A live Codex worker's last lines (herdr agent read --ansi): prompt box, status line, hint line, no ─ rule.
+test('inputDraft reads Codex panes: placeholder and empty are empty, the status line is not a draft', () => {
+  const pane = readFileSync(join(import.meta.dirname, 'fixtures/codex/pane-empty.ansi'), 'utf8');
+  const plain = pane.replace(/\x1b\[[0-9;]*m/g, '');
+  assert.match(plain, /GPT-6\.3-Astra default · ~\/\.herdr\/worktrees\/evrloot-next\/orch-items3d-citizen/);
+  assert.equal(inputDraft(pane), '');
+  assert.equal(inputDraft(plain), '', 'the placeholder is empty even without colour');
+  assert.equal(canSteer({ agent_status: 'working', focused: false } as any, inputDraft(pane) ?? ''), null);
+});
+
+test('inputDraft reads only what follows the Codex prompt, multi-line too', () => {
+  const pane = readFileSync(join(import.meta.dirname, 'fixtures/codex/pane-empty.ansi'), 'utf8');
+  const typed = pane.replace(/\x1b\[2m(\x1b\[48;2;57;57;57m)?Ask Codex to do anything/, 'fix the flaky test');
+  assert.notEqual(typed, pane);
+  assert.equal(inputDraft(typed.replace('\x1b[2m', '')), 'fix the flaky test');
+  const two = typed.replace('fix the flaky test', 'first line\n  second line').replace('\x1b[2m', '');
+  assert.equal(inputDraft(two), 'first line second line');
+});
+
 test('inputDraft keeps truecolor typed text, reads multi-line drafts, ignores menus above', () => {
   const E = '\x1b';
   assert.equal(inputDraft(`\u276f ${E}[38;2;220;120;80mcoloured words${E}[0m`), 'coloured words');

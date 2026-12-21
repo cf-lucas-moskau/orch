@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, herdrFollowed, settleKey, type Followed, type HerdrReply } from '../src/herdr-watch.ts';
+import { follow, herdrFollowed, holdLine, settleKey, sweepHeld, type ReviewGate, type Followed, type HerdrReply } from '../src/herdr-watch.ts';
 
 type Step = { call: 'get' | 'wait'; until?: string[]; reply: HerdrReply };
 const agent = (agent_status: string, seq: number, completion_seq?: number): HerdrReply =>
@@ -63,6 +63,52 @@ test('a block, answered, then a finish: two reports', async () => {
     get(agent('blocked', 12)), untilWorking(agent('working', 13)), settled(agent('done', 14, 14)),
   ]);
   assert.deepEqual(r.emits, ['blocked blocked', 'done done']);
+});
+
+const REV = '• Reviewing approval request (12s • esc to interrupt)\n› Ask Codex to do anything';
+const L = 'BLOCKED worker cx [p1] -: x';
+
+test('a BLOCKED line in Codex auto-review is held, anything else is said at once', () => {
+  const gate: ReviewGate = new Map();
+  assert.equal(holdLine(gate, 'p1', L, REV, 0), true);
+  assert.equal(holdLine(gate, 'p1', 'BLOCKED again', REV, 50_000), true);
+  assert.deepEqual(gate.get('p1'), { since: 0, line: L, said: false }, 'one entry per review, the first line');
+  assert.equal(holdLine(gate, 'p1', 'BLOCKED dialog', 'Allow command? 1. Yes', 60_000), false, 'a real dialog says now');
+  assert.equal(gate.size, 0);
+  assert.equal(holdLine(gate, 'p2', L, 'Do you want to proceed? ❯ 1. Yes', 0), false, 'a Claude dialog is unchanged');
+  assert.equal(holdLine(gate, 'p1', L, null, 0), false, 'an unreadable pane says the line (fail loud)');
+});
+
+test('the sweep says a held line once after the grace, and a re-arm keeps the hold', async () => {
+  const said: string[] = [];
+  const blocked = async () => 'blocked' as const;
+  const gate: ReviewGate = new Map([['p1', { since: 0, line: L, said: false }]]);
+  await sweepHeld(gate, 180_000, blocked, l => said.push(l));
+  assert.deepEqual(said, [], 'not before the grace is over');
+  const reloaded: ReviewGate = new Map(Object.entries(JSON.parse(JSON.stringify(Object.fromEntries(gate)))));
+  await sweepHeld(reloaded, 181_000, blocked, l => said.push(l));
+  await sweepHeld(reloaded, 400_000, blocked, l => said.push(l));
+  assert.deepEqual(said, [L], 'said once, though the sweep runs again');
+});
+
+test('a review that ends during the hold says one line, not two', async () => {
+  const said: string[] = [];
+  const gate: ReviewGate = new Map();
+  holdLine(gate, 'p1', L, REV, 0);
+  await sweepHeld(gate, 200_000, async () => {
+    holdLine(gate, 'p1', 'BLOCKED real dialog', 'Allow? 1. Yes', 200_001);
+    said.push('BLOCKED real dialog');
+    return 'blocked';
+  }, l => said.push(l));
+  assert.deepEqual(said, ['BLOCKED real dialog']);
+});
+
+test('a pane that is no longer blocked drops its held line; a failed check says it', async () => {
+  const said: string[] = [];
+  const gate: ReviewGate = new Map([['p1', { since: 0, line: L, said: false }], ['p2', { since: 0, line: 'BLOCKED p2', said: false }]]);
+  await sweepHeld(gate, 200_000, async p => p === 'p1' ? 'unblocked' : 'failed', l => said.push(l));
+  assert.deepEqual(said, ['BLOCKED p2']);
+  assert.deepEqual([...gate.keys()], ['p2']);
 });
 
 test('herdr follows only prompted workers without a session id or hook events', () => {
