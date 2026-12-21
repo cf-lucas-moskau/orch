@@ -42,3 +42,21 @@ test('a Talk opened on desktop stays a docked panel and takes the focus', async 
   expect(await page.evaluate(() => document.activeElement?.id)).toBe('tkInput');
   expect(new URL(page.url()).hash).toBe('');
 });
+
+test('a to-do on desktop is the row it was: grip and × shown, a click unfolds it in place, no page', async ({ page, cockpit }) => {
+  await page.goto(cockpit.base);
+  const r = page.locator('#todos .todo[data-key="T-1"]');
+  await expect(r).toBeVisible();
+  await expect(r.locator('.tgrip')).toBeVisible();
+  await expect(page.locator('#todoInput')).toHaveAttribute('placeholder', 'Write it down, Enter adds');
+  await expect(r.locator('.x')).toBeVisible();
+  await r.locator('.tt').click();
+  await expect(r).toHaveClass(/open/);
+  await expect(r).not.toHaveClass(/page/);
+  await expect(r.locator('.tfold')).toContainText('Alex asked on 17.12.');
+  await expect(page.locator('#todos .todo')).toHaveCount(3);
+  await expect(page.locator('#todoBack')).toBeHidden();
+  expect(new URL(page.url()).hash).toBe('');
+  await r.locator('.tt').click();
+  await expect(r).not.toHaveClass(/open/);
+});

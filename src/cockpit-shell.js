@@ -9,6 +9,12 @@ export function tabOf(hash) {
   const t = String(hash ?? '').replace(/^#\/?/, '').split('/')[0];
   return TABS.includes(t) ? t : 'calls';
 }
+// A view pushed on a tab: '#/todos/T-12' is the to-do page of T-12 (its own history entry, so iOS's edge swipe goes
+// back to the list). Only a well-formed id counts.
+export function viewOf(hash) {
+  const tab = tabOf(hash), m = String(hash ?? '').match(/^#\/todos\/(T-\d{1,6})$/);
+  return { tab, id: tab === 'todos' && m ? m[1] : null };
+}
 
 // The newest orch reply as Talk last showed it: its row key and its text. A reply keeps its key while orch's turn goes
 // on and its text grows, so a reply read half-written is unread again once it says more.
@@ -55,3 +61,12 @@ export const LONG_PRESS = 450, PRESS_SLOP = 10;
 // After an answer the bar stays locked at least BAR_LOCK ms (and until the server has it), so the second tap of a
 // double tap lands on nothing instead of on the next call's buttons.
 export const BAR_LOCK = 700;
+
+// To-dos on the phone. Held TODO_HOLD ms without moving, a row lifts to be dragged. Swiped sideways it shows its
+// action at once (right done, left drop) and does it only when let go past todoSwipeAt of the row's width.
+export const TODO_HOLD = 350;
+export const todoSwipeAt = width => Math.max(96, Math.round(width * 0.4));
+export function todoSwipe(dx, width) {
+  const at = todoSwipeAt(width);
+  return dx >= at ? 'done' : dx <= -at ? 'drop' : null;
+}
