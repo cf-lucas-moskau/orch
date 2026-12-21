@@ -535,6 +535,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
 <div id="tip" role="tooltip" hidden></div>
 <script type="module">
 import { patchHtml, patchList } from '/cockpit-patch.js';
+import { linkView } from '/cockpit-links.js';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1307,9 +1308,11 @@ async function paintPanel() {
   // A link: GitHub PRs and other sites as a link; a live page (test env) inline when it lets itself be framed.
   const pr = p.url.match(/github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/);
   const plain = why => shell(p.label || p.url, p.url, `<div class="ext">${pr ? `<span style="font-size:17px;color:var(--ink)">${esc(pr[1])} #${esc(pr[2])}</span>` : ''}<span class="u">${esc(p.url)}</span>${why ? `<span class="dim">${esc(why)}</span>` : ''}<a class="btn" href="${esc(p.url)}" target="_blank" rel="noreferrer">Open ${pr ? 'the PR' : 'it'}</a></div>`);
-  if (pr || !/^https?:/.test(p.url)) return plain(pr ? 'GitHub pages cannot be shown inside another page.' : '');
-  const loopback = /^https?:\/\/(localhost|127\.)/.test(p.url);
-  if (loopback && !S.data.local) return plain('This runs on the Mac itself; open it there.');
+  const view = linkView(p.url, { https: location.protocol === 'https:', local: !!S.data.local });
+  if (view === 'pr') return plain('GitHub pages cannot be shown inside another page.');
+  if (view === 'plain') return plain('');
+  if (view === 'loopback') return plain('This runs on the Mac itself; open it there.');
+  if (view === 'insecure') return plain('This page is plain http and the cockpit is on https here, so it opens in its own tab.');
   shell(p.label || p.url, p.url, '<span class="dim" style="display:block;padding:20px 22px">Checking whether it can be shown here…</span>', true);
   try {
     const r = await fetch(`/api/frame?u=${encodeURIComponent(p.url)}`);

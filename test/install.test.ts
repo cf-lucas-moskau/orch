@@ -53,8 +53,21 @@ function worker() {
     await waited;
     return answered;
   };
-  return { run, cached, deleted, offline: () => { network = async () => { throw new TypeError('Load failed'); }; } };
+  return { run, cached, deleted, offline: () => { network = async () => { throw new TypeError('Load failed'); }; },
+    answers: (status: number) => { network = async () => ({ status }); }, uncached: () => { caches.match = async () => undefined as never; } };
 }
+
+test('the service worker shows the offline page when serve answers for a cockpit that is down (502, 503, 504)', async () => {
+  const w = worker();
+  await w.run('install');
+  const load = () => w.run('fetch', { request: { mode: 'navigate', url: '/' } });
+  for (const status of [502, 503, 504]) { w.answers(status); assert.equal(await load(), 'cached /offline.html', String(status)); }
+  for (const status of [200, 401, 404, 500]) { w.answers(status); assert.deepEqual(await load(), { status }, `${status} is the cockpit's own answer`); }
+  w.answers(503);
+  assert.equal(await w.run('fetch', { request: { mode: 'cors', url: '/api/cockpit' } }), undefined, 'an API call still goes past the worker');
+  w.uncached();
+  assert.deepEqual(await load(), { status: 503 }, 'before the offline page is cached, serve\'s own answer stands');
+});
 
 test('the service worker caches only the offline page and answers only page loads, from the network first', async () => {
   const w = worker();

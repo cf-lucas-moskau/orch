@@ -337,7 +337,8 @@ test('the watcher starts the queue page when its port is down, and it outlives t
 
 // A server on an orch folder of its own, with a fake herdr that records what orch would be sent.
 // holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
-// tailscale: what the fake `tailscale status --json` prints; without it the fake fails, as on a Mac without Tailscale.
+// tailscale: what the fake `tailscale status --json` prints; without it the fake prints <dir>/tailscale.json once a
+// test writes it, and fails until then, as on a Mac whose Tailscale is not up.
 async function page(t: { after: (fn: () => void) => void }, holdMs = 0, env: Record<string, string> = {}, tailscale?: object) {
   const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
   const bin = join(dir, 'bin');
@@ -356,7 +357,7 @@ case "$1 $2" in
 esac
 `);
   writeFileSync(join(bin, 'gh'), '#!/bin/bash\necho OPEN\n');
-  writeFileSync(join(bin, 'tailscale'), tailscale ? `#!/bin/bash\ncat <<'JSON'\n${JSON.stringify(tailscale)}\nJSON\n` : '#!/bin/bash\nexit 1\n');
+  writeFileSync(join(bin, 'tailscale'), tailscale ? `#!/bin/bash\ncat <<'JSON'\n${JSON.stringify(tailscale)}\nJSON\n` : `#!/bin/bash\n[ -f "${dir}/tailscale.json" ] && exec cat "${dir}/tailscale.json"\nexit 1\n`);
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
@@ -377,12 +378,12 @@ esac
 }
 
 // A request with any Host and headers (fetch may not set Host), as tailscale serve sends them to the 127.0.0.1 listener.
-function raw(port: number, path: string, headers: Record<string, string>, method = 'GET', body = ''): Promise<{ status: number; type: string; body: Buffer }> {
+function raw(port: number, path: string, headers: Record<string, string>, method = 'GET', body = ''): Promise<{ status: number; type: string; body: Buffer; headers: Record<string, unknown> }> {
   return new Promise((res, rej) => {
     const r = request({ host: '127.0.0.1', port, path, method, headers: { ...headers, ...(body ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : {}) } }, m => {
       const parts: Buffer[] = [];
       m.on('data', c => parts.push(c));
-      m.on('end', () => res({ status: m.statusCode ?? 0, type: String(m.headers['content-type'] ?? ''), body: Buffer.concat(parts) }));
+      m.on('end', () => res({ status: m.statusCode ?? 0, type: String(m.headers['content-type'] ?? ''), body: Buffer.concat(parts), headers: m.headers }));
     });
     r.on('error', rej);
     r.end(body);
@@ -447,6 +448,28 @@ test('behind tailscale serve: the owner\'s login opens the cockpit and answers; 
   assert.equal(ok.status, 200, `the page's own https origin may answer: ${ok.body}`);
   assert.match(p.prompts(), /^w1:p1 D-7: /);
   assert.equal(JSON.parse(await (await fetch(`${p.base}/api/cockpit`)).text()).local, true, 'a browser on this Mac is still local');
+});
+
+test('no other page may frame the cockpit: every response says so, refusals included', async t => {
+  const ts = { Self: { DNSName: 'mac.tail0.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'lucas@example.com' } } };
+  const p = await page(t, 0, {}, ts);
+  const served = { host: 'mac.tail0.ts.net:8443', 'x-forwarded-for': '100.101.102.103', 'tailscale-user-login': 'lucas@example.com' };
+  const answers = [
+    await raw(p.port, '/', served), await raw(p.port, '/api/cockpit', served), await raw(p.port, '/manifest.webmanifest', served),
+    await raw(p.port, '/offline.html', {}), await raw(p.port, '/nothing-here', served),
+    await raw(p.port, '/', { ...served, 'tailscale-user-login': 'mallory@example.com' }), await raw(p.port, '/', { host: 'evil.example' }),
+  ];
+  assert.deepEqual(answers.map(a => a.status), [200, 200, 200, 200, 404, 401, 421]);
+  for (const [i, a] of answers.entries()) assert.deepEqual([a.headers['x-frame-options'], a.headers['content-security-policy']], ['DENY', "frame-ancestors 'none'"], `response ${i} (${a.status})`);
+});
+
+test('a cockpit started before Tailscale was up reads the tailnet name again when the phone\'s request misses', async t => {
+  const p = await page(t, 0, { ORCH_TAILSCALE_TTL_MS: '0' });
+  const served = { host: 'mac.tail0.ts.net:8443', 'x-forwarded-for': '100.101.102.103', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'mac.tail0.ts.net:8443', 'tailscale-user-login': 'lucas@example.com' };
+  assert.equal((await raw(p.port, '/', served)).status, 421, 'Tailscale still down: the name is unknown');
+  writeFileSync(join(p.dir, 'tailscale.json'), JSON.stringify({ Self: { DNSName: 'mac.tail0.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'lucas@example.com' } } }));
+  assert.equal((await raw(p.port, '/', served)).status, 200, 'Tailscale up: the next request reads it and passes');
+  assert.equal((await raw(p.port, '/', { ...served, 'tailscale-user-login': 'mallory@example.com' })).status, 401, 'and the owner check holds');
 });
 
 test('the talk panel: orch\'s exchange from its transcript, Just talk and a new topic sent through steer, a screenshot by its path', async t => {

@@ -252,12 +252,28 @@ export function access(a: AccessInput): Access {
   return (!!a.owner && a.login === a.owner) || a.cookie ? 'ok' : 'auth';
 }
 
-// A POST's Origin must be the page's own: one of the hosts this request was made to (its Host, or what serve says
-// it forwarded), or a host the cockpit serves on its own port. Default ports are left out on both sides.
-export function sameOrigin(origin: string, own: string[], ok: (host: string) => boolean): boolean {
-  const norm = (h: string) => h.toLowerCase().replace(/:(443|80)$/, '');
-  const h = origin.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-  return ok(h) || own.filter(Boolean).some(o => norm(o) === norm(h));
+// This Mac's tailnet name and the login of the tailnet user it belongs to, from `tailscale status --json`; login
+// overrides the owner (ORCH_COCKPIT_LOGIN). Output that does not parse (Tailscale not up yet) gives empty strings.
+export function tailscaleSelf(statusJson: string, login?: string): { magicDns: string; owner: string } {
+  try {
+    const s = JSON.parse(statusJson);
+    return { magicDns: String(s.Self?.DNSName ?? '').replace(/\.$/, ''), owner: login ?? String(s.User?.[s.Self?.UserID]?.LoginName ?? '') };
+  } catch { return { magicDns: '', owner: login ?? '' }; }
+}
+
+// A POST's Origin must be exactly the page's own: scheme, host and port of one of the origins this request was made
+// to (http://<Host> on a listener, <X-Forwarded-Proto>://<X-Forwarded-Host> through serve). A default port written
+// out or left off is the same origin; anything else, or an Origin that does not parse, is not.
+export function sameOrigin(origin: string, own: string[]): boolean {
+  const parse = (u: string) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && x.host ? x.origin : null; } catch { return null; } };
+  const o = parse(origin);
+  return !!o && own.some(u => parse(u) === o);
+}
+
+// The origins a request was made to, for sameOrigin: the listener's own (always plain http), and what serve says the
+// browser asked for when it forwarded the request.
+export function requestOrigins(host: string, forwardedHost?: string, forwardedProto?: string): string[] {
+  return [host ? `http://${host}` : '', forwardedHost ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}` : ''].filter(Boolean);
 }
 
 // The web app manifest: a home-screen install opens standalone, without browser bars, on the calls (docs/cockpit.md).

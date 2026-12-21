@@ -12,7 +12,12 @@ self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
+// tailscale serve answers 502 (or 503, 504) itself when the cockpit is down: for a page load that is the Mac not
+// answering too.
+const PROXY_DOWN = new Set([502, 503, 504]);
 self.addEventListener('fetch', e => {
   if (e.request.mode !== 'navigate') return;
-  e.respondWith(fetch(e.request).catch(() => caches.match('/offline.html')));
+  // Until the offline page is cached, the browser's own answer stands.
+  const offline = (fallback) => caches.match('/offline.html').then(c => c ?? fallback());
+  e.respondWith(fetch(e.request).then(r => PROXY_DOWN.has(r.status) ? offline(() => r) : r, () => offline(() => Response.error())));
 });

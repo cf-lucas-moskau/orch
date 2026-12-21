@@ -16,7 +16,7 @@ import type { Idea } from './ideas.ts';
 import { artProgress, BODIES, type Targets } from './art.ts';
 import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Ledger } from './queue.ts';
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
-import { access, cockpitRev, inFolder, localStamp, manifest, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, sameOrigin, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
+import { access, cockpitRev, inFolder, localStamp, manifest, tailnetLookup, tailscaleSelf, probeAllowed, quietEvents, requestOrigins, routineResult, routineRows, sameOrigin, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { iconPng, ICONS } from './icons.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
 import { changeTopicAsync, loadTopics } from './topics-io.ts';
@@ -618,19 +618,19 @@ function tailnetIps(): string[] {
 const LOCAL = '127.0.0.1';
 const hosts = [LOCAL, ...tailnetIps()];
 // This Mac's tailnet name, and the login of the tailnet user it belongs to: the one whose devices `tailscale serve`
-// lets in (ORCH_COCKPIT_LOGIN overrides it).
-const { magicDns, owner } = (() => {
-  const r = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 });
-  try {
-    const s = JSON.parse(r.stdout);
-    return { magicDns: String(s.Self?.DNSName ?? '').replace(/\.$/, ''), owner: process.env.ORCH_COCKPIT_LOGIN ?? String(s.User?.[s.Self?.UserID]?.LoginName ?? '') };
-  } catch { return { magicDns: '', owner: process.env.ORCH_COCKPIT_LOGIN ?? '' }; }
-})();
-// A Host header we serve; anything else is a rebinding attempt or a stray proxy.
-const okHost = (h = '') => {
-  const name = h.replace(/:\d+$/, '');
-  return h.endsWith(`:${port}`) && (hosts.includes(name) || name === 'localhost' || (!!magicDns && (name === magicDns || name === magicDns.split('.')[0])));
-};
+// lets in (ORCH_COCKPIT_LOGIN overrides it). Read at start; a request refused for its host or its identity reads it
+// again, at most every ORCH_TAILSCALE_TTL_MS, so a cockpit started before Tailscale was up still lets the phone in.
+let { magicDns, owner } = tailscaleSelf(spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 5000 }).stdout ?? '', process.env.ORCH_COCKPIT_LOGIN);
+const TAILSCALE_TTL = Number(process.env.ORCH_TAILSCALE_TTL_MS ?? 10_000);
+let tailscaleAt = Date.now();
+async function rereadTailscale(): Promise<boolean> {
+  if (Date.now() - tailscaleAt < TAILSCALE_TTL) return false;
+  tailscaleAt = Date.now();
+  const now = tailscaleSelf((await run('tailscale', ['status', '--json'], 5000)).out, process.env.ORCH_COCKPIT_LOGIN);
+  const moved = now.magicDns !== magicDns || now.owner !== owner;
+  ({ magicDns, owner } = now);
+  return moved;
+}
 
 // The tailnet token: random, kept in secrets/ (gitignored), the same across restarts so a set cookie keeps working.
 const token = (() => {
@@ -722,7 +722,9 @@ const header = (req: IncomingMessage, name: string) => { const v = req.headers[n
 async function handle(local: boolean, req: IncomingMessage, res: ServerResponse) {
   const cookie = same(cookieOf(req), token), host = req.headers.host ?? '', login = header(req, 'tailscale-user-login');
   const forwarded = ['x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto'].some(h => header(req, h) !== undefined);
-  const gate = access({ listener: local ? 'local' : 'tailnet', host, port, hosts, magicDns, owner, cookie, login, forwarded });
+  const check = () => access({ listener: local ? 'local' : 'tailnet', host, port, hosts, magicDns, owner, cookie, login, forwarded });
+  let gate = check();
+  if (gate !== 'ok' && await rereadTailscale()) gate = check();
   // The browser runs on this Mac itself (not the phone through serve): only then do localhost links open.
   const onMac = local && !forwarded && login === undefined && /^(127\.0\.0\.1|localhost):\d+$/i.test(host);
   if (gate === 'host') return reply(res, 421, { error: 'unknown host' });
@@ -741,9 +743,9 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, 'queue.html')));
   }
-  if (req.method === 'GET' && url.pathname === '/cockpit-patch.js') {
+  if (req.method === 'GET' && (url.pathname === '/cockpit-patch.js' || url.pathname === '/cockpit-links.js')) {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
-    return res.end(readFileSync(join(import.meta.dirname, 'cockpit-patch.js')));
+    return res.end(readFileSync(join(import.meta.dirname, url.pathname.slice(1))));
   }
   if (req.method === 'GET' && url.pathname === '/art') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
@@ -788,7 +790,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     return reply(res, 200, { frameable: await frameable(u) });
   }
   // A custom header forces a CORS preflight this server never grants, so no other site can post here.
-  const forged = () => req.headers['x-orch'] !== 'queue' || (!!req.headers.origin && !sameOrigin(req.headers.origin, [req.headers.host ?? '', header(req, 'x-forwarded-host') ?? ''], okHost));
+  const forged = () => req.headers['x-orch'] !== 'queue' || (!!req.headers.origin && !sameOrigin(req.headers.origin, requestOrigins(host, header(req, 'x-forwarded-host'), header(req, 'x-forwarded-proto'))));
   if (req.method === 'POST' && url.pathname === '/api/topic') {
     if (forged()) return reply(res, 403, { error: 'forbidden' });
     let a: { id?: string; op?: string; text?: string };
@@ -987,7 +989,13 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
 }
 
 for (const h of hosts) {
-  const server = createServer((req, res) => void handle(h === LOCAL, req, res).catch(e => reply(res, 500, { error: String(e?.message ?? e) })));
+  const server = createServer((req, res) => {
+    // No other page may frame the cockpit: serve's login comes with every request, so a frame could click its buttons.
+    // The cockpit frames other pages (topic links), never itself.
+    res.setHeader('x-frame-options', 'DENY');
+    res.setHeader('content-security-policy', "frame-ancestors 'none'");
+    void handle(h === LOCAL, req, res).catch(e => reply(res, 500, { error: String(e?.message ?? e) }));
+  });
   // Without localhost the page is useless and the watcher must see it down; a tailnet address that fails is logged and skipped.
   server.on('error', e => {
     console.error(`Error: queue cannot listen on ${h}:${port}: ${e.message}`);
