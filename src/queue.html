@@ -380,7 +380,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
 .tk-work b { color: var(--ink); }
 .tk-work i { font-style: normal; animation: dots 1.2s infinite; } .tk-work i:nth-of-type(2) { animation-delay: .2s; } .tk-work i:nth-of-type(3) { animation-delay: .4s; }
 .tk-empty { color: var(--dim); font-size: 14px; }
-.tk-in { border-top: 1px solid var(--line); padding: 12px 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; }
+.tk-in { border-top: 1px solid var(--line); padding: 12px 16px calc(16px + var(--sab)); display: flex; flex-direction: column; gap: 10px; }
 .tk-chips { display: flex; flex-wrap: wrap; gap: 6px; max-height: 76px; overflow-y: auto; }
 .tk-chip { min-height: 32px; padding: 0 12px; border-radius: 999px; font-size: 12px; font-weight: 600; background: transparent; color: var(--dim); border: 1px solid #34322C; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tk-chip:hover { color: var(--ink); border-color: var(--dim); }
@@ -401,7 +401,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
 
 @media (max-width: 1100px) { .tgrid { grid-template-columns: minmax(0, 1fr) 220px 64px 40px; gap: 14px; } }
 @media (max-width: 640px) {
-  .page { padding: calc(env(safe-area-inset-top) + 24px) calc(env(safe-area-inset-right) + 18px) calc(env(safe-area-inset-bottom) + 56px) calc(env(safe-area-inset-left) + 18px); }
+  .page { padding: calc(var(--sat) + 24px) calc(var(--sar) + 18px) calc(var(--sab) + 56px) calc(var(--sal) + 18px); }
   .wrap { gap: 28px; }
   header { flex-direction: column; align-items: stretch; gap: 16px; }
   h1 { font-size: 28px; line-height: 1.15; margin-top: 8px; }
@@ -466,28 +466,74 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
   .tadd input { font-size: 16px; }
 }
 /* A home-screen install draws under the status bar and the home indicator (black-translucent): the full-height
-   overlays keep their headers and footers clear of both. env() is 0 everywhere else. */
-.talk { padding-top: env(safe-area-inset-top); }
-.panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
-.toast { bottom: calc(22px + env(safe-area-inset-bottom)); }
+   overlays keep their headers and footers clear of both. env() is 0 everywhere else; the variables let a test set them. */
+:root { --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); --sal: env(safe-area-inset-left, 0px); --sar: env(safe-area-inset-right, 0px); --tabh: 56px; }
+.talk { padding-top: var(--sat); }
+.panel { padding-top: var(--sat); padding-bottom: var(--sab); }
+.toast { bottom: calc(22px + var(--sab)); }
+
+/* The phone shell (src/cockpit-shell.js, docs/cockpit.md On the phone): below 700 px the cockpit is a tab app. Each
+   tab shows one part of the page; the tab bar sits over the home indicator and hides while the keyboard is up. */
+.phone-only, .tabbar, .ptr { display: none; }
+body.phone .phone-only { display: inline-flex; }
+body.phone .artlink { display: flex; }
+body.phone .cols { display: block; }
+body.phone main { gap: 0; }
+body.phone [data-tab] { display: none; }
+body.phone[data-tab="calls"] [data-tab="calls"], body.phone[data-tab="todos"] [data-tab="todos"],
+body.phone[data-tab="topics"] [data-tab="topics"], body.phone[data-tab="status"] [data-tab="status"] { display: block; }
+body.phone[data-tab="status"] aside { display: flex; gap: 22px; }
+body.phone aside .routines, body.phone aside .rhead { display: flex; }
+body.phone aside .rsum { display: none; }
+body.phone .quiet-t { padding: 0; }
+body.phone:not([data-tab="calls"]) #headline { display: none; }
+body.phone header { gap: 0; }
+body.phone .crumb { min-height: 36px; }
+body.phone .crumb > span[aria-hidden], body.phone #now, body.phone .crumb > a[href="/art"], body.phone #talkBtn, body.phone #conn { display: none; }
+body.phone .page { padding-bottom: calc(var(--tabh) + var(--sab) + 32px); }
+body.phone #gauges { flex-wrap: wrap; justify-content: flex-start; gap: 24px 32px; padding-bottom: 20px; border-bottom: 1px solid var(--line); }
+.live { margin-left: auto; align-items: center; gap: 7px; font-size: 13px; color: var(--dim); }
+.live i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.live.stale { color: var(--amber); } .live.stale i { background: var(--amber); }
+.artlink { justify-content: space-between; align-items: center; min-height: 52px; border-top: 1px solid var(--line); color: var(--ink); text-decoration: none; font-size: 15px; }
+.artlink span { color: var(--dim); font-size: 18px; }
+body.phone .tabbar { display: grid; grid-template-columns: repeat(5, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 18;
+  padding: 0 var(--sar) var(--sab) var(--sal); background: rgba(22, 21, 19, .96); border-top: 1px solid var(--line); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); }
+body.phone.typing .tabbar { display: none; }
+.tabbar button { position: relative; height: var(--tabh); border: 0; background: none; padding: 6px 0 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  color: #8A867C; font: 500 10px/1 -apple-system, Inter, system-ui, sans-serif; letter-spacing: .01em; }
+.tabbar button svg { width: 26px; height: 26px; }
+.tabbar button[aria-current="page"] { color: var(--ink); }
+.tabbar button:active { opacity: .6; }
+.tabbar .bd { position: absolute; top: 4px; left: calc(50% + 6px); min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--amber); color: #131210; font: 700 11px/18px -apple-system, Inter, sans-serif; text-align: center; }
+.tabbar .bd.dot { min-width: 9px; width: 9px; height: 9px; padding: 0; top: 7px; left: calc(50% + 9px); background: var(--blue); }
+.tabbar .bd.amberdot { background: var(--amber); }
+.tabbar .bd[hidden] { display: none; }
+body.phone .talk { width: 100vw; bottom: calc(var(--tabh) + var(--sab)); animation: none; }
+body.phone .talk .tk-in { padding-bottom: 12px; }
+body.phone.typing .talk { bottom: 0; }
+body.phone .toast { bottom: calc(var(--tabh) + var(--sab) + 12px); }
+body.phone .ptr { display: flex; position: fixed; left: 0; right: 0; top: var(--sat); z-index: 17; height: 0; overflow: hidden; align-items: flex-end; justify-content: center;
+  padding-bottom: 8px; color: var(--dim); font-size: 13px; pointer-events: none; }
+body.phone .ptr.go { color: var(--ink); }
 </style>
 </head>
 <body>
 <div class="page"><div class="wrap">
   <header>
     <div>
-      <div class="crumb"><b>orch</b><span aria-hidden="true">/</span><span id="now"></span><a href="/art">Art progress</a><button class="talkbtn" id="talkBtn" aria-controls="talk" aria-expanded="false"><span class="on" id="talkDot"></span>Talk to orch<kbd>⌘K</kbd></button><span id="conn"></span></div>
+      <div class="crumb"><b>orch</b><span aria-hidden="true">/</span><span id="now"></span><a href="/art">Art progress</a><button class="talkbtn" id="talkBtn" aria-controls="talk" aria-expanded="false"><span class="on" id="talkDot"></span>Talk to orch<kbd>⌘K</kbd></button><span id="conn"></span><span class="live phone-only" id="live" role="status"></span></div>
       <h1 id="headline">Loading…</h1>
     </div>
     <div class="gauges" id="gauges"></div>
   </header>
   <div class="cols">
     <main>
-      <section aria-labelledby="h-you">
+      <section aria-labelledby="h-you" data-tab="calls">
         <div class="sec-h" style="margin-bottom:14px"><h2 id="h-you" class="amber">Your call</h2><span class="note">One answer each. orch takes it to the session. <span class="keys"><kbd>j</kbd>/<kbd>k</kbd> move · <kbd>a</kbd> orch's pick · <kbd>r</kbd> reply · <kbd>l</kbd> later</span></span></div>
         <div class="asks" id="asks"></div>
       </section>
-      <section aria-labelledby="h-todos">
+      <section aria-labelledby="h-todos" data-tab="todos">
         <div class="sec-h" style="margin-bottom:10px"><h2 id="h-todos"><button class="secmin" id="todoMin" aria-controls="todoBody" aria-expanded="true" title="Fold the to-dos away (this browser remembers)"><i aria-hidden="true">›</i>Your to-dos</button></h2><span class="note" id="todoNote"></span></div>
         <div id="todoBody">
         <div class="tadd"><span class="plus" aria-hidden="true">+</span><input id="todoInput" maxlength="300" autocomplete="off" enterkeyhint="done" placeholder="Write it down, Enter adds" aria-label="New to-do"><kbd class="keys" aria-hidden="true">n</kbd></div>
@@ -496,20 +542,29 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
         <div id="todoDone"></div>
         </div>
       </section>
-      <section aria-labelledby="h-topics">
+      <section aria-labelledby="h-topics" data-tab="topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
         <div id="topics"><div id="tnow"><div class="tgrid thead" aria-hidden="true" id="thead"></div><div id="tlist"></div><div id="tunsorted"></div><div id="tparked"></div></div><div id="tarch" hidden style="border-top:1px solid var(--line)"></div></div>
       </section>
     </main>
-    <aside id="aside" aria-labelledby="h-routines">
+    <aside id="aside" aria-labelledby="h-routines" data-tab="status">
       <button class="rsum" id="rsum"></button>
       <div class="sec-h rhead"><h2 id="h-routines">Routines</h2><span class="note" id="next"></span></div>
       <ol class="routines" id="routines"></ol>
       <button class="ghost quiet-t" id="quietT" aria-expanded="false"></button>
       <div class="quiet" id="quiet" hidden></div>
+      <a class="artlink phone-only" href="/art">Art progress<span aria-hidden="true">›</span></a>
     </aside>
   </div>
 </div></div>
+<div class="ptr" id="ptr" aria-hidden="true"></div>
+<nav class="tabbar" id="tabbar" aria-label="Cockpit">
+  <button data-go="calls"><span class="bd" id="bd-calls" hidden></span><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M5 15l2.5-8h11L21 15v5H5z M5 15h5l1 2h4l1-2h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>Calls</button>
+  <button data-go="todos"><span class="bd" id="bd-todos" hidden></span><svg viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="8" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M9.5 13.2l2.4 2.4 4.6-4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>To-dos</button>
+  <button data-go="topics"><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M13 5l8 4-8 4-8-4z M5 13l8 4 8-4 M5 17l8 4 8-4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>Topics</button>
+  <button data-go="talk"><span class="bd dot" id="bd-talk" hidden></span><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M5 7h16v10H11l-5 4v-4H5z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>Talk</button>
+  <button data-go="status"><span class="bd dot amberdot" id="bd-status" hidden></span><svg viewBox="0 0 26 26" aria-hidden="true"><path d="M4 14h4l2.5-6 4 11 2.5-5H22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Status</button>
+</nav>
 <div class="talk" id="talk" role="complementary" aria-label="Talk to orch" hidden>
   <div class="tk-h">
     <div class="tt"><b>Talk to orch</b><span class="pill" id="tkPill">listening</span></div>
@@ -536,6 +591,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
 <script type="module">
 import { patchHtml, patchList } from '/cockpit-patch.js';
 import { linkView } from '/cockpit-links.js';
+import { PHONE_MAX, TABS, badges, pullAction, tabOf } from '/cockpit-shell.js';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -593,6 +649,7 @@ async function load(force = false) {
     if (!r.ok) throw new Error((await r.json()).error || r.statusText);
     const d = await r.json();
     if ($('conn').textContent) $('conn').textContent = '';
+    S.okAt = Date.now(); S.connErr = '';
     S.skew = Date.parse(d.at) - Date.now();
     const settled = S.todoOrder && seq > orderUntil;
     if (settled) { S.todoOrder = null; orderUntil = Infinity; }
@@ -600,7 +657,7 @@ async function load(force = false) {
     S.data = d;
     prune();
     render();
-  } catch (e) { $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(e.message)}</span>`; }
+  } catch (e) { S.connErr = e.message; $('conn').innerHTML = `<span class="err">cannot reach the cockpit server: ${esc(e.message)}</span>`; }
   finally { loading = false; if (again) { again = false; load(true); } }
 }
 // What this tab keeps about items that left the queue goes with them.
@@ -638,6 +695,7 @@ function render() {
   // A worker square rebuilt under keyboard focus gets it back.
   if (cell && document.activeElement !== a) document.querySelector(`.cell[data-worker="${CSS.escape(cell)}"]`)?.focus({ preventScroll: true });
   document.querySelectorAll('textarea').forEach(grow);
+  shellBadges();
   tick();
 }
 
@@ -648,6 +706,7 @@ function tick() {
   if ($('now').innerHTML !== clock) $('now').innerHTML = clock;
   for (const el of document.querySelectorAll('[data-age]')) { const t = (el.dataset.pre ?? '') + age(el.dataset.age); if (el.textContent !== t) el.textContent = t; }
   liveTick();
+  liveState();
   for (const el of document.querySelectorAll('[data-until]')) {
     const n = Math.max(1, Math.ceil((+el.dataset.until - Date.now()) / 1000));
     const t = el.dataset.short ? `in ${n} s` : `sending in ${n} s.`;
@@ -747,6 +806,7 @@ function openWorker(name) {
   if (!c?.topic) return toast(`${name} works on no topic yet.`);
   hideTip();
   S.view = 'now'; S.open = c.topic; render();
+  if (isPhone()) showTab('topics');
   document.querySelector(`.topic[data-key="${CSS.escape(c.topic)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1472,6 +1532,8 @@ tkInput.value = localStorage.getItem('orch.talk.draft') || '';
 const saveTalkDraft = () => localStorage.setItem('orch.talk.draft', tkInput.value);
 const saveBack = () => localStorage.setItem('orch.talk.back', JSON.stringify(T.back));
 function openTalk() {
+  // On the phone Talk is a tab: ⌘K, / or a reply link lands there.
+  if (isPhone() && document.body.dataset.tab !== 'talk') return showTab('talk');
   if (!T.open) {
     T.open = true; T.stick = true;
     document.body.classList.add('talking');
@@ -1479,7 +1541,8 @@ function openTalk() {
     $('talkBtn').setAttribute('aria-expanded', 'true');
     renderTalkChips(); renderTalk(); loadTalk(true);
   }
-  tkInput.focus();
+  // A tap on the Talk tab reads first; the keyboard comes up when the box is tapped.
+  if (!isPhone()) tkInput.focus();
   grow(tkInput);
 }
 function closeTalk() {
@@ -1487,6 +1550,8 @@ function closeTalk() {
   document.body.classList.remove('talking');
   $('talk').hidden = true;
   $('talkBtn').setAttribute('aria-expanded', 'false');
+  // Closing Talk on the phone (× or Esc) goes back to the tab it was opened from.
+  if (isPhone() && document.body.dataset.tab === 'talk') showTab(SH.prev);
 }
 let tkLoading = false, tkTicks = 0;
 // A poll the server answers with same: true renders nothing.
@@ -1583,6 +1648,7 @@ function renderTalk() {
   const note = T.note || (T.error ? `Cannot reach the cockpit server: ${T.error}` : '');
   patchHtml($('tkNote'), note, note ? `<span class="err">${esc(note)}</span>` : '<span class="kb">Enter sends · Shift+Enter new line · paste a screenshot</span>');
   $('tkNote').parentElement.classList.toggle('has', !!note);
+  shellBadges();
   tick();
 }
 // The targets: New topic, each open topic, Just talk. A target that is gone stays until another is picked.
@@ -1700,8 +1766,9 @@ function backDiscard(id) {
 function openTopicFromTalk(id) {
   if (!S.data.topics.some(t => t.id === id)) return toast(`${topicTitle(id) ?? id} is closed; Reopen it from the archive.`);
   S.view = 'now'; S.open = id; render();
-  // Below the docked width the panel covers the page: step out of the way.
-  if (window.innerWidth < 1200) closeTalk();
+  // Below the docked width the panel covers the page: step out of the way. On the phone: to the Topics tab.
+  if (isPhone()) showTab('topics');
+  else if (window.innerWidth < 1200) closeTalk();
   document.querySelector(`.topic[data-key="${CSS.escape(id)}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 // The list follows the newest message while it is scrolled to the end, also when a picture in it loads late; scrolled
@@ -1835,6 +1902,103 @@ document.addEventListener('keydown', e => {
   }[e.key];
   if (k) { e.preventDefault(); k(); }
 });
+// The phone shell (src/cockpit-shell.js): below PHONE_MAX px the page is a tab app. A tab shows its part of the page
+// and keeps its own scroll; the URL names it (#/todos), replaced, not pushed, so swiping back never walks the tabs.
+const phoneQuery = matchMedia(`(max-width: ${PHONE_MAX}px)`);
+const SH = { tab: tabOf(location.hash), prev: 'calls', scroll: {}, seen: localStorage.getItem('orch.talk.seen') || '' };
+function isPhone() { return phoneQuery.matches; }
+function applyPhone() {
+  const on = isPhone();
+  document.body.classList.toggle('phone', on);
+  // The workers bar and the Claude meter live in the Status tab on the phone, in the header on the desktop.
+  const g = $('gauges');
+  if (on && g.parentElement !== $('aside')) $('aside').prepend(g);
+  if (!on && g.parentElement === $('aside')) document.querySelector('header').append(g);
+  if (on) showTab(SH.tab, { keep: true });
+  else { delete document.body.dataset.tab; document.body.classList.remove('typing'); }
+}
+function showTab(tab, { keep = false } = {}) {
+  if (!TABS.includes(tab)) tab = 'calls';
+  const from = document.body.dataset.tab;
+  if (from && from !== 'talk') SH.scroll[from] = scrollY;
+  if (tab === 'talk' && from && from !== 'talk') SH.prev = from;
+  SH.tab = tab;
+  document.body.dataset.tab = tab;
+  if (location.hash !== `#/${tab}`) history.replaceState(history.state, '', `#/${tab}`);
+  for (const b of $('tabbar').querySelectorAll('[data-go]')) {
+    if (b.dataset.go === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+  }
+  if (tab === 'talk') { openTalk(); markTalkSeen(); }
+  else {
+    if (T.open) closeTalk();
+    if (!keep) scrollTo(0, SH.scroll[tab] ?? 0);
+  }
+  shellBadges();
+}
+function markTalkSeen() {
+  const key = [...(T.data?.rows ?? [])].reverse().find(r => r.kind === 'orch')?.key;
+  if (key && key !== SH.seen) { SH.seen = key; localStorage.setItem('orch.talk.seen', key); }
+}
+function shellBadges() {
+  if (!isPhone() || !S.data) return;
+  if (T.open) markTalkSeen();
+  const b = badges({ calls: askState().ordered.length, todos: S.data.todos?.open, talkRows: T.data?.rows, seen: SH.seen, routines: S.data.routines?.rows });
+  const set = (id, show, text = '') => { const el = $(id); if (el.hidden === show || el.textContent !== text) { el.hidden = !show; el.textContent = text; } };
+  set('bd-calls', b.calls > 0, String(b.calls)); set('bd-todos', b.todos > 0, String(b.todos));
+  set('bd-talk', b.talk); set('bd-status', b.status);
+  const label = { calls: b.calls ? `Calls, ${b.calls} waiting` : 'Calls', todos: b.todos ? `To-dos, ${b.todos} overdue` : 'To-dos', topics: 'Topics', talk: b.talk ? 'Talk, orch replied' : 'Talk', status: b.status ? 'Status, a routine wants a look' : 'Status' };
+  for (const el of $('tabbar').querySelectorAll('[data-go]')) el.setAttribute('aria-label', label[el.dataset.go]);
+}
+// The header's live state on the phone: green while the poll answers, amber with the time since it last did.
+function liveState() {
+  if (!isPhone()) return;
+  const stale = !!S.connErr, el = $('live');
+  const secs = S.okAt ? Math.round((Date.now() - S.okAt) / 1000) : null;
+  const text = stale ? (secs === null ? 'not connected' : `updated ${secs < 60 ? `${secs} s` : `${Math.round(secs / 60)} min`} ago`) : 'live';
+  if (el.dataset.t !== text) { el.dataset.t = text; el.innerHTML = `<i aria-hidden="true"></i>${text}`; el.classList.toggle('stale', stale); }
+}
+$('tabbar').addEventListener('click', e => {
+  const b = e.target.closest('[data-go]');
+  if (!b) return;
+  const tab = b.dataset.go;
+  // The tab already shown: back to its top; on To-dos also into the capture box, as Notes' new-note button would.
+  if (tab === document.body.dataset.tab && tab !== 'talk') { scrollTo({ top: 0, behavior: 'smooth' }); if (tab === 'todos') $('todoInput').focus(); return; }
+  showTab(tab);
+});
+addEventListener('hashchange', () => { if (isPhone()) showTab(tabOf(location.hash)); });
+phoneQuery.addEventListener('change', applyPhone);
+// The keyboard is up: the tab bar steps aside so the box being typed in keeps the screen.
+const typable = el => el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=file]), textarea, [contenteditable="true"]');
+document.addEventListener('focusin', e => { if (isPhone()) document.body.classList.toggle('typing', !!typable(e.target)); });
+document.addEventListener('focusout', e => { if (isPhone() && !typable(e.relatedTarget)) document.body.classList.remove('typing'); });
+// Pull down from the top of a tab: fetch now, or past PULL_RELOAD reload the page (src/cockpit-shell.js).
+let pull = null;
+document.addEventListener('touchstart', e => {
+  if (!isPhone() || T.open || S.panel || scrollY > 0 || e.touches.length !== 1) return;
+  pull = { y: e.touches[0].clientY, dy: 0 };
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!pull) return;
+  pull.dy = Math.max(0, e.touches[0].clientY - pull.y);
+  const act = pullAction(pull.dy), p = $('ptr');
+  p.style.height = `${Math.min(pull.dy, 120) * 0.6}px`;
+  p.textContent = act === 'reload' ? 'Release to reload' : act === 'refresh' ? 'Release to refresh' : pull.dy > 12 ? 'Pull to refresh' : '';
+  p.classList.toggle('go', act !== 'none');
+}, { passive: true });
+document.addEventListener('touchend', () => {
+  if (!pull) return;
+  const act = pullAction(pull.dy);
+  pull = null;
+  const p = $('ptr');
+  p.style.height = '0px'; p.textContent = ''; p.classList.remove('go');
+  if (act === 'reload') location.reload();
+  else if (act === 'refresh') { load(true); loadTalk(true); }
+});
+document.addEventListener('touchcancel', () => { pull = null; $('ptr').style.height = '0px'; $('ptr').textContent = ''; });
+applyPhone();
+// The Talk badge needs orch's replies from the start, not at the closed panel's first slow poll.
+if (isPhone()) loadTalk();
+
 // The clock, ages and countdowns tick as text; nothing is re-rendered.
 setInterval(tick, 1000);
 load();

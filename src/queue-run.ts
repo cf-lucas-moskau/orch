@@ -743,7 +743,7 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, 'queue.html')));
   }
-  if (req.method === 'GET' && (url.pathname === '/cockpit-patch.js' || url.pathname === '/cockpit-links.js')) {
+  if (req.method === 'GET' && (['/cockpit-patch.js', '/cockpit-links.js', '/cockpit-shell.js'].includes(url.pathname))) {
     res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(readFileSync(join(import.meta.dirname, url.pathname.slice(1))));
   }

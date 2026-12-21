@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { linkView } from '../src/cockpit-links.js';
+import { badges, pullAction, tabOf } from '../src/cockpit-shell.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -260,4 +261,25 @@ test('the manifest opens standalone on the cockpit with its icons, the 512 also 
       { src: '/icons/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
     ],
   });
+});
+
+test('the phone shell: a tab from the URL, Calls for anything else', () => {
+  assert.equal(tabOf('#/todos'), 'todos');
+  assert.equal(tabOf('#status'), 'status');
+  assert.equal(tabOf('#/topics/alpha'), 'topics');
+  for (const h of ['', '#', '#/nope', undefined, null, '#/__proto__']) assert.equal(tabOf(h), 'calls');
+});
+
+test('the phone shell badges: calls waiting, overdue to-dos, an orch reply not yet seen, a routine not ok', () => {
+  const rows = [{ kind: 'you', key: 'y:0' }, { kind: 'orch', key: 'o:0' }, { kind: 'you', key: 'y:1' }];
+  const todos = [{ due: { late: true } }, { due: { late: false } }, {}];
+  assert.deepEqual(badges({ calls: 3, todos, talkRows: rows, seen: '', routines: [{ kind: 'ok' }, { kind: 'look' }] }), { calls: 3, todos: 1, talk: true, status: true });
+  assert.deepEqual(badges({ calls: 0, todos: [], talkRows: rows, seen: 'o:0', routines: [{ kind: 'ok' }, { kind: 'paused' }] }), { calls: 0, todos: 0, talk: false, status: false });
+  // No reply from orch yet, or no data at all: nothing to badge.
+  assert.deepEqual(badges({ calls: 0, todos: undefined, talkRows: [{ kind: 'you', key: 'y:0' }], seen: '', routines: undefined }), { calls: 0, todos: 0, talk: false, status: false });
+  assert.equal(badges({ calls: 0, talkRows: [...rows, { kind: 'orch', key: 'o:1' }], seen: 'o:0' }).talk, true);
+});
+
+test('the phone shell pull: short does nothing, then refresh, then reload', () => {
+  assert.deepEqual([0, 69, 70, 159, 160, 400].map(pullAction), ['none', 'none', 'refresh', 'refresh', 'reload', 'reload']);
 });
