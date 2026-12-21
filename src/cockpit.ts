@@ -229,3 +229,61 @@ export function topicFiles(t: TopicView, items: Item[], decisions: { id: string;
   ];
   return { media: [...new Set(media)], docs: [...new Set(docs)] };
 }
+
+// Who may open the cockpit (docs/cockpit.md, On the phone). The 127.0.0.1 listener hears this Mac's own processes,
+// which are trusted, and `tailscale serve`, which proxies the phone's HTTPS requests there: a proxied request carries
+// the X-Forwarded headers or the machine's tailnet name, and passes only with Tailscale-User-Login naming the owner
+// (serve sets it and drops any copy a client sent) or the login cookie. The tailnet listener (100.x:<port>) is reached
+// straight from other devices, so identity headers there could be forged: only the cookie counts.
+// host: the request's Host; 'host' is a stray name (421), 'auth' a request without a valid identity (401).
+export type Access = 'ok' | 'host' | 'auth';
+export type AccessInput = {
+  listener: 'local' | 'tailnet'; host: string; port: number; hosts: string[]; magicDns: string;
+  login?: string; forwarded: boolean; owner: string; cookie: boolean;
+};
+export function access(a: AccessInput): Access {
+  const m = a.host.match(/^(.*?)(?::(\d+))?$/)!, name = m[1].toLowerCase(), p = m[2] ? Number(m[2]) : undefined;
+  const dns = a.magicDns.toLowerCase(), magic = !!dns && (name === dns || name === dns.split('.')[0]);
+  const ours = p === a.port && (a.hosts.includes(name) || name === 'localhost' || magic);
+  if (a.listener === 'tailnet') return !ours ? 'host' : a.cookie ? 'ok' : 'auth';
+  const proxied = a.forwarded || a.login !== undefined || (magic && p !== a.port);
+  if (!proxied) return ours ? 'ok' : 'host';
+  if (!ours && !magic) return 'host';
+  return (!!a.owner && a.login === a.owner) || a.cookie ? 'ok' : 'auth';
+}
+
+// This Mac's tailnet name and the login of the tailnet user it belongs to, from `tailscale status --json`; login
+// overrides the owner (ORCH_COCKPIT_LOGIN). Output that does not parse (Tailscale not up yet) gives empty strings.
+export function tailscaleSelf(statusJson: string, login?: string): { magicDns: string; owner: string } {
+  try {
+    const s = JSON.parse(statusJson);
+    return { magicDns: String(s.Self?.DNSName ?? '').replace(/\.$/, ''), owner: login ?? String(s.User?.[s.Self?.UserID]?.LoginName ?? '') };
+  } catch { return { magicDns: '', owner: login ?? '' }; }
+}
+
+// A POST's Origin must be exactly the page's own: scheme, host and port of one of the origins this request was made
+// to (http://<Host> on a listener, <X-Forwarded-Proto>://<X-Forwarded-Host> through serve). A default port written
+// out or left off is the same origin; anything else, or an Origin that does not parse, is not.
+export function sameOrigin(origin: string, own: string[]): boolean {
+  const parse = (u: string) => { try { const x = new URL(u); return /^https?:$/.test(x.protocol) && x.host ? x.origin : null; } catch { return null; } };
+  const o = parse(origin);
+  return !!o && own.some(u => parse(u) === o);
+}
+
+// The origins a request was made to, for sameOrigin: the listener's own (always plain http), and what serve says the
+// browser asked for when it forwarded the request.
+export function requestOrigins(host: string, forwardedHost?: string, forwardedProto?: string): string[] {
+  return [host ? `http://${host}` : '', forwardedHost ? `${forwardedProto === 'http' ? 'http' : 'https'}://${forwardedHost}` : ''].filter(Boolean);
+}
+
+// The web app manifest: a home-screen install opens standalone, without browser bars, on the calls (docs/cockpit.md).
+export function manifest(icons: Record<string, number>) {
+  return {
+    name: 'orch cockpit', short_name: 'orch', id: '/', start_url: '/', scope: '/', display: 'standalone',
+    background_color: '#131210', theme_color: '#131210',
+    icons: Object.entries(icons).filter(([p]) => p.startsWith('/icons/')).flatMap(([src, n]) => {
+      const icon = { src, sizes: `${n}x${n}`, type: 'image/png' };
+      return n >= 512 ? [{ ...icon, purpose: 'any' }, { ...icon, purpose: 'maskable' }] : [{ ...icon, purpose: 'any' }];
+    }),
+  };
+}
