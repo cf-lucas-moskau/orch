@@ -18,7 +18,7 @@ import { buildQueue, checkAnswer, heldCodexBlocks, openedPrs, type Item, type Le
 import { orchPane, parseRoutine, type Routine, type RoutineState } from './routines.ts';
 import { cockpitRev, inFolder, localStamp, tailnetLookup, probeAllowed, quietEvents, routineResult, routineRows, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from './cockpit.ts';
 import { askTopic, decisionOf, topicBoard, topicMessage, workerTopics, type Signals } from './topics.ts';
-import { changeTopicAsync, loadTopics } from './topics-io.ts';
+import { changeTopicAsync, haikuTitle, loadTopics } from './topics-io.ts';
 import { live, todoBoard, todoMessage, todoSay, validTodoId, type TodoRow } from './todos.ts';
 import { feedTurns, todoThread, type Turn } from './tags.ts';
 import { addTodoAsync, changeTodoAsync, loadTodos, moveTodoAsync, todoLog } from './todos-io.ts';
@@ -902,7 +902,8 @@ async function handle(local: boolean, req: IncomingMessage, res: ServerResponse)
         const taken = existsSync(join(root, 'topics')) ? readdirSync(join(root, 'topics')).filter(f => f.endsWith('.json')).map(f => f.slice(0, -5)) : [];
         for (let i = 0; !t && i < 3; i++) {
           const n = newTopicFrom(words, taken, new Date());
-          const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title: n.title }, stamp());
+          const title = await haikuTitle(root, { asked: words }, 12_000) ?? n.title;
+          const made = await changeTopicAsync(root, n.id, { op: 'new', id: n.id, title, asked: words }, stamp());
           if (typeof made !== 'string') { t = made; logLine(`topic new ${made.id}: ${made.title}`); }
           else if (/exists already/.test(made)) taken.push(n.id);
           else return { ok: false, msg: `the new topic: ${made}` };

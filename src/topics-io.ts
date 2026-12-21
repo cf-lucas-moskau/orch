@@ -3,7 +3,9 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyOp, parseTopic, placeWorker, renderTopic, validTopicId, type Op, type Placement, type Topic } from './topics.ts';
+import { ask } from './now-io.ts';
+import { parseNowConfig } from './now.ts';
+import { applyOp, cleanModelTitle, parseTopic, placeWorker, renderTopic, TITLE_SYSTEM, titlePrompt, validTopicId, type Op, type Placement, type Topic, type TitleInput } from './topics.ts';
 
 export const topicsDir = (root: string) => join(root, 'topics');
 export function loadTopics(root: string): Topic[] {
@@ -81,6 +83,25 @@ export async function lockedAsync<T>(lock: string, what: string, fn: () => T, wa
 }
 
 // Read, change and write one topic under its lock: the new topic, or why not.
+// A ticket title from the model the Now line uses; null when it is off, fails or answers with something that is no title.
+export async function haikuTitle(root: string, input: TitleInput, ms = 20_000): Promise<string | null> {
+  let local = '';
+  try { local = readFileSync(join(root, 'local.md'), 'utf8'); } catch { /* no overrides */ }
+  const cfg = parseNowConfig(local, process.env.ORCH_NOW);
+  if (cfg.backend === 'off') return null;
+  try { return cleanModelTitle(await ask(cfg, TITLE_SYSTEM, titlePrompt(input), ms)); } catch { return null; }
+}
+// Retitle one topic from its own words, line and summary; the old title is kept as `asked` when nothing else is.
+// The new title, or null when the topic stayed as it was.
+export async function retitleTopic(root: string, id: string, now: string, ms?: number): Promise<string | null> {
+  const t = loadTopic(root, id);
+  if (!t) return null;
+  const title = await haikuTitle(root, { asked: t.asked || t.title, line: t.line, summary: t.summary }, ms);
+  if (!title) return null;
+  const next = await changeTopicAsync(root, id, { op: 'retitle', title, was: t.title }, now, 10_000);
+  return typeof next === 'string' ? null : next.title;
+}
+
 const change = (root: string, id: string, op: Op, now: string) => () => {
   // A file that is there but does not parse is never overwritten by a new topic.
   if (op.op === 'new' && existsSync(join(topicsDir(root), `${id}.json`))) return `topic ${id} exists already`;
@@ -110,7 +131,7 @@ export function attachTopic(root: string, w: { names: string[]; repo: string; ta
   for (let i = 0; i < 3; i++, seen = snapshot(root)) {
     const placed = placeWorker(seen.topics, w, given, seen.ids);
     if (typeof placed === 'string' || placed.how !== 'new') return placed;
-    const made = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, match: placed.match, auto: true }, now);
+    const made = changeTopic(root, placed.id, { op: 'new', id: placed.id, title: placed.title, asked: placed.title, match: placed.match, auto: true }, now);
     if (typeof made !== 'string') return placed;
     if (!/exists already/.test(made)) return `topic ${placed.id}: ${made}`;
     last = made;
@@ -118,7 +139,8 @@ export function attachTopic(root: string, w: { names: string[]; repo: string; ta
   return last;
 }
 
-const USAGE = `usage: orch topic new <id> "<title>" [--match name,repo,...]
+const USAGE = `usage: orch topic new <id> "<what it is about>" [--match name,repo,...]   (titled by Haiku)
+       orch topic retitle --all | <id>
        orch topic move <id> <new|plan|build|check|you|shipped> [--who you]
        orch topic note <id> "<text>" [--who you|orch|<worker>] [--at "YYYY-MM-DD HH:MM"] [--ref <url|path>]
        orch topic link <id> "<label>" <url|path>
@@ -137,18 +159,30 @@ function flags(args: string[], known: string[]) {
   return { rest, got };
 }
 
-export function topic(root: string, [sub, id, ...args]: string[], io: { log: (m: string) => void; die: (m: string) => never; now: string }) {
+export async function topic(root: string, [sub, id, ...args]: string[], io: { log: (m: string) => void; die: (m: string) => never; now: string }) {
   if (sub === 'list') {
     const all = loadTopics(root).filter(t => id === '--all' || !t.closed).sort((a, b) => a.id.localeCompare(b.id));
     if (!all.length) return console.log('no topics');
     for (const t of all) console.log(`${t.id.padEnd(16)} ${t.closed ? `closed ${t.closed}` : t.stage.padEnd(8)}  ${t.title}${t.line ? ` · ${t.line}` : ''}`);
     return;
   }
+  if (sub === 'retitle' && id === '--all') {
+    for (const t of loadTopics(root).filter(x => !x.closed).sort((a, b) => a.id.localeCompare(b.id))) {
+      const title = await retitleTopic(root, t.id, io.now);
+      console.log(`${t.id.padEnd(16)} ${title ? `${t.title} -> ${title}` : `unchanged: ${t.title}`}`);
+    }
+    return;
+  }
   if (!sub || !id || !validTopicId(id)) io.die(USAGE);
   const { rest, got } = flags(args, ['who', 'at', 'ref', 'match']);
   const text = rest.join(' ');
+  if (sub === 'retitle') {
+    const title = await retitleTopic(root, id, io.now);
+    return console.log(title ? `${id}: ${title}` : `${id}: unchanged (no topic, or no title from the model)`);
+  }
+  const titled = sub === 'new' && text ? await haikuTitle(root, { asked: text }) : null;
   const op: Op | null =
-    sub === 'new' ? { op: 'new', id, title: text, ...(got.match ? { match: got.match.split(',').map(s => s.trim()).filter(Boolean) } : {}) }
+    sub === 'new' ? { op: 'new', id, title: titled ?? text, asked: text, ...(got.match ? { match: got.match.split(',').map(s => s.trim()).filter(Boolean) } : {}) }
     : sub === 'move' ? { op: 'move', stage: rest[0] ?? '', who: got.who }
     : sub === 'note' ? { op: 'note', text, who: got.who, at: got.at, ref: got.ref }
     : sub === 'link' ? { op: 'link', label: rest[0] ?? '', url: rest.slice(1).join(' ') }
