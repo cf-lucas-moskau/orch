@@ -5,9 +5,19 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>orch cockpit</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='7' fill='%23F0A24B'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="orch">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#131210">
+<meta name="color-scheme" content="dark">
+<link rel="preload" href="/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 400 600; font-display: swap; src: url(/fonts/inter.woff2) format('woff2'); }
+@font-face { font-family: 'Space Grotesk'; font-style: normal; font-weight: 500 600; font-display: swap; src: url(/fonts/space-grotesk.woff2) format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-style: normal; font-weight: 400 500; font-display: swap; src: url(/fonts/jetbrains-mono.woff2) format('woff2'); }
 :root {
   --bg: #131210; --ink: #EDEBE6; --body: #D7D3CA; --dim: #A29E94; --line: #2A2925; --muted: #3A3832; --well: #1C1B18; --hover: #1F1E1A;
   --amber: #F0A24B; --blue: #6EA8FE; --green: #5CC48A; --yellow: #E9C46A; --link: #8DB7FF; --err: #FF7B72;
@@ -391,7 +401,7 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
 
 @media (max-width: 1100px) { .tgrid { grid-template-columns: minmax(0, 1fr) 220px 64px 40px; gap: 14px; } }
 @media (max-width: 640px) {
-  .page { padding: 24px 18px 56px; }
+  .page { padding: calc(env(safe-area-inset-top) + 24px) calc(env(safe-area-inset-right) + 18px) calc(env(safe-area-inset-bottom) + 56px) calc(env(safe-area-inset-left) + 18px); }
   .wrap { gap: 28px; }
   header { flex-direction: column; align-items: stretch; gap: 16px; }
   h1 { font-size: 28px; line-height: 1.15; margin-top: 8px; }
@@ -453,7 +463,13 @@ body.talking .talkbtn kbd { color: var(--bg); border-color: rgba(0,0,0,.3); }
   .crumb #now { white-space: nowrap; }
   .talkbtn { white-space: nowrap; margin-left: auto; }
   .tk-box textarea { font-size: 16px; }
+  .tadd input { font-size: 16px; }
 }
+/* A home-screen install draws under the status bar and the home indicator (black-translucent): the full-height
+   overlays keep their headers and footers clear of both. env() is 0 everywhere else. */
+.talk { padding-top: env(safe-area-inset-top); }
+.panel { padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
+.toast { bottom: calc(22px + env(safe-area-inset-bottom)); }
 </style>
 </head>
 <body>
@@ -1820,6 +1836,8 @@ document.addEventListener('keydown', e => {
 setInterval(tick, 1000);
 load();
 setInterval(load, 5000);
+// The offline page for a home-screen install (src/sw.js). Service workers need HTTPS or localhost; elsewhere this is a no-op.
+if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 </script>
 </body>
 </html>

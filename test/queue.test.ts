@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { get } from 'node:http';
+import { get, request } from 'node:http';
 import { networkInterfaces, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { buildQueue, checkAnswer, heldCodexBlocks, mediaPaths, reviewFor, sayText, shortLabel, urls, validAnswer, type Item, type Ledger } from '../src/queue.ts';
@@ -337,7 +337,8 @@ test('the watcher starts the queue page when its port is down, and it outlives t
 
 // A server on an orch folder of its own, with a fake herdr that records what orch would be sent.
 // holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
-async function page(t: { after: (fn: () => void) => void }, holdMs = 0, env: Record<string, string> = {}) {
+// tailscale: what the fake `tailscale status --json` prints; without it the fake fails, as on a Mac without Tailscale.
+async function page(t: { after: (fn: () => void) => void }, holdMs = 0, env: Record<string, string> = {}, tailscale?: object) {
   const dir = mkdtempSync(join(tmpdir(), 'orch-queue-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin); mkdirSync(join(dir, 'decisions'));
@@ -355,7 +356,7 @@ case "$1 $2" in
 esac
 `);
   writeFileSync(join(bin, 'gh'), '#!/bin/bash\necho OPEN\n');
-  writeFileSync(join(bin, 'tailscale'), '#!/bin/bash\nexit 1\n');
+  writeFileSync(join(bin, 'tailscale'), tailscale ? `#!/bin/bash\ncat <<'JSON'\n${JSON.stringify(tailscale)}\nJSON\n` : '#!/bin/bash\nexit 1\n');
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   const port = 20000 + Math.floor(Math.random() * 20000);
   const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/queue-run.ts')], {
@@ -374,6 +375,79 @@ esac
   const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
   return { dir, port, base, items, post, prompts, transcript, out: () => out, err: () => err, exited: () => exited };
 }
+
+// A request with any Host and headers (fetch may not set Host), as tailscale serve sends them to the 127.0.0.1 listener.
+function raw(port: number, path: string, headers: Record<string, string>, method = 'GET', body = ''): Promise<{ status: number; type: string; body: Buffer }> {
+  return new Promise((res, rej) => {
+    const r = request({ host: '127.0.0.1', port, path, method, headers: { ...headers, ...(body ? { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) } : {}) } }, m => {
+      const parts: Buffer[] = [];
+      m.on('data', c => parts.push(c));
+      m.on('end', () => res({ status: m.statusCode ?? 0, type: String(m.headers['content-type'] ?? ''), body: Buffer.concat(parts) }));
+    });
+    r.on('error', rej);
+    r.end(body);
+  });
+}
+
+test('the home-screen install: manifest, icons, fonts, offline page and worker are served, and the page names them', async t => {
+  const p = await page(t);
+  const m = await (await fetch(`${p.base}/manifest.webmanifest`)).json();
+  assert.deepEqual([m.display, m.start_url, m.scope, m.theme_color], ['standalone', '/', '/', '#131210']);
+  const png = async (path: string) => { const r = await fetch(`${p.base}${path}`); const b = Buffer.from(await r.arrayBuffer()); return [r.status, r.headers.get('content-type'), b.readUInt32BE(16), b.readUInt32BE(20)]; };
+  for (const i of m.icons) { const [n] = i.sizes.split('x').map(Number); assert.deepEqual(await png(i.src), [200, 'image/png', n, n], i.src); }
+  assert.deepEqual(await png('/apple-touch-icon.png'), [200, 'image/png', 180, 180]);
+  for (const f of ['inter', 'space-grotesk', 'jetbrains-mono']) {
+    const r = await fetch(`${p.base}/fonts/${f}.woff2`);
+    assert.deepEqual([r.status, r.headers.get('content-type'), Buffer.from(await r.arrayBuffer()).subarray(0, 4).toString('latin1')], [200, 'font/woff2', 'wOF2'], f);
+  }
+  assert.match((await fetch(`${p.base}/sw.js`)).headers.get('content-type') ?? '', /javascript/);
+  assert.match(await (await fetch(`${p.base}/offline.html`)).text(), /Can't reach the cockpit/);
+  const html = await (await fetch(`${p.base}/`)).text();
+  for (const tag of ['<link rel="manifest" href="/manifest.webmanifest">', '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">',
+    '<meta name="apple-mobile-web-app-capable" content="yes">', '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
+    '<meta name="theme-color" content="#131210">', "navigator.serviceWorker.register('/sw.js')", 'viewport-fit=cover'])
+    assert.ok(html.includes(tag), tag);
+  assert.ok(!html.includes('fonts.googleapis.com'), 'fonts come from the cockpit itself');
+});
+
+test('in a browser at phone size the fonts come from the cockpit and the offline worker takes the page', async t => {
+  const p = await page(t);
+  const b = await openBrowser(p.base, { width: 390, height: 844 });
+  if (!b) return t.skip('no Chromium on this machine');
+  t.after(() => b.close());
+  // clients.claim() hands the open page to the worker once it activates, without a reload.
+  assert.equal(await b.until<string>('navigator.serviceWorker.controller?.scriptURL ?? ""', 'the worker controls the page', 10_000), `${p.base}/sw.js`);
+  const fonts = await b.evaluate<string[]>(`document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replace(/"/g, '')))`);
+  for (const f of ['Inter', 'Space Grotesk']) assert.ok(fonts.includes(f), `${f} loaded from /fonts: ${fonts}`);
+  const sources = await b.evaluate<string[]>(`performance.getEntriesByType('resource').map(e => e.name).filter(n => /woff2/.test(n))`);
+  assert.ok(sources.length > 0 && sources.every(s => s.startsWith(`${p.base}/fonts/`)), `fonts from the cockpit only: ${sources}`);
+  assert.equal(await b.evaluate<number>('document.documentElement.scrollWidth'), 390, 'nothing runs off the side');
+});
+
+test('behind tailscale serve: the owner\'s login opens the cockpit and answers; another login, or none, does not', async t => {
+  const ts = { Self: { DNSName: 'mac.tail0.ts.net.', UserID: 7 }, User: { 7: { LoginName: 'lucas@example.com' } } };
+  const p = await page(t, 0, {}, ts);
+  const origin = 'https://mac.tail0.ts.net:8443';
+  const served = (login?: string) => ({ host: 'mac.tail0.ts.net:8443', 'x-forwarded-for': '100.101.102.103', 'x-forwarded-proto': 'https', 'x-forwarded-host': 'mac.tail0.ts.net:8443', ...(login ? { 'tailscale-user-login': login } : {}) });
+
+  const page1 = await raw(p.port, '/', served('lucas@example.com'));
+  assert.equal(page1.status, 200, 'the owner\'s phone gets the page');
+  const c = JSON.parse((await raw(p.port, '/api/cockpit', served('lucas@example.com'))).body.toString());
+  assert.equal(c.local, false, 'the phone is not this Mac: localhost links stay closed');
+  assert.equal((await raw(p.port, '/', served('mallory@example.com'))).status, 401, 'another tailnet user');
+  assert.equal((await raw(p.port, '/api/cockpit', served())).status, 401, 'a tagged device: no login from serve');
+  assert.equal((await raw(p.port, '/', { host: 'mac.tail0.ts.net:8443' })).status, 401, 'the tailnet name without serve\'s headers');
+  assert.equal((await raw(p.port, '/apple-touch-icon.png', served())).status, 200, 'install files hold no data and answer anyone serve lets through');
+  assert.equal((await raw(p.port, '/', { ...served('lucas@example.com'), host: 'evil.example' })).status, 421, 'a stray host');
+
+  const d7 = (await p.items()).find(i => i.key === 'D-7')!;
+  const answer = JSON.stringify({ key: 'D-7', rev: d7.rev, text: d7.answers.accept });
+  assert.equal((await raw(p.port, '/api/answer', { ...served('lucas@example.com'), 'x-orch': 'queue', origin: 'https://evil.example' }, 'POST', answer)).status, 403, 'a foreign origin is refused');
+  const ok = await raw(p.port, '/api/answer', { ...served('lucas@example.com'), 'x-orch': 'queue', origin }, 'POST', answer);
+  assert.equal(ok.status, 200, `the page's own https origin may answer: ${ok.body}`);
+  assert.match(p.prompts(), /^w1:p1 D-7: /);
+  assert.equal(JSON.parse(await (await fetch(`${p.base}/api/cockpit`)).text()).local, true, 'a browser on this Mac is still local');
+});
 
 test('the talk panel: orch\'s exchange from its transcript, Just talk and a new topic sent through steer, a screenshot by its path', async t => {
   const p = await page(t);

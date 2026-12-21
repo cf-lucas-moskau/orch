@@ -229,3 +229,45 @@ export function topicFiles(t: TopicView, items: Item[], decisions: { id: string;
   ];
   return { media: [...new Set(media)], docs: [...new Set(docs)] };
 }
+
+// Who may open the cockpit (docs/cockpit.md, On the phone). The 127.0.0.1 listener hears this Mac's own processes,
+// which are trusted, and `tailscale serve`, which proxies the phone's HTTPS requests there: a proxied request carries
+// the X-Forwarded headers or the machine's tailnet name, and passes only with Tailscale-User-Login naming the owner
+// (serve sets it and drops any copy a client sent) or the login cookie. The tailnet listener (100.x:<port>) is reached
+// straight from other devices, so identity headers there could be forged: only the cookie counts.
+// host: the request's Host; 'host' is a stray name (421), 'auth' a request without a valid identity (401).
+export type Access = 'ok' | 'host' | 'auth';
+export type AccessInput = {
+  listener: 'local' | 'tailnet'; host: string; port: number; hosts: string[]; magicDns: string;
+  login?: string; forwarded: boolean; owner: string; cookie: boolean;
+};
+export function access(a: AccessInput): Access {
+  const m = a.host.match(/^(.*?)(?::(\d+))?$/)!, name = m[1].toLowerCase(), p = m[2] ? Number(m[2]) : undefined;
+  const dns = a.magicDns.toLowerCase(), magic = !!dns && (name === dns || name === dns.split('.')[0]);
+  const ours = p === a.port && (a.hosts.includes(name) || name === 'localhost' || magic);
+  if (a.listener === 'tailnet') return !ours ? 'host' : a.cookie ? 'ok' : 'auth';
+  const proxied = a.forwarded || a.login !== undefined || (magic && p !== a.port);
+  if (!proxied) return ours ? 'ok' : 'host';
+  if (!ours && !magic) return 'host';
+  return (!!a.owner && a.login === a.owner) || a.cookie ? 'ok' : 'auth';
+}
+
+// A POST's Origin must be the page's own: one of the hosts this request was made to (its Host, or what serve says
+// it forwarded), or a host the cockpit serves on its own port. Default ports are left out on both sides.
+export function sameOrigin(origin: string, own: string[], ok: (host: string) => boolean): boolean {
+  const norm = (h: string) => h.toLowerCase().replace(/:(443|80)$/, '');
+  const h = origin.replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+  return ok(h) || own.filter(Boolean).some(o => norm(o) === norm(h));
+}
+
+// The web app manifest: a home-screen install opens standalone, without browser bars, on the calls (docs/cockpit.md).
+export function manifest(icons: Record<string, number>) {
+  return {
+    name: 'orch cockpit', short_name: 'orch', id: '/', start_url: '/', scope: '/', display: 'standalone',
+    background_color: '#131210', theme_color: '#131210',
+    icons: Object.entries(icons).filter(([p]) => p.startsWith('/icons/')).flatMap(([src, n]) => {
+      const icon = { src, sizes: `${n}x${n}`, type: 'image/png' };
+      return n >= 512 ? [{ ...icon, purpose: 'any' }, { ...icon, purpose: 'maskable' }] : [{ ...icon, purpose: 'any' }];
+    }),
+  };
+}
