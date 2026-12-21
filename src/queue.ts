@@ -34,6 +34,13 @@ export type Ledger = {
   log: string;
   // GitHub's state of each PR url (OPEN, MERGED, CLOSED); a PR merged outside orch never gets a merge line.
   prStates: Record<string, string>;
+  // The clock for CODEX_HOLD_MS; Date.now() when left out.
+  now?: number;
+  // Per running worker, its newest Codex tool call from the heartbeat (feed/tools), by its worktree; a Codex
+  // permission prompt older than it went through. Left out when the heartbeat could not be read: nothing clears.
+  codexCalls?: Record<string, string>;
+  // herdr's status per pane (blocked, working, done, idle), when herdr answered.
+  panes?: Record<string, string>;
 };
 
 const MEDIA = /(?:^|[\s`'"(<])((?:\/|~\/|\.{0,2}\/?[\w.-]+\/)[^\s`'"()<>]*\.(?:png|jpe?g|gif|webp|mp4|webm|mov))(?=$|[\s`'")>.,;:])/gim;
@@ -103,14 +110,42 @@ function decisions(l: Ledger): Draft[] {
 // A running worker whose latest event is a permission prompt, or a stop that ends on a question nobody answered yet.
 // The key names the occurrence (the event's ts), so an answer to one prompt can never land on the next one.
 // Codex panes have no session id in herdr, so their events are found by the worker's worktree, as the watcher does.
+// A Codex worker's permission prompt waits CODEX_HOLD_MS before it becomes a call: Codex's own approval reviewer clears
+// most within a minute or two, and orch, which the watcher told, approves the rest itself. Codex writes no feed event
+// when its reviewer approves, so the prompt stays the worker's last event for the whole turn. It went through when
+// herdr shows the pane as anything but blocked (an approved command running, however long, shows working), or when a
+// Codex tool call from the worker's worktree came after it (the heartbeat). Only a prompt still on screen surfaces.
+export const CODEX_HOLD_MS = 3 * 60_000;
+type Signals = Pick<Ledger, 'codexCalls' | 'panes'>;
+function latestAsk(w: Worker, feed: FeedEvent[], s: Signals) {
+  const evs = feed.filter(e => (w.sid ? e.sid === w.sid : e.cwd === w.worktree && e.agent === 'codex')).sort((a, b) => a.ts.localeCompare(b.ts));
+  const last = evs.at(-1);
+  const k = last && classify(last);
+  if (!last || (k !== 'blocked' && k !== 'question')) return undefined;
+  const codex = k === 'blocked' && (w.kind === 'codex' || last.agent === 'codex');
+  const pane = s.panes?.[w.pane], call = s.codexCalls?.[w.name] ?? '';
+  if (codex && ((pane !== undefined && pane !== 'blocked') || (call && when(call) > when(last.ts)))) return undefined;
+  return { last, k, codex };
+}
+const held = (a: { last: FeedEvent; codex: boolean }, now: number) => a.codex && now - when(a.last.ts) < CODEX_HOLD_MS;
+// The keys of Codex prompts still inside their hold, so the server rebuilds the moment one of them comes due.
+export function heldCodexBlocks(workers: Worker[], feed: FeedEvent[], now: number, s: Signals = {}): string[] {
+  return workers.filter(w => w.status === 'running').flatMap(w => {
+    const a = latestAsk(w, feed, s);
+    return a && held(a, now) ? [`worker:${w.name}@${a.last.ts}`] : [];
+  });
+}
+const clock = (s: string) => { const d = new Date(s); return Number.isNaN(d.getTime()) ? s : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+
 function workerAsks(l: Ledger): Draft[] {
+  const now = l.now ?? Date.now();
   return l.workers.filter(w => w.status === 'running').flatMap(w => {
-    const evs = l.feed.filter(e => (w.sid ? e.sid === w.sid : e.cwd === w.worktree && e.agent === 'codex')).sort((a, b) => a.ts.localeCompare(b.ts));
-    const last = evs.at(-1);
-    if (!last) return [];
-    const k = classify(last);
-    if (k !== 'blocked' && k !== 'question') return [];
-    const said = k === 'blocked' ? last.msg : [last.msg, last.tail && !last.msg.endsWith(last.tail.slice(-40)) ? `…${last.tail}` : ''].filter(Boolean).join('\n');
+    const a = latestAsk(w, l.feed, l);
+    if (!a || held(a, now)) return [];
+    const { last, k } = a;
+    const said = k === 'blocked'
+      ? a.codex ? `${last.msg}\n\norch answers Codex prompts and was told at ${clock(last.ts)}; you only see one still open after 3 minutes.` : last.msg
+      : [last.msg, last.tail && !last.msg.endsWith(last.tail.slice(-40)) ? `…${last.tail}` : ''].filter(Boolean).join('\n');
     const steer = (t: string) => actions.steer(w.name, t);
     return [{
       key: `worker:${w.name}@${last.ts}`, kind: k, title: k === 'blocked' ? `${w.name} is blocked: ${last.msg}` : `${w.name} asks`,
