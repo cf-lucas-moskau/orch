@@ -7,7 +7,7 @@ import { createInterface } from 'node:readline';
 import type { FeedEvent } from './board.ts';
 import { classify, feedLine, screenTail, workerFor, workerIn } from './triage.ts';
 import { due, finishKey, step as stepFinish, type Finishes } from './finish.ts';
-import { follow as followWorker, herdrFollowed, type Followed, type HerdrReply } from './herdr-watch.ts';
+import { follow as followWorker, herdrFollowed, reviewGate, GRACE_MS, type ReviewGate, type Followed, type HerdrReply } from './herdr-watch.ts';
 import { loadConfig, loadIdeas, openDecisions } from './ideas-io.ts';
 import { bridgeShouldStart, pendingLines } from './ideas.ts';
 import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type LeadPane } from './lead.ts';
@@ -68,7 +68,24 @@ const up = (name: string) => leadUp(readBeat(root, name), record(name), Date.now
 const workerRepo = (name: string) => json('workers.json', []).find((w: any) => w.status === 'running' && w.name === name)?.repo;
 // orch's watcher makes every line, a lead's included, and never drops one: a line of a lead that is up goes to that
 // lead's inbox, which only its watcher prints. A lead's watcher prints only its own lines.
+const reviews: ReviewGate = new Map();
+// A BLOCKED worker line for a pane in Codex's auto-review is held; after the grace it is said once if the pane is
+// still blocked and still reviewing.
+function reviewHeld(line: string): boolean {
+  const pane = /^BLOCKED worker \S+ \[([^\]]+)\]/.exec(line)?.[1];
+  if (!pane || pane === '?') return false;
+  const screen = spawnSync('herdr', ['agent', 'read', pane, '--source', 'visible'], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '';
+  const verdict = reviewGate(reviews, pane, screen, Date.now());
+  if (verdict === 'hold') {
+    setTimeout(() => {
+      const st = spawnSync('herdr', ['agent', 'get', pane], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '';
+      if (/"agent_status":"blocked"/.test(st)) say(line); else reviews.delete(pane);
+    }, GRACE_MS + 1000);
+  }
+  return verdict !== 'say';
+}
 function say(line: string) {
+  if (!me && reviewHeld(line)) return;
   if (!me && line.startsWith('DONE worker ')) saveCapacity(noteDone(capacity(), line, Date.now()));
   const owner = ownerOf(line, workerRepo);
   if (shows(owner, me, up)) return console.log(line);

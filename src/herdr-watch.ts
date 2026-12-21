@@ -18,6 +18,23 @@ export type Followed = { name: string; pane: string; worktree: string; sid?: str
 export const herdrFollowed = <W extends Followed>(workers: W[], hooked: Set<string>): W[] =>
   workers.filter(w => w.status === 'running' && w.pane && w.prompted && !w.sid && !hooked.has(w.worktree));
 
+// Codex's own auto-review (--approve-for-me) shows as blocked while it "Reviewing approval request (Ns ...)" and
+// clears by itself. Such a pane counts as working until it has shown that for GRACE_MS; then it is blocked, said once.
+export const REVIEWING = /Reviewing approval request/;
+export const GRACE_MS = 180_000;
+export type ReviewGate = Map<string, { since: number; said: boolean }>;
+// say: tell the user now. hold: look again once the grace is over. skip: already said for this review.
+// A screen that no longer shows the review (answered, or a real dialog) always says and forgets the pane.
+export function reviewGate(gate: ReviewGate, pane: string, screen: string, now: number): 'say' | 'hold' | 'skip' {
+  if (!REVIEWING.test(screen)) { gate.delete(pane); return 'say'; }
+  const g = gate.get(pane) ?? { since: now, said: false };
+  gate.set(pane, g);
+  if (g.said) return 'skip';
+  if (now - g.since <= GRACE_MS) return 'hold';
+  g.said = true;
+  return 'say';
+}
+
 export const RETRY = 5000;
 export type FollowDeps = {
   get: () => Promise<HerdrReply>;

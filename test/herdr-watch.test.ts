@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { follow, herdrFollowed, settleKey, type Followed, type HerdrReply } from '../src/herdr-watch.ts';
+import { follow, herdrFollowed, reviewGate, settleKey, type ReviewGate, type Followed, type HerdrReply } from '../src/herdr-watch.ts';
 
 type Step = { call: 'get' | 'wait'; until?: string[]; reply: HerdrReply };
 const agent = (agent_status: string, seq: number, completion_seq?: number): HerdrReply =>
@@ -63,6 +63,19 @@ test('a block, answered, then a finish: two reports', async () => {
     get(agent('blocked', 12)), untilWorking(agent('working', 13)), settled(agent('done', 14, 14)),
   ]);
   assert.deepEqual(r.emits, ['blocked blocked', 'done done']);
+});
+
+test('Codex auto-review is held for 3 minutes, then said once; anything else says at once', () => {
+  const gate: ReviewGate = new Map();
+  const rev = '• Reviewing approval request (12s • esc to interrupt)\n› Ask Codex to do anything';
+  assert.equal(reviewGate(gate, 'p1', rev, 0), 'hold');
+  assert.equal(reviewGate(gate, 'p1', rev, 100_000), 'hold');
+  assert.equal(reviewGate(gate, 'p1', rev, 180_000), 'hold');
+  assert.equal(reviewGate(gate, 'p1', rev, 181_000), 'say');
+  assert.equal(reviewGate(gate, 'p1', rev, 400_000), 'skip', 'not repeated for the same request');
+  assert.equal(reviewGate(gate, 'p1', 'Allow command? 1. Yes', 410_000), 'say', 'a real dialog is said now');
+  assert.equal(reviewGate(gate, 'p1', rev, 500_000), 'hold', 'a later review starts its own wait');
+  assert.equal(reviewGate(gate, 'p2', 'Do you want to proceed? ❯ 1. Yes', 0), 'say', 'a Claude dialog is unchanged');
 });
 
 test('herdr follows only prompted workers without a session id or hook events', () => {
