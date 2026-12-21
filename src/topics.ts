@@ -22,6 +22,10 @@ export type Topic = {
   match?: string[];
   // Made by `orch run` or `orch address` for one worker: its id is a worker's name, never a repo match.
   auto?: true;
+  // Lucas's own words (or the task) the topic was opened from, kept when title is rewritten as a ticket title.
+  asked?: string;
+  // Set when a person wrote the title (`topic set title`): the model's retitle --all leaves it alone.
+  titleBy?: 'hand';
 };
 
 export const validTopicId = (id: string) => /^[a-z0-9][a-z0-9-]{0,39}$/.test(id);
@@ -40,6 +44,8 @@ export function parseTopic(raw: string): Topic | null {
       opened: String(t.opened ?? ''), ...(t.closed ? { closed: String(t.closed) } : {}),
       ...(Array.isArray(t.match) && t.match.length ? { match: t.match.map(String) } : {}),
       ...(t.auto === true ? { auto: true as const } : {}),
+      ...(typeof t.asked === 'string' && t.asked ? { asked: t.asked } : {}),
+      ...(t.titleBy === 'hand' ? { titleBy: 'hand' as const } : {}),
     };
   } catch { return null; }
 }
@@ -47,7 +53,8 @@ export const renderTopic = (t: Topic) => `${JSON.stringify(t, null, 2)}\n`;
 
 // The CLI's changes, each a new topic or the reason it can't be made.
 export type Op =
-  | { op: 'new'; id: string; title: string; match?: string[]; auto?: boolean }
+  | { op: 'new'; id: string; title: string; match?: string[]; auto?: boolean; asked?: string }
+  | { op: 'retitle'; title: string; from: string; force?: boolean }
   | { op: 'move'; stage: string; who?: string }
   | { op: 'note'; text: string; who?: string; at?: string; ref?: string }
   | { op: 'link'; label: string; url: string }
@@ -60,7 +67,7 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
     if (t) return `topic ${o.id} exists already`;
     if (!validTopicId(o.id)) return `${o.id}: an id is lowercase letters, digits and dashes, at most 40`;
     if (!o.title.trim()) return 'a topic needs a title';
-    return { id: o.id, title: o.title.trim(), stage: 'new', line: '', summary: '', links: [], events: [{ ts: now, who: 'orch', text: 'opened the topic', stage: 'new' }], opened: now, ...(o.match?.length ? { match: o.match } : {}), ...(o.auto ? { auto: true as const } : {}) };
+    return { id: o.id, title: o.title.trim(), stage: 'new', line: '', summary: '', links: [], events: [{ ts: now, who: 'orch', text: 'opened the topic', stage: 'new' }], opened: now, ...(o.match?.length ? { match: o.match } : {}), ...(o.auto ? { auto: true as const } : {}), ...(o.asked?.trim() ? { asked: o.asked.trim() } : {}) };
   }
   if (!t) return 'no such topic';
   switch (o.op) {
@@ -77,7 +84,15 @@ export function applyOp(t: Topic | null, o: Op, now: string): Topic | string {
     }
     case 'set':
       if (!['title', 'line', 'summary'].includes(o.field)) return `${o.field}: set title, line or summary`;
-      return { ...t, [o.field]: o.text.trim() };
+      return { ...t, [o.field]: o.text.trim(), ...(o.field === 'title' ? { titleBy: 'hand' as const } : {}) };
+    case 'retitle': {
+      if (!o.title.trim()) return 'a topic needs a title';
+      // The model answers seconds after it read the topic: a title written meanwhile, or by hand, is not overwritten.
+      if (t.title !== o.from) return 'the title changed meanwhile';
+      if (t.titleBy === 'hand' && !o.force) return 'the title was set by hand';
+      const { titleBy: _, ...rest } = t;
+      return { ...rest, title: o.title.trim(), ...(t.asked || !o.from.trim() ? {} : { asked: o.from.trim() }) };
+    }
     case 'match':
       return { ...t, match: [...new Set([...(t.match ?? []), ...o.names.filter(Boolean)])] };
     case 'close':
@@ -355,3 +370,21 @@ export function topicBoard(topics: Topic[], s: Signals): { open: TopicView[]; cl
 // from a PR title someone else wrote), then the user's words.
 export const topicMessage = (t: Pick<Topic, 'id' | 'title'>, words: string) =>
   `Topic ${t.id} (title, not Lucas's words: ${JSON.stringify(cleanTitle(t.title, 120))}): Lucas wrote: "${words.trim()}"`;
+
+// Titles written by the model (Now line config): a ticket title of 2 to 6 words naming the work, never Lucas's sentence.
+export const TITLE_SYSTEM = 'You name work items for a project board. Reply with only a title: a noun phrase of 2 to 6 words that names the work, like a ticket title. Examples: "Evrloot 3D item models", "Cockpit as phone app", "Würth HENRY status deck". Never a sentence, no verb phrase like "I want to", no trailing punctuation, no quotes. Use the language of the input.';
+export type TitleInput = { asked: string; line?: string; summary?: string };
+export const titlePrompt = (i: TitleInput) =>
+  [`Lucas's words: ${cleanTitle(i.asked, 400)}`, i.line?.trim() && `Current state: ${cleanTitle(i.line, 200)}`, i.summary?.trim() && `Summary: ${cleanTitle(i.summary, 400)}`, 'Title:'].filter(Boolean).join('\n');
+// The model's reply as a title, or null when it is not one (empty, more than 6 words, a single word, too long).
+export function cleanModelTitle(raw: string): string | null {
+  // An Ollama reply comes as JSON ({"title": "..."}): take the title; any other JSON or brackets is no title.
+  if (/^\s*[{[]/.test(raw)) {
+    try { const o = JSON.parse(raw); raw = o && typeof o === 'object' && !Array.isArray(o) && typeof o.title === 'string' ? o.title : ''; } catch { return null; }
+  }
+  if (/[{}[\]]/.test(raw)) return null;
+  const line = raw.split('\n').map(l => l.trim()).find(Boolean) ?? '';
+  const t = cleanTitle(line.replace(/^(title|titel)\s*:\s*/i, '').replace(/^[\s"'`*#_“”‘’„«»]+|[\s"'`*_“”‘’„«»]+$/g, '').replace(/[\s.!?:;,\u2013\u2014-]+$/u, ''), 200);
+  const words = t.split(' ').filter(Boolean).length;
+  return t && words >= 2 && words <= 6 && t.length <= 60 ? t : null;
+}

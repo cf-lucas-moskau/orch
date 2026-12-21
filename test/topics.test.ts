@@ -5,6 +5,9 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { attachTopic, tryLock } from '../src/topics-io.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { chmodSync } from 'node:fs';
+import { haikuTitle, retitleTopic } from '../src/topics-io.ts';
+import { cleanModelTitle, titlePrompt } from '../src/topics.ts';
 import { applyOp, askTopic, cleanTitle, deriveTopic, parseTopic, placeWorker, topicBoard, topicMessage, workerTopics, type Signals, type Topic } from '../src/topics.ts';
 import { buildQueue, type Ledger } from '../src/queue.ts';
 import type { Worker } from '../src/dispatch.ts';
@@ -355,4 +358,92 @@ test('concurrent writers to one topic lose nothing: every note lands and a close
     assert.deepEqual(t.events.map(e => e.text).filter(x => x.startsWith('note')).sort(), Array.from({ length: 12 }, (_, i) => `note ${i}`).sort());
     assert.deepEqual(readdirSync(join(dir, 'topics')), ['race.json'], 'no lock or temporary file left');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a model reply becomes a ticket title or nothing: 2 to 6 words, no quotes, label, markdown or trailing punctuation', () => {
+  assert.equal(cleanModelTitle('Evrloot 3D item models'), 'Evrloot 3D item models');
+  assert.equal(cleanModelTitle('"Cockpit as phone app."'), 'Cockpit as phone app');
+  assert.equal(cleanModelTitle('Title: **Würth HENRY status deck**\nbecause it is a deck'), 'Würth HENRY status deck');
+  assert.equal(cleanModelTitle('Evrloot'), null, 'one word names nothing');
+  assert.equal(cleanModelTitle('I want to continue working on Evrloot again.'), null, 'a sentence is no title');
+  assert.equal(cleanModelTitle('  \n '), null);
+  assert.equal(cleanModelTitle('{"title":"Evrloot item models"}'), 'Evrloot item models', 'an Ollama JSON reply is read, not stored');
+  assert.equal(cleanModelTitle('{"now":"Rendering sprites."}'), null);
+  assert.equal(cleanModelTitle('{"title": 5}'), null);
+  assert.equal(cleanModelTitle('{"title":"Evrloot'), null);
+  assert.equal(cleanModelTitle('Evrloot [draft] models'), null);
+  assert.match(titlePrompt({ asked: 'I want to continue working on Evrloot again.', line: 'Items live', summary: '' }), /^Lucas's words: I want to continue[^]*Current state: Items live\nTitle:$/);
+});
+
+test('retitle keeps the words the topic came from as asked, and never overwrites an earlier asked', () => {
+  const t = applyOp(null, { op: 'new', id: 'ev', title: 'I want to continue working on Evrloot again.', asked: 'I want to continue working on Evrloot again.' }, '2026-12-21 10:00') as Topic;
+  assert.equal(t.asked, 'I want to continue working on Evrloot again.');
+  const a = applyOp(t, { op: 'retitle', title: 'Evrloot continuation' , from: t.title }, '2026-12-21 10:01') as Topic;
+  assert.deepEqual([a.title, a.asked], ['Evrloot continuation', 'I want to continue working on Evrloot again.']);
+  const old = applyOp(topic('ev2', { title: 'Old sentence title here now' }), { op: 'retitle', title: 'Evrloot items', from: 'Old sentence title here now' }, 'x') as Topic;
+  assert.deepEqual([old.title, old.asked], ['Evrloot items', 'Old sentence title here now']);
+  assert.equal((applyOp(a, { op: 'retitle', title: 'Third title', from: 'Evrloot continuation' }, 'x') as Topic).asked, 'I want to continue working on Evrloot again.');
+  assert.equal(applyOp(t, { op: 'retitle', title: ' ', from: t.title }, 'x'), 'a topic needs a title');
+  assert.equal(applyOp(a, { op: 'retitle', title: 'Late answer', from: 'Evrloot continuation was older' }, 'x'), 'the title changed meanwhile', 'a title written since the model call began wins');
+  assert.equal(parseTopic(JSON.stringify(a))!.asked, a.asked);
+  const hand = applyOp(a, { op: 'set', field: 'title', text: 'Evrloot, my words' }, 'x') as Topic;
+  assert.equal(hand.titleBy, 'hand');
+  assert.equal(parseTopic(JSON.stringify(hand))!.titleBy, 'hand');
+  assert.equal(applyOp(hand, { op: 'retitle', title: 'Model title', from: hand.title }, 'x'), 'the title was set by hand');
+  const forced = applyOp(hand, { op: 'retitle', title: 'Model title', from: hand.title, force: true }, 'x') as Topic;
+  assert.deepEqual([forced.title, forced.titleBy], ['Model title', undefined]);
+  assert.equal((applyOp(hand, { op: 'set', field: 'line', text: 'x' }, 'x') as Topic).titleBy, 'hand', 'other fields keep the mark');
+});
+
+test('Haiku titles topics: created titled with the words kept, retitle --all rewrites open topics, a dead model leaves the old title', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'orch-title-'));
+  t.after(() => { rmSync(dir, { recursive: true, force: true }); delete process.env.ORCH_CLAUDE; delete process.env.ORCH_NOW; process.env.ORCH_NOW = 'off'; });
+  const fake = (result: string, code = 0) => {
+    const bin = join(dir, 'claude');
+    writeFileSync(bin, `#!/bin/bash\ncat > "${dir}/stdin"\nprintf '%s' '${JSON.stringify({ type: 'result', is_error: false, result })}'\nexit ${code}\n`);
+    chmodSync(bin, 0o755);
+    process.env.ORCH_CLAUDE = bin;
+  };
+  process.env.ORCH_NOW = 'haiku';
+  fake('"Evrloot 3D item models."');
+  assert.equal(await haikuTitle(dir, { asked: 'I want to continue working on Evrloot again.' }), 'Evrloot 3D item models');
+  assert.match(readFileSync(join(dir, 'stdin'), 'utf8'), /Lucas's words: I want to continue working on Evrloot again\./);
+  const orch = (...args: string[]) => spawnSync(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, '../src/orch.ts'), 'topic', ...args],
+    { encoding: 'utf8', env: { ...process.env, ORCH_DIR: dir } });
+  assert.equal(orch('new', 'ev', 'I want to continue working on Evrloot again.').status, 0);
+  let ev = parseTopic(readFileSync(join(dir, 'topics', 'ev.json'), 'utf8'))!;
+  assert.deepEqual([ev.title, ev.asked], ['Evrloot 3D item models', 'I want to continue working on Evrloot again.']);
+  assert.equal(orch('new', 'cp', 'Cockpit phone').status, 0);
+  fake('Cockpit as phone app');
+  const all = orch('retitle', '--all');
+  assert.equal(all.status, 0, all.stderr);
+  assert.match(all.stdout, /^ev\s+Evrloot 3D item models -> Cockpit as phone app$/m);
+  assert.match(all.stdout, /^cp\s+Evrloot 3D item models -> Cockpit as phone app$/m);
+  ev = parseTopic(readFileSync(join(dir, 'topics', 'ev.json'), 'utf8'))!;
+  assert.deepEqual([ev.title, ev.asked], ['Cockpit as phone app', 'I want to continue working on Evrloot again.'], 'the words survive a retitle');
+  fake('this is far too long to be any kind of a title at all', 0);
+  assert.equal(await retitleTopic(dir, 'ev', '2026-12-21 10:00'), null);
+  fake('x', 1);
+  assert.equal(await haikuTitle(dir, { asked: 'x' }), null);
+  assert.equal(parseTopic(readFileSync(join(dir, 'topics', 'ev.json'), 'utf8'))!.title, 'Cockpit as phone app', 'a failed call keeps the title');
+  fake('Fresh model title');
+  assert.equal(orch('set', 'cp', 'title', 'My own title').status, 0);
+  const keep = orch('retitle', '--all');
+  assert.match(keep.stdout, /^cp\s+kept \(set by hand\): My own title$/m);
+  assert.equal(parseTopic(readFileSync(join(dir, 'topics', 'cp.json'), 'utf8'))!.title, 'My own title');
+  assert.equal(orch('retitle', 'cp').status, 0);
+  assert.equal(parseTopic(readFileSync(join(dir, 'topics', 'cp.json'), 'utf8'))!.title, 'Fresh model title', 'naming the topic retitles it');
+  assert.equal(orch('set', 'cp', 'title', 'Hand again').status, 0);
+  assert.match(orch('retitle', '--all', '--force').stdout, /^cp\s+Hand again -> Fresh model title$/m);
+  const slow = join(dir, 'claude');
+  writeFileSync(slow, `#!/bin/bash\ncat >/dev/null\nsleep 1\nprintf '%s' '${JSON.stringify({ type: 'result', is_error: false, result: 'Slow model title' })}'\n`);
+  const racing = retitleTopic(dir, 'cp', '2026-12-21 11:00');
+  await new Promise(r => setTimeout(r, 300));
+  assert.equal(orch('set', 'cp', 'title', 'Written meanwhile').status, 0);
+  assert.equal(await racing, null);
+  assert.equal(parseTopic(readFileSync(join(dir, 'topics', 'cp.json'), 'utf8'))!.title, 'Written meanwhile', 'the late answer did not clobber it');
+  process.env.ORCH_NOW = 'off';
+  assert.equal(await haikuTitle(dir, { asked: 'x y' }), null, 'off means no call');
+  assert.equal(orch('new', 'plain', 'Plain fallback words').status, 0);
+  assert.equal(parseTopic(readFileSync(join(dir, 'topics', 'plain.json'), 'utf8'))!.title, 'Plain fallback words');
 });

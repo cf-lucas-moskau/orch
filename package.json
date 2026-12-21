@@ -5,7 +5,7 @@
   "scripts": {
     "setup": "node --experimental-strip-types --no-warnings src/setup.ts",
     "start": "claude -n orch --remote-control orch --plugin-dir ./mod",
-    "test": "node --experimental-strip-types --no-warnings --test test/*.test.ts",
+    "test": "ORCH_NOW=off node --experimental-strip-types --no-warnings --test test/*.test.ts",
     "board": "node --experimental-strip-types --no-warnings src/cli.ts",
     "watch": "node --experimental-strip-types --no-warnings src/watch.ts",
     "state": "node --experimental-strip-types --no-warnings src/state-run.ts",

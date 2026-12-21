@@ -554,6 +554,24 @@ function talker(p: { base: string }) {
   return { talk, until, send, show };
 }
 
+test('a New topic is made and sent at once with a quick title; Haiku retitles it in the background, once', async t => {
+  const fake = mkdtempSync(join(tmpdir(), 'orch-title-claude-'));
+  t.after(() => rmSync(fake, { recursive: true, force: true }));
+  writeFileSync(join(fake, 'claude'), `#!/bin/bash\ncat >/dev/null\necho x >> "${fake}/calls"\nsleep 3\nprintf '%s' '${JSON.stringify({ is_error: false, result: 'Warema story for Tobi' })}'\n`);
+  chmodSync(join(fake, 'claude'), 0o755);
+  const p = await page(t, 0, { ORCH_NOW: 'haiku', ORCH_CLAUDE: join(fake, 'claude'), ORCH_NOW_TICK_MS: '60000' });
+  const { send } = talker(p);
+  const file = join(p.dir, 'topics', 'plan-warema-story-tobi.json');
+  const t0 = Date.now();
+  assert.equal((await send({ target: { kind: 'new' }, text: 'Plan the Warema story for Tobi. Short.' })).status, 200);
+  assert.ok(Date.now() - t0 < 2500, 'the message did not wait for the model');
+  const first = JSON.parse(readFileSync(file, 'utf8'));
+  assert.deepEqual([first.title, first.asked], ['Plan the Warema story for Tobi.', 'Plan the Warema story for Tobi. Short.']);
+  for (let i = 0; i < 60 && JSON.parse(readFileSync(file, 'utf8')).title !== 'Warema story for Tobi'; i++) await new Promise(r => setTimeout(r, 200));
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).title, 'Warema story for Tobi');
+  assert.equal(readFileSync(join(fake, 'calls'), 'utf8').trim().split('\n').length, 1, 'one model call');
+});
+
 test('a talk message waits in the outbox: pending until it goes, Undo gives nothing to orch', async t => {
   const p = await page(t, 1500);
   const { talk, send } = talker(p);
