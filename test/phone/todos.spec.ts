@@ -2,6 +2,8 @@
 // right is done and left is drop (with Undo), a long press lifts a row to drag it, and a to-do opens as its own page
 // with its own history entry. Each test has its own cockpit, so what one ticks or moves never shows in another.
 import type { Page } from '@playwright/test';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { startCockpit, type Cockpit } from '../fixtures/cockpit-server.ts';
 import { expect, seed, test, touchDrag } from './seed.ts';
 
@@ -17,7 +19,7 @@ const shot = (page: Page, name: string) => page.screenshot({ path: `test-results
 const row = (id: string) => `#todos .todo[data-key="${id}"]`;
 const ids = (page: Page) => page.locator('#todos .todo').evaluateAll(els => els.map(e => (e as HTMLElement).dataset.key));
 // A finger held on the element, then moved by dy in steps, then let go (pointer events, as the desktop's drag reads).
-async function holdAndDrag(page: Page, sel: string, holdMs: number, dy: number) {
+async function holdAndDrag(page: Page, sel: string, holdMs: number, dy: number, beforeUp = 0) {
   const b = (await page.locator(sel).boundingBox())!, x = b.x + b.width / 2, y = b.y + b.height / 2;
   const fire = (type: string, py: number) => page.evaluate(({ type, x, py, sel }) => {
     const target = (window as any).__held ??= document.querySelector(sel);
@@ -27,6 +29,7 @@ async function holdAndDrag(page: Page, sel: string, holdMs: number, dy: number) 
   await fire('pointerdown', y);
   await page.waitForTimeout(holdMs);
   for (let i = 1; i <= 8; i++) { await fire('pointermove', y + (dy * i) / 8); await page.waitForTimeout(16); }
+  await page.waitForTimeout(beforeUp);
   await fire('pointerup', y + dy);
 }
 
@@ -182,4 +185,115 @@ test('ticking or dropping from the page closes it; another tab leaves it', async
   await page.locator('#tabbar [data-go="todos"]').tap();
   await expect(page.locator('#todos .todo:visible')).toHaveCount(1);
   await expect(page.locator('#todoBack')).toBeHidden();
+});
+
+// Review round 1.
+const addTodos = (n: number) => {
+  for (let i = 10; i < 10 + n; i++) writeFileSync(join(c.dir, 'todos', `T-${i}.json`), JSON.stringify({ id: `T-${i}`, text: `Extra to-do number ${i} for a long list`, source: { kind: 'you' }, status: 'open', owner: 'lucas', links: [], created: '2026-12-01 09:00', updated: '2026-12-01 09:00' }));
+};
+
+test('‹ To-dos closes the page for good and puts the list back where it was scrolled', async ({ page }) => {
+  addTodos(20);
+  await page.reload();
+  await expect(page.locator('#todos .todo')).toHaveCount(23);
+  await page.evaluate(() => scrollTo(0, 400));
+  await page.waitForTimeout(100);
+  const at = await page.evaluate(() => scrollY);
+  expect(at).toBeGreaterThan(300);
+  const t = page.locator(row('T-20'));
+  await page.touchscreen.tap(...await t.boundingBox().then(b => [b!.x + b!.width / 2, b!.y + 20] as [number, number]));
+  await expect(page).toHaveURL(/#\/todos\/T-20$/);
+  await page.locator('#todoBack button').tap();
+  await expect(page).toHaveURL(/#\/todos$/);
+  await page.waitForTimeout(800);
+  await expect(page.locator('#todos .todo.page')).toHaveCount(0);
+  await expect(page.locator('body')).not.toHaveClass(/todopage/);
+  await expect(page.locator('#todos .todo:visible')).toHaveCount(23);
+  expect(Math.abs(await page.evaluate(() => scrollY) - at)).toBeLessThan(4);
+});
+
+test('closing the page while its box has the keyboard brings the tab bar back', async ({ page }) => {
+  await page.locator(`${row('T-1')} .tt`).tap();
+  await page.locator(`${row('T-1')} textarea[data-todo]`).tap();
+  await expect(page.locator('#tabbar')).toBeHidden();
+  await page.locator('#todoBack button').tap();
+  await expect(page.locator('body')).not.toHaveClass(/typing/);
+  await expect(page.locator('#tabbar')).toBeVisible();
+  // The same by the edge swipe (history back).
+  await page.locator(`${row('T-1')} .tt`).tap();
+  await page.locator(`${row('T-1')} textarea[data-todo]`).tap();
+  await expect(page.locator('#tabbar')).toBeHidden();
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/todos$/);
+  await expect(page.locator('body')).not.toHaveClass(/typing/);
+  await expect(page.locator('#tabbar')).toBeVisible();
+});
+
+test('the links in an unfolded done to-do take their taps', async ({ page }) => {
+  await page.locator(`${row('T-1')} .tick`).tap();
+  await expect(page.locator(row('T-1'))).toHaveCount(0);
+  await page.locator('#toast').evaluate(t => { t.innerHTML = ''; });
+  await page.locator('.tdone-t').tap();
+  const done = page.locator('#todoDone .todo').filter({ hasText: 'Answer Alex' });
+  await done.locator('.tt').tap();
+  const link = done.locator('.tlinks a');
+  await expect(link).toHaveText('Contract draft');
+  const b = (await link.boundingBox())!;
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('a')?.textContent, { x: b.x + b.width / 2, y: b.y + b.height / 2 })).toBe('Contract draft');
+  const popup = page.waitForEvent('popup');
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  expect((await popup).url()).toContain('example.com/draft');
+  await expect(done).toHaveClass(/open/);
+});
+
+test('the click a long-press drag\'s release brings opens nothing, however long the drag took', async ({ page }) => {
+  await holdAndDrag(page, row('T-3'), 500, 0, 1200);
+  // The click that follows the release, on the row it went down on.
+  await page.evaluate(() => (window as any).__held.click());
+  await page.waitForTimeout(300);
+  await expect(page).toHaveURL(/#\/todos$/);
+  await expect(page.locator('body')).not.toHaveClass(/todopage/);
+  // A tap after that opens the page as ever.
+  await page.locator(`${row('T-3')} .tt`).tap();
+  await expect(page).toHaveURL(/#\/todos\/T-3$/);
+});
+
+test('turning from desktop to phone width shows the list even when the desktop board was folded', async ({ page }) => {
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(page.locator('body')).not.toHaveClass(/phone/);
+  await page.locator('#todoMin').click();
+  await expect(page.locator('#todoBody')).toBeHidden();
+  await page.setViewportSize(size);
+  await expect(page.locator('body')).toHaveClass(/phone/);
+  await expect(page.locator('#todoBody')).toBeVisible();
+  await expect(page.locator('#todos .todo:visible')).toHaveCount(3);
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(page.locator('#todoBody')).toBeHidden();
+});
+
+test('a swipe whose row is rebuilt under the finger is disarmed and does nothing', async ({ page }) => {
+  const fire = (type: string, x: number, on: string) => page.evaluate(({ type, x, on }) => {
+    const el = on === 'held' ? (window as any).__swiped : ((window as any).__swiped = document.querySelector(on)!);
+    const y = 300, e = new Event(type, { bubbles: true });
+    Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [{ identifier: 4, target: el, clientX: x, clientY: y }] });
+    (on === 'doc' ? document : el).dispatchEvent(e);
+  }, { type, x, on });
+  await fire('touchstart', 40, row('T-3'));
+  for (const x of [80, 140, 220, 300]) await fire('touchmove', x, 'held');
+  await expect(page.locator(row('T-3'))).toHaveClass(/armed/);
+  // A poll brings a changed T-3: its row is rebuilt mid-swipe.
+  const f = join(c.dir, 'todos', 'T-3.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), text: 'Send ITC a rough overview, now with dates' }));
+  await expect(page.locator(row('T-3'))).toContainText('now with dates', { timeout: 15_000 });
+  await expect(page.locator(row('T-3'))).not.toHaveClass(/armed|swiping/);
+  // The finger goes on and lets go far right: nothing happens.
+  await fire('touchmove', 320, 'doc');
+  await fire('touchend', 320, 'doc');
+  await page.waitForTimeout(800);
+  await expect(page.locator(row('T-3'))).toHaveCount(1);
+  await expect(page.locator('#toast')).not.toContainText('Done:');
+  // A fresh swipe on the new row works.
+  await touchDrag(page, row('T-3'), 260, 4);
+  await expect(page.locator('#toast')).toContainText('Done: Send ITC a rough overview, now with dates');
 });

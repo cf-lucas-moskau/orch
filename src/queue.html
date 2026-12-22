@@ -591,7 +591,7 @@ body.phone .todo .tt.fold i { display: none; }
 /* The title's button covers the whole row, so a tap anywhere on it opens the page: WebKit snaps a tap on a plain
    part of the row to the nearest control, which would be the ring. The ring and the chips sit above it. */
 body.phone .todo:not(.page) .tt.fold::before { content: ''; position: absolute; inset: 0; }
-body.phone .todo .tick, body.phone .todo .tm .tchip, body.phone .todo .tm a.tsrc { position: relative; z-index: 1; }
+body.phone .todo .tick, body.phone .todo .tm .tchip, body.phone .todo .tm a.tsrc, body.phone .todo .tfold { position: relative; z-index: 1; }
 body.phone .todo .tm { grid-column: 2; grid-row: 2; padding-bottom: 6px; }
 body.phone .todo .tm .tchip, body.phone .todo .tm a.tsrc { display: inline-flex; align-items: center; min-height: 24px; font-size: 13px; padding: 2px 10px;
   border: 10px solid transparent; margin: -10px -10px; background-clip: padding-box; box-sizing: content-box; }
@@ -1295,7 +1295,9 @@ document.addEventListener('pointermove', e => {
 });
 function endDrag(commit) {
   if (!drag) return;
-  const { id, row, on } = drag;
+  const { id, row, on, held } = drag;
+  // A drag a long press began: the one click its release brings opens nothing (the row may be rebuilt by then).
+  if (held) swallowClick(row, '#todos .todo');
   row.classList.remove('lifted'); row.style.transform = ''; document.body.classList.remove('dragging');
   drag = null;
   // Rows ticked or dropped elsewhere during the drag stayed on the page; the move names only live ones.
@@ -2091,6 +2093,8 @@ function applyPhone() {
   $('todoInput').placeholder = on ? 'Write it down' : 'Write it down, Enter adds';
   if (on) showTab(SH.tab, { keep: true });
   else { delete document.body.dataset.tab; document.body.classList.remove('typing'); closeReply(); closeTodoPage({ back: false }); document.body.style.removeProperty('--barh'); }
+  // What differs between the two layouts (the folded board, the bar's room) is drawn again for the one now shown.
+  if (S.data) render();
 }
 function showTab(tab, { keep = false } = {}) {
   if (!TABS.includes(tab)) tab = 'calls';
@@ -2291,22 +2295,36 @@ function openTodoPage(id, push = true) {
 function closeTodoPage({ back = true } = {}) {
   if (!S.todoPage) return;
   const id = S.todoPage;
-  S.todoPage = null; S.todoOpen.delete(id);
+  S.todoPage = null; S.todoOpen.delete(id); SH.pendingPage = null;
   document.body.classList.remove('todopage');
+  // Its box goes with the page, and a box taken out under the keyboard sends no focusout: typing ends here.
+  if (document.activeElement?.closest?.('.todo')) document.activeElement.blur();
   if (viewOf(location.hash).id) { if (back && history.state?.todo === id) history.back(); else history.replaceState(null, '', '#/todos'); }
-  render(); scrollTo(0, SH.listScroll ?? 0);
+  render();
+  if (!typable(document.activeElement)) document.body.classList.remove('typing');
+  scrollTo(0, SH.listScroll ?? 0);
 }
-// The address says which page shows: back, forward, a reload or a link.
+// The address says which page shows: back, forward, a reload or a link. One asked for before the board loaded waits
+// in SH.pendingPage; only that opens from a render, so a page being closed (its address goes on history.back(), a
+// moment later) never opens again from its own render.
+SH.pendingPage = viewOf(location.hash).id;
 function syncView() {
   const v = viewOf(location.hash);
-  if (v.id && S.todoPage !== v.id) { if (S.data) openTodoPage(v.id, false); }
+  if (v.id && S.todoPage !== v.id) { if (S.data) openTodoPage(v.id, false); else SH.pendingPage = v.id; }
   else if (!v.id && S.todoPage) closeTodoPage({ back: false });
 }
 function todosShell() {
   if (!isPhone()) return;
-  // A page asked for before the board loaded opens once it has; a to-do that left the board (ticked, dropped) closes its page.
-  const v = viewOf(location.hash);
-  if (v.id && !S.todoPage && document.body.dataset.tab === 'todos' && S.data.todos.open.some(r => r.id === v.id)) return openTodoPage(v.id, false);
+  // A row being swiped that this render rebuilt is let go: the new row never showed the swipe, and the finger's later
+  // events go to the old one, out of the page.
+  if (tswipe && !tswipe.row.isConnected) endTodoSwipe(false);
+  const id = SH.pendingPage;
+  if (id && !S.todoPage && document.body.dataset.tab === 'todos') {
+    SH.pendingPage = null;
+    if (S.data.todos.open.some(r => r.id === id)) return openTodoPage(id, false);
+    if (viewOf(location.hash).id === id) history.replaceState(null, '', '#/todos');
+  }
+  // A to-do that left the board (ticked, dropped) closes its page.
   if (S.todoPage && !S.data.todos.open.some(r => r.id === S.todoPage)) closeTodoPage({ back: false });
 }
 // A tap anywhere on a row that is not one of its own controls opens it.
@@ -2326,10 +2344,9 @@ document.addEventListener('pointerdown', e => {
   h.timer = setTimeout(() => {
     if (hold !== h || !row.isConnected) return;
     hold = null;
-    drag = { id: h.id, row, grip: row, y0: h.y + scrollY, on: true };
+    drag = { id: h.id, row, grip: row, y0: h.y + scrollY, on: true, held: true };
     row.classList.add('lifted'); document.body.classList.add('dragging');
     try { row.setPointerCapture(h.pid); } catch {}
-    swallowClick(row);
   }, TODO_HOLD);
 });
 document.addEventListener('pointermove', e => {
@@ -2349,7 +2366,8 @@ document.addEventListener('touchstart', e => {
 }, { passive: true });
 document.addEventListener('touchmove', e => {
   if (!tswipe || tswipe.lock === 'y') return;
-  if (drag) { endTodoSwipe(false); return; }
+  // A row rebuilt under the finger (a poll changed it) disarms the swipe: the new row never showed it.
+  if (drag || !tswipe.row.isConnected) { endTodoSwipe(false); return; }
   const dx = e.touches[0].clientX - tswipe.x, dy = e.touches[0].clientY - tswipe.y;
   tswipe.lock ??= swipeLock(dx, dy);
   if (tswipe.lock !== 'x') return;
@@ -2364,9 +2382,10 @@ document.addEventListener('touchmove', e => {
 function endTodoSwipe(commit) {
   if (!tswipe) return;
   const s = tswipe; tswipe = null;
-  const act = commit && s.lock === 'x' ? todoSwipe(s.dx, s.row.offsetWidth) : null;
+  const act = commit && s.lock === 'x' && s.row.isConnected ? todoSwipe(s.dx, s.row.offsetWidth) : null;
   s.row.classList.remove('swiping', 'armed'); s.row.style.removeProperty('--dx');
   if (s.lock === 'x') swallowClick(s.row);
+  // The action is the to-do's, by its id, whatever became of the element.
   if (act) todoOp(s.id, act);
 }
 document.addEventListener('touchend', () => endTodoSwipe(true));
