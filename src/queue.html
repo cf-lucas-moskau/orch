@@ -819,7 +819,7 @@ body.phone .gal-nav button { min-height: 44px; }
 <script type="module">
 import { patchHtml, patchList } from '/cockpit-patch.js?v=__COCKPIT_VERSION__';
 import { linkView } from '/cockpit-links.js?v=__COCKPIT_VERSION__';
-import { BAR_LOCK, LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, TODO_HOLD, TOPIC_CLOSE_W, LANE_NEXT, badges, laneFold, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, TIMELINE_STEP, todoSwipe, topicReveal, viewOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
+import { BAR_LOCK, LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, TODO_HOLD, TOPIC_CLOSE_W, LANE_NEXT, FILES_STEP, badges, laneFold, mediaPage, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, TIMELINE_STEP, todoSwipe, topicReveal, viewOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
 // The server's version of this page (src/queue-run.ts PAGE_VERSION): a poll naming another means the cockpit restarted on new code.
 const PAGE_VERSION = '__COCKPIT_VERSION__';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
@@ -864,7 +864,7 @@ const S = {
   rawOpen: new Set(),
   // The phone's topics: the topic page shown, its ••• menu, the segment picked per topic, how much of each timeline
   // shows, each live card's fold, whether shipped topics are unfolded, and the worker sheet (and whether it is tall).
-  topicPage: null, menu: false, segment: {}, tlShown: {}, laneFold: {}, shipOpen: false, sheet: null, sheetTall: false,
+  topicPage: null, menu: false, segment: {}, tlShown: {}, filesShown: {}, laneFold: {}, shipOpen: false, sheet: null, sheetTall: false,
 };
 // Drafts the previous page kept when the cockpit restarted on new code (newVersion), back in their boxes.
 try {
@@ -2065,6 +2065,13 @@ function backDiscard(id) {
   T.back.splice(i, 1); saveBack(); renderTalk();
 }
 function openTopicFromTalk(id) {
+  // On the phone a topic link is the Topics tab's page of it (an archived one too, with Reopen there).
+  if (isPhone()) {
+    if (!topicOf(id) && !archivedOf(id)) return toast(`${topicTitle(id) ?? id} is gone.`);
+    closeTodoPage({ back: false });
+    if (document.body.dataset.tab !== 'topics') showTab('topics');
+    return openTopicPage(id);
+  }
   if (!S.data.topics.some(t => t.id === id)) return toast(`${topicTitle(id) ?? id} is closed; Reopen it from the archive.`);
   S.view = 'now'; S.open = id; render();
   // Below the docked width the panel covers the page: step out of the way. On the phone: to the Topics tab.
@@ -2140,10 +2147,18 @@ document.addEventListener('click', e => {
     return void navigator.clipboard?.writeText(url).then(() => toast('Link copied.'), () => toast(url));
   }
   if (d.seg) { S.segment[S.topicPage] = d.seg; render(); return; }
+  if (d.filesmore) { S.filesShown[d.filesmore] = (S.filesShown[d.filesmore] ?? FILES_STEP) + FILES_STEP; render(); return; }
   if (d.tlmore) { S.tlShown[d.tlmore] = (S.tlShown[d.tlmore] ?? TIMELINE_STEP) + TIMELINE_STEP; render(); return; }
   if (d.sheetx) return closeSheet();
   // The way on from the sheet takes the sheet's place in history: back from there goes to the list, not the sheet.
-  if (d.wanswer) { const key = d.wanswer; dropSheet(); showTab('calls'); S.focus = key; render(); document.querySelector(`.ask[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' }); return; }
+  // Answer the call opens that call (by its key) or none: one answered or gone meanwhile says so, never another.
+  if (d.wanswer) {
+    const key = d.wanswer;
+    if (!askState().ordered.some(a => a.key === key)) { toast('That call is answered or gone.'); return paintSheet(); }
+    dropSheet(); showTab('calls'); S.focus = key; render();
+    document.querySelector(`.ask[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' });
+    return;
+  }
   if (d.wtopic) {
     // list: the entry before is the topics list, so ‹ Topics may step back to it; from another tab it may not.
     const id = d.wtopic, had = dropSheet(), list = document.body.dataset.tab === 'topics';
@@ -2649,7 +2664,6 @@ function renderTopicPage() {
     t.lanes.forEach((l, i) => {
       const el = box.querySelector(`[data-lane="${CSS.escape(l.name)}"]`), fold = laneFold(i, S.laneFold[l.name]);
       el.dataset.fold = fold;
-      if (fold === 'full') S.rawOpen.add(l.name); else S.rawOpen.delete(l.name);
       paintLane(el, l);
     });
   } else if (seg === 'timeline') {
@@ -2667,8 +2681,13 @@ function renderTopicPage() {
     }).join('')}</ol>${t.events.length > shown ? `<button class="more tp-more-ev" data-tlmore="${esc(id)}">${Math.min(TIMELINE_STEP, t.events.length - shown)} earlier</button>` : ''}` : '<p class="dim">No events yet.</p>');
   } else {
     body.dataset.part = 'files';
-    patchHtml(body, JSON.stringify(['files', links, docs, t.media]), `${links.length || docs.length ? `<div class="chips tp-files">${linkChips(links, docs, 'topic:' + id)}</div>` : ''}
-      ${t.media.length ? `<div class="thumbs tp-grid">${thumbs(t.media, 'topic:' + id)}</div>` : ''}`);
+    // Pictures newest first, FILES_STEP at a time, each loaded only as it scrolls near; a clip is a label until opened.
+    // data-i stays the picture's place in the topic's media, which the gallery counts in.
+    const pics = mediaPage(t.media, S.filesShown[id]);
+    patchHtml(body, JSON.stringify(['files', links, docs, t.media, pics.length]), `${links.length || docs.length ? `<div class="chips tp-files">${linkChips(links, docs, 'topic:' + id)}</div>` : ''}
+      ${pics.length ? `<div class="thumbs tp-grid">${pics.map(({ p, i }) => `<button class="thumb" data-gal="topic:${esc(id)}" data-i="${i}" aria-label="${esc(base(p))}">${isVideo(p)
+        ? '<span class="play">CLIP</span>' : `<img src="/media?p=${encodeURIComponent(p)}" alt="" loading="lazy" decoding="async">`}</button>`).join('')}</div>` : ''}
+      ${t.media.length > pics.length ? `<button class="more tp-more-ev" data-filesmore="${esc(id)}">${Math.min(FILES_STEP, t.media.length - pics.length)} more</button>` : ''}`);
   }
   // The box: Send is live with words and nothing on its way; the note's state under it, as in the desktop's deep dive.
   const sv = S.data.tells?.[id], loc = S.tellLocal[id];
@@ -2690,6 +2709,8 @@ document.addEventListener('click', e => {
   if (!lane || e.target.closest('button, a')) return;
   const name = lane.dataset.lane, now = lane.dataset.fold;
   S.laneFold[name] = LANE_NEXT[now] ?? 'open';
+  // Full shows the last calls; Hide on the card folds them away again until the next time it goes full.
+  if (S.laneFold[name] === 'full') S.rawOpen.add(name); else S.rawOpen.delete(name);
   render();
 });
 // The ••• menu shuts on a tap anywhere outside it, and that tap does nothing else, as an iOS menu.
@@ -2703,6 +2724,11 @@ document.addEventListener('click', e => {
   if (!isPhone() || S.topicPage) return;
   const arch = e.target.closest?.('#tarch .arch[data-arch]');
   if (arch && !e.target.closest('button')) return openTopicPage(arch.dataset.arch);
+  // The whole row opens it: its chips and padding as much as its title (one open on Close shuts instead).
+  const row = e.target.closest?.('#tlist .topic');
+  if (!row?.dataset.key || e.target.closest('button, a')) return;
+  if (row.classList.contains('revealed')) return void row.classList.remove('revealed');
+  openTopicPage(row.dataset.key);
 });
 // The worker sheet: what the desktop's hover showed, readable, with the way on. It has its own history entry, so the
 // edge swipe closes it; so do the dim area, a drag down and ×.
@@ -2741,7 +2767,10 @@ function paintSheet() {
   const c = S.data.workers.cards.find(x => x.name === S.sheet);
   if (!c) return;
   const topic = c.topic ? topicOf(c.topic) : null;
-  const call = S.data.asks.find(a => a.who?.split(/[\s(]/)[0] === c.name);
+  // The worker's own open call: its prompt or question (keyed worker:<name>@...), else a merge it asks for; never a
+  // decision whose session happens to share the name, nor one already answered.
+  const open = askState().ordered.filter(a => a.kind !== 'decision' && a.who?.split(/[\s(]/)[0] === c.name);
+  const call = open.find(a => a.key.startsWith(`worker:${c.name}@`)) ?? open[0];
   const sheet = $('wsheet');
   sheet.hidden = false; $('wdim').hidden = false;
   sheet.classList.toggle('tall', !!S.sheetTall);
@@ -2775,6 +2804,8 @@ document.addEventListener('touchend', () => {
   if (act === 'close') return closeSheet();
   S.sheetTall = act === 'tall'; paintSheet();
 });
+// A drag the system takes over (a call, a notification pulled down) leaves the sheet as it was.
+document.addEventListener('touchcancel', () => { if (!sdrag) return; sdrag = null; $('wsheet').style.transform = ''; });
 $('wdim').addEventListener('click', () => closeSheet());
 // A topic row swiped left opens on its Close button (TOPIC_REVEAL); a tap anywhere else, or a swipe back, shuts it.
 let tpswipe = null;

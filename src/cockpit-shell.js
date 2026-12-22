@@ -85,6 +85,10 @@ export function segmentOf(t, picked) {
 // The timeline newest first, TIMELINE_STEP at a time.
 export const TIMELINE_STEP = 30;
 export const timelineOf = (events, shown = TIMELINE_STEP) => events.slice().reverse().slice(0, shown);
+// A topic's pictures on the phone's Files: newest (last added) first, FILES_STEP at a time, each with its place in the
+// topic's own list (the gallery's index).
+export const FILES_STEP = 12;
+export const mediaPage = (media, shown = FILES_STEP) => media.map((p, i) => ({ p, i })).reverse().slice(0, shown);
 // The worker pills in the order the eye needs them: waiting on you, building or in check, parked; by name inside each.
 const PILL_RANK = { you: 0, build: 1, check: 1, parked: 2 };
 export const pillsOf = cards => cards.slice().sort((a, b) => (PILL_RANK[a.stage] ?? 1) - (PILL_RANK[b.stage] ?? 1) || a.name.localeCompare(b.name));

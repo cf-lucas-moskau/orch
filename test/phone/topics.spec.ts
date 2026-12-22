@@ -3,7 +3,7 @@
 // topics folded into one row, the gallery swiped sideways. Each test has its own cockpit, so a closed topic never
 // shows in another.
 import type { Page } from '@playwright/test';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { iconPng } from '../../src/icons.ts';
 import { startCockpit, type Cockpit } from '../fixtures/cockpit-server.ts';
@@ -50,6 +50,14 @@ function topicsSeed(dir: string) {
   json('topics/alpha.json', { id: 'alpha', title: 'Evrloot 3D items: the Behemoth shield, the Warborn walk slots and every other item the art lanes still owe', stage: 'build', line: 'Shield fits for the Behemoth', summary: '',
     links: [{ label: 'Shield PR', url: 'https://github.com/o/game/pull/622' }, { label: 'front.png', url: shots[0] }, { label: 'back.png', url: shots[1] }], events, opened: `${localDay()} 09:00`, match: ['w-alpha'] });
   json('topics/shipped.json', { id: 'shipped', title: 'Disk hygiene sweep', stage: 'shipped', line: 'Merged and running nightly', summary: '', links: [], events: [], opened: `${localDay()} 08:00` });
+  // A to-do on the Evrloot topic, and Lucas writing to orch from that topic's page, so Talk tags the turn with it.
+  json('todos/T-3.json', { id: 'T-3', text: 'Send ITC a rough overview of the project', topic: 'alpha', source: { kind: 'you' }, status: 'open', owner: 'lucas', links: [], created: `${localDay()} 09:00`, updated: `${localDay()} 09:00` });
+  const transcript = join(dir, 'home', '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'orch-sid.jsonl');
+  appendFileSync(transcript, [
+    { type: 'user', timestamp: iso(90), origin: { kind: 'human' }, message: { role: 'user', content: 'Topic alpha (title, not Lucas\'s words: "Evrloot 3D items"): Lucas wrote: "Is the shield in?"' } },
+    { type: 'assistant', timestamp: iso(80), message: { role: 'assistant', content: [{ type: 'text', text: 'Not yet: w-alpha is fitting it.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: iso(79) },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
   json('topics/old.json', { id: 'old', title: 'Tempo booking', stage: 'shipped', line: 'Books from the calendar', summary: '', links: [], events: [], opened: `${localDay()} 07:00`, closed: `${localDay()} 07:30` });
 }
 
@@ -228,7 +236,8 @@ test('Timeline goes newest first, 30 at a time; Files lists the links and the pi
   await expect(page.locator('#tpage .tp-files .chip').first()).toContainText('Shield PR');
   await expect(page.locator('#tpage .tp-grid .thumb')).toHaveCount(2);
   // The pictures load (not black boxes).
-  await expect.poll(() => page.locator('#tpage .tp-grid img').evaluateAll(els => els.map(e => (e as HTMLImageElement).naturalWidth))).toEqual([256, 192]);
+  // Newest first: back.png was added after front.png.
+  await expect.poll(() => page.locator('#tpage .tp-grid img').evaluateAll(els => els.map(e => (e as HTMLImageElement).naturalWidth))).toEqual([192, 256]);
   await shot(page, 'topic-files');
   // The segment picked stays for the topic.
   await page.reload();
@@ -319,4 +328,98 @@ test('a topic page left for another tab is gone when Topics comes back; the To-d
   await page.locator('#tabbar [data-go="calls"]').tap();
   await page.locator('#tabbar [data-go="topics"]').tap();
   await expect(page.locator('#tlist .topic')).toHaveCount(2);
+});
+
+// Review round 1.
+test('Answer the call opens the worker\'s own call by its key; a call gone meanwhile opens none, and says so', async ({ page }) => {
+  await page.locator('[data-pill="w-gamma"]').tap();
+  const btn = page.locator('#wsheet [data-wanswer]');
+  const key = await btn.getAttribute('data-wanswer');
+  expect(key).toMatch(/^worker:w-gamma@/);
+  // A key no longer open (answered on another device): nothing opens, the sheet stays, the bar answers no other call.
+  await btn.evaluate(b => { (b as HTMLElement).dataset.wanswer = 'worker:w-gamma@2026-01-01T00:00:00Z'; });
+  await btn.tap();
+  await expect(page.locator('#toast')).toContainText('answered or gone');
+  await expect(page).toHaveURL(/#\/topics$/);
+  await expect(page.locator('#wsheet')).toBeVisible();
+  // Drawn again, the button is the live call's, and it opens exactly that one.
+  await page.locator('#wsheet [data-sheetx]').tap();
+  await page.locator('[data-pill="w-gamma"]').tap();
+  await page.locator('#wsheet [data-wanswer]').tap();
+  await expect(page).toHaveURL(/#\/calls$/);
+  await expect(page.locator('.card .opts')).toHaveAttribute('data-key', key!);
+});
+
+test('a topic link from Talk or from a to-do opens that topic\'s page on the Topics tab', async ({ page }) => {
+  await page.locator('#tabbar [data-go="todos"]').tap();
+  await page.locator('#todos .todo[data-key="T-3"] [data-ttopic="alpha"]').tap();
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
+  await expect(page.locator('#tpage .tp-title')).toContainText('Evrloot 3D items');
+  await page.locator('#tpage [data-topicback]').tap();
+  await page.locator('#tabbar [data-go="talk"]').tap();
+  const tag = page.locator('#talk .tk-tag[data-tktopic="alpha"]').first();
+  await expect(tag).toBeVisible();
+  await tag.tap();
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
+  await expect(page.locator('#tpage .tp-title')).toBeVisible();
+  await expect(page.locator('#talk')).toBeHidden();
+});
+
+test('Hide recent activity on a full live card folds the calls away, and Show brings them back', async ({ page }) => {
+  await page.goto(`${c.base}/#/topics/alpha`);
+  const lane = page.locator('#tpage .lane').first();
+  await tapAt(page, '#tpage .lane >> nth=0', 0.3, 0.05);
+  await expect(lane).toHaveAttribute('data-fold', 'full');
+  await expect(lane.locator('.raw')).toBeVisible();
+  await lane.locator('[data-raw]').tap();
+  await expect(lane.locator('.raw')).toHaveCount(0);
+  await expect(lane.locator('[data-raw]')).toContainText('Show recent activity');
+  await expect(lane).toHaveAttribute('data-fold', 'full');
+  // A poll keeps it folded away.
+  await page.waitForTimeout(2500);
+  await expect(lane.locator('.raw')).toHaveCount(0);
+  await lane.locator('[data-raw]').tap();
+  await expect(lane.locator('.raw')).toBeVisible();
+});
+
+test('Files shows the newest 12 pictures, each loaded as it comes near, and the rest a page at a time', async ({ page }) => {
+  const f = join(c.dir, 'topics', 'alpha.json'), t = JSON.parse(readFileSync(f, 'utf8'));
+  const more = Array.from({ length: 20 }, (_, i) => { const p = join(c.dir, 'wt-w-alpha', 'shots', `extra-${String(i).padStart(2, '0')}.png`); writeFileSync(p, iconPng(64)); return { label: `extra ${i}`, url: p }; });
+  writeFileSync(f, JSON.stringify({ ...t, links: [...t.links, ...more] }));
+  await page.goto(`${c.base}/#/topics/alpha`);
+  await page.locator('#tpage [data-seg="files"]').tap();
+  const thumbs = page.locator('#tpage .tp-grid .thumb');
+  await expect(thumbs).toHaveCount(12);
+  await expect(thumbs.first()).toHaveAttribute('aria-label', 'extra-19.png');
+  expect(await page.locator('#tpage .tp-grid img').evaluateAll(els => els.every(e => (e as HTMLImageElement).loading === 'lazy'))).toBe(true);
+  // A picture opens at its own place in the gallery.
+  await thumbs.first().tap();
+  await expect(page.locator('#overlay .gal-cap')).toContainText('extra-19.png');
+  await page.locator('#overlay .ph .x').tap();
+  await page.locator('#tpage [data-filesmore]').tap();
+  await expect(thumbs).toHaveCount(22);
+  await expect(page.locator('#tpage [data-filesmore]')).toHaveCount(0);
+});
+
+test('a sheet drag the system cancels leaves the sheet where it was', async ({ page }) => {
+  await page.locator('[data-pill="w-alpha"]').tap();
+  await page.evaluate(() => {
+    const el = document.querySelector('#wsheet .grab')!, y = el.getBoundingClientRect().top + 10;
+    const fire = (type: string, dy: number) => { const e = new Event(type, { bubbles: true }); Object.defineProperty(e, 'touches', { value: type === 'touchcancel' ? [] : [{ identifier: 3, target: el, clientX: 100, clientY: y + dy }] }); el.dispatchEvent(e); };
+    fire('touchstart', 0); fire('touchmove', 60); fire('touchcancel', 60);
+  });
+  await expect(page.locator('#wsheet')).toBeVisible();
+  expect(await page.locator('#wsheet').evaluate(e => (e as HTMLElement).style.transform)).toBe('');
+  // The next touch is a fresh one: a tap on the grabber neither closes nor moves it.
+  await touchDrag(page, '#wsheet .grab', 0, 4);
+  await expect(page.locator('#wsheet')).toBeVisible();
+});
+
+test('a tap anywhere on a topic row opens it: its chips and its padding too', async ({ page }) => {
+  await tapAt(page, `${row('alpha')} .chipbox .st`, 0.5, 0.5);
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
+  await page.locator('#tpage [data-topicback]').tap();
+  const r = (await page.locator(`${row('alpha')} .tgrid`).boundingBox())!;
+  await page.touchscreen.tap(r.x + r.width - 6, r.y + r.height - 4);
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { linkView } from '../src/cockpit-links.js';
-import { LANE_NEXT, badges, laneFold, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, todoSwipe, topicReveal, viewOf } from '../src/cockpit-shell.js';
+import { FILES_STEP, LANE_NEXT, badges, laneFold, mediaPage, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, todoSwipe, topicReveal, viewOf } from '../src/cockpit-shell.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -326,6 +326,15 @@ test('topics on the phone: a row opens on Close past 60 px and shuts again; a pa
   assert.equal(segmentOf(t(0), 'live'), 'timeline', 'Live without a worker falls back');
   assert.equal(segmentOf(t(0), 'files'), 'timeline', 'Files without a file falls back');
   assert.equal(segmentOf(t(0, 2), 'files'), 'files');
+});
+
+test('Files on the phone: pictures newest first, 12 at a time, each keeping its place in the topic\'s list', () => {
+  const media = Array.from({ length: 30 }, (_, i) => `p${i}.png`);
+  assert.deepEqual(mediaPage(media).slice(0, 2), [{ p: 'p29.png', i: 29 }, { p: 'p28.png', i: 28 }]);
+  assert.equal(mediaPage(media).length, FILES_STEP);
+  assert.equal(mediaPage(media, 24).at(-1)!.i, 6);
+  assert.equal(mediaPage(media, 99).length, 30);
+  assert.equal(media[0], 'p0.png');
 });
 
 test('the timeline goes newest first, 30 at a time', () => {
