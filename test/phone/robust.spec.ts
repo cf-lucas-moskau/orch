@@ -21,23 +21,41 @@ function forced(page: Page) {
 const line = (c: Cockpit, o: object) => appendFileSync(c.transcript, `${JSON.stringify({ timestamp: new Date().toISOString(), ...o })}\n`);
 const says = (c: Cockpit, text: string) => line(c, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
 
-test('a pull starting on a to-do\'s grip, or while a to-do is dragged, does nothing', async ({ page, cockpit }) => {
+test('a to-do lifted by a long press and dragged down never pulls to refresh, nor does a pull while one is lifted', async ({ page, cockpit }) => {
   await page.goto(cockpit.base); await ready(page);
   await tab(page, 'todos').tap();
   await mark(page);
   const seen = forced(page);
-  await pull(page, 300, '[data-tgrip]');
-  // A drag under way (a pointer on the grip), then a pull on the page: still nothing.
-  const g = await page.locator('[data-tgrip]').first().boundingBox();
-  await page.mouse.move(g!.x + g!.width / 2, g!.y + g!.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(g!.x + g!.width / 2, g!.y + 40, { steps: 4 });
+  // One finger: down on the first row at the top of the page (touch and pointer events, as a phone sends both), held
+  // until the row lifts, then 300 px down and up.
+  const finger = (type: string, y: number) => page.evaluate(({ type, y }) => {
+    const el = document.querySelector('#todos .todo .tt')!, x = el.getBoundingClientRect().left + 30;
+    if (type.startsWith('touch')) {
+      const e = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, 'touches', { value: type === 'touchend' ? [] : [{ identifier: 5, target: el, clientX: x, clientY: y }] });
+      el.dispatchEvent(e);
+    } else el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 5, pointerType: 'touch', isPrimary: true, clientX: x, clientY: y }));
+  }, { type, y });
+  const y0 = (await page.locator('#todos .todo .tt').first().boundingBox())!.y + 10;
+  await page.evaluate(() => scrollTo(0, 0));
+  await finger('touchstart', y0); await finger('pointerdown', y0);
+  await page.waitForTimeout(500);
+  await expect(page.locator('#todos .todo.lifted')).toHaveCount(1);
+  for (let i = 1; i <= 6; i++) { await finger('pointermove', y0 + i * 50); await finger('touchmove', y0 + i * 50); }
+  await expect(page.locator('#ptr')).toHaveText('');
+  // Back up to where it started before letting go, so no move is saved (a saved move fetches the board, a pull would too).
+  for (let i = 5; i >= 0; i--) { await finger('pointermove', y0 + i * 50); await finger('touchmove', y0 + i * 50); }
+  await finger('pointerup', y0); await finger('touchend', y0);
+  // While a row is lifted, a pull from elsewhere on the page does nothing either.
+  await finger('touchstart', y0); await finger('pointerdown', y0);
+  await page.waitForTimeout(500);
   await pull(page, 300);
-  await page.mouse.up();
+  await finger('pointerup', y0); await finger('touchend', y0);
   await page.waitForTimeout(500);
   expect(seen).toHaveLength(0);
   expect(await kept(page)).toBe(true);
   await expect(page.locator('#ptr')).toHaveText('');
+  await expect(page.locator('#todos .todo.lifted')).toHaveCount(0);
 });
 
 test('a long pull refreshes in place: no reload, and a reply draft stays in its box', async ({ page, cockpit }) => {

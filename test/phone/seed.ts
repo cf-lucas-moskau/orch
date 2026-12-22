@@ -11,8 +11,10 @@ const stamp = (d = new Date()) => `${day(0)} ${pad(d.getHours())}:${pad(d.getMin
 
 export function seed(dir: string) {
   const json = (p: string, v: unknown) => { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), `${JSON.stringify(v, null, 2)}\n`); };
-  const todo = (id: string, text: string, due?: string) => json(`todos/${id}.json`, { id, text, source: { kind: 'you' }, ...(due ? { due } : {}), status: 'open', owner: 'lucas', links: [], created: `${day(-3)} 09:00`, updated: `${day(-3)} 09:00` });
-  todo('T-1', 'Answer Alex whether the infrastructure terms are in the contract', day(-2));
+  const todo = (id: string, text: string, due?: string, more: object = {}) => json(`todos/${id}.json`, { id, text, source: { kind: 'you' }, ...(due ? { due } : {}), status: 'open', owner: 'lucas', links: [], created: `${day(-3)} 09:00`, updated: `${day(-3)} 09:00`, ...more });
+  todo('T-1', 'Answer Alex whether the infrastructure terms are in the contract', day(-2), {
+    context: 'Alex asked on 17.12. whether the offer names the infrastructure duties; the contract draft is in the shared folder.',
+    next: 'Read section 4 of the draft and reply to Alex with yes or no.', links: [{ label: 'Contract draft', url: 'https://example.com/draft' }] });
   todo('T-2', 'Confirm the meeting with ITC for Thursday 10:00', day(1));
   todo('T-3', 'Send ITC a rough overview of the project');
   json('topics/alpha.json', { id: 'alpha', title: 'Evrloot 3D items', stage: 'build', line: 'Shield fits for the Behemoth', summary: '', links: [], events: [], opened: `${day(-1)} 09:00`, match: ['w-alpha'] });

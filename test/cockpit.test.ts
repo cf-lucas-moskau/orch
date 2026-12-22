@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { linkView } from '../src/cockpit-links.js';
-import { badges, pullAction, replyMark, swipeLater, swipeLock, tabOf } from '../src/cockpit-shell.js';
+import { badges, pullAction, replyMark, swipeLater, swipeLock, tabOf, todoSwipe, viewOf } from '../src/cockpit-shell.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -301,4 +301,16 @@ test('a call row swipe: the axis is decided once the finger moved 10 px, Later o
   assert.equal(swipeLock(-8, 30), 'y');
   assert.equal(swipeLock(10, 10), 'y');
   assert.deepEqual([-79, -80, -200, 0, 120].map(swipeLater), [false, true, true, false, false]);
+});
+
+test('a to-do page has its own address; only a well-formed id under To-dos counts', () => {
+  assert.deepEqual(viewOf('#/todos/T-12'), { tab: 'todos', id: 'T-12' });
+  assert.deepEqual(viewOf('#/todos'), { tab: 'todos', id: null });
+  for (const h of ['#/todos/T-', '#/todos/x', '#/todos/T-1/more', '#/topics/T-1', '#/todos/T-1234567']) assert.equal(viewOf(h).id, null, h);
+  assert.equal(viewOf('#/topics/T-1').tab, 'topics');
+});
+
+test('a to-do swipe does its action only past 40 % of the row, at least 96 px', () => {
+  assert.deepEqual([95, 96, 200, -96, -95, 0].map(dx => todoSwipe(dx, 200)), [null, 'done', 'done', 'drop', null, null]);
+  assert.deepEqual([155, 156, -156].map(dx => todoSwipe(dx, 390)), [null, 'done', 'drop']);
 });

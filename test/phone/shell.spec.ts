@@ -129,10 +129,10 @@ test('safe areas: the header clears the status bar and the tab bar the home indi
   for (const b of buttons) expect(Math.round(b)).toBe(vh - 34);
 });
 
-test('tap targets: the tab bar and the Calls tab are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
-  // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls; the live
-  // cockpit had 55 at 390 px); each later phone PR lowers this and makes its tab strict, PR 7 to 0.
-  const BASELINE = 20;
+test('tap targets: the tab bar, Calls and To-dos are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
+  // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls, 7 after To-dos;
+  // the live cockpit had 55 at 390 px); each later phone PR lowers this and makes its tab strict, PR 7 to 0.
+  const BASELINE = 7;
   const small: string[] = [];
   for (const name of ['calls', 'todos', 'topics', 'status']) {
     await tab(page, name).tap();
@@ -140,7 +140,7 @@ test('tap targets: the tab bar and the Calls tab are at least 44 pt; the rest of
       .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; })
       .map(e => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
       .map(({ e, r }) => `${e.closest('#tabbar') ? 'TABBAR ' : ''}${e.tagName.toLowerCase()}.${(e.className || '').toString().split(' ')[0]} ${Math.round(r.width)}x${Math.round(r.height)}`));
-    if (name === 'calls') expect(here, 'Calls').toEqual([]);
+    if (name === 'calls' || name === 'todos') expect(here, name).toEqual([]);
     small.push(...here);
   }
   expect(small.filter(s => s.startsWith('TABBAR')), 'the tab bar itself').toEqual([]);
