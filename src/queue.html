@@ -626,6 +626,117 @@ body.phone .todo.page .tfold .tlinks a { display: inline-flex; align-items: cent
 body.phone .todo.page .say { flex-direction: row; align-items: flex-end; }
 body.phone .todo.page .say textarea { font-size: 16px; min-height: 48px; }
 body.phone .todo.page .say button { min-height: 48px; }
+/* Topics on the phone: worker pills over the list, rows that open a page, Close behind a swipe left, shipped topics in
+   one fold; the topic page with Live, Timeline and Files and the box on the bottom edge; the worker sheet. */
+.phone-block, #tpage, .tclose, .wsheet, .wdim, .tp-menu[hidden] { display: none; }
+body.phone .phone-block { display: block; }
+body.phone .seg button { min-height: 44px; padding: 0 16px; font-size: 14px; }
+body.phone #views button { flex: 1; }
+body.phone .pillh { display: flex; align-items: center; justify-content: space-between; color: var(--dim); font-size: 13px; margin-bottom: 6px; }
+body.phone .pillh button { min-height: 44px; padding: 0 0 0 12px; color: var(--link); font-size: 14px; }
+body.phone .pills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding-bottom: 14px; -webkit-overflow-scrolling: touch; }
+body.phone .pills::-webkit-scrollbar { display: none; }
+body.phone .pill { flex-shrink: 0; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--well); color: var(--ink); font-size: 14px; font-weight: 500; }
+body.phone .pill .sdot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); }
+body.phone .pill.p-you { border-color: #5A3F1F; background: #33271A; } body.phone .pill.p-you .sdot { background: var(--amber); }
+body.phone .pill.p-check .sdot { background: var(--green); }
+body.phone .pill.p-parked { color: var(--dim); } body.phone .pill.p-parked .sdot { background: var(--muted); }
+body.phone .sec-h:has(#views) { flex-wrap: wrap; gap: 12px; }
+body.phone #views { width: 100%; }
+body.phone .topic { position: relative; overflow: hidden; }
+body.phone .topic > .tgrid { grid-template-columns: minmax(0, 1fr); padding: 14px 0; border-radius: 0; background: var(--bg); position: relative; z-index: 1; transition: transform .2s ease-out; }
+body.phone .topic.swiping > .tgrid { transform: translateX(var(--dx)); transition: none; }
+body.phone .topic.revealed > .tgrid { transform: translateX(-96px); }
+body.phone .topic .x { display: none; }
+body.phone .tbtn { min-height: 44px; padding: 0; }
+body.phone .tbtn .tt { font-size: 16px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+body.phone .tbtn .tl { font-size: 14px; }
+body.phone .tgrid .chipbox { padding-left: 0; }
+body.phone .tclose { display: block; position: absolute; top: 0; right: 0; bottom: 0; width: 96px; border: 0; background: #B83A32; color: #fff; font-weight: 600; font-size: 15px; }
+body.phone .shipfold { display: flex; justify-content: space-between; align-items: center; width: 100%; min-height: 52px; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--body); font-size: 15px; padding: 0; }
+body.phone .arch { grid-template-columns: minmax(0, 1fr) auto; min-height: 52px; }
+body.phone .arch button { display: none; }
+body.phone .parked { font-size: 14px; }
+/* The topic page takes the tab: the list, the pills and the tab bar go; the box sits on the bottom edge (on the keyboard
+   while typing). */
+body.phone.topicpage[data-tab="topics"] #topics, body.phone.topicpage[data-tab="topics"] #tpills, body.phone.topicpage[data-tab="topics"] .sec-h:has(#views) { display: none; }
+body.phone.topicpage[data-tab="topics"] #tpage { display: block; padding-bottom: 120px; }
+body.phone.topicpage .tabbar { display: none; }
+body.phone.topicpage .page { padding-bottom: calc(var(--sab) + 24px); }
+body.phone .tp-bar { display: flex; justify-content: space-between; align-items: center; margin: 0 0 6px; }
+body.phone .tp-back, body.phone .tp-more { min-height: 44px; min-width: 44px; border: 0; background: none; color: var(--amber); font-size: 16px; padding: 0; text-align: left; }
+body.phone .tp-more { color: var(--ink); font-size: 18px; letter-spacing: 2px; text-align: center; }
+body.phone .tp-menu { display: flex; flex-direction: column; position: absolute; right: 16px; z-index: 22; min-width: 200px; background: #201F1C; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; box-shadow: 0 12px 32px rgba(0,0,0,.5); }
+body.phone .tp-menu button { min-height: 48px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); font-size: 15px; text-align: left; padding: 0 16px; }
+body.phone .tp-menu[hidden] { display: none; }
+body.phone #tpage { position: relative; }
+body.phone .tp-menu button:last-child { border-bottom: 0; } body.phone .tp-menu .danger { color: var(--err); }
+body.phone .tp-head { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+body.phone .tp-title { margin: 0; font: 600 21px/1.3 Inter, system-ui, sans-serif; color: var(--ink); overflow-wrap: anywhere; }
+body.phone .tp-line, body.phone .tp-sum { margin: 0; color: var(--body); font-size: 15px; }
+body.phone .tp-line .warn { color: var(--amber); }
+body.phone .tp-seg { margin-bottom: 16px; }
+body.phone .tp-seg button { flex: 1; }
+body.phone .tp-seg button:disabled { opacity: .35; }
+body.phone .tp-reopen { min-height: 52px; width: 100%; margin-top: 16px; border-radius: 12px; border: 1px solid var(--muted); background: transparent; color: var(--ink); font-size: 16px; font-weight: 600; }
+/* A compact live card: name, agent, runtime, last call; the Now line; the current step and the next; the bar; then the
+   picture beside the sparkline. No box without a picture. Folded (min) it is its head and Now line; full shows every
+   step and the last 20 calls. */
+body.phone .tp-lanes { gap: 10px; }
+body.phone .tp-lanes .lane { grid-template-columns: minmax(0, 1fr) 96px; grid-template-areas: 'head head' 'now now' 'steps steps' 'meta thumb' 'raw raw'; gap: 8px 12px; padding: 12px 14px; }
+body.phone .tp-lanes .lmain { display: contents; }
+body.phone .tp-lanes .lhead { grid-area: head; font-size: 13px; } body.phone .tp-lanes .lnow { grid-area: now; font-size: 15px; }
+body.phone .tp-lanes .lsteps { grid-area: steps; } body.phone .tp-lanes .lmeta { grid-area: meta; align-self: end; }
+body.phone .tp-lanes .lraw { grid-area: raw; } body.phone .tp-lanes .lthumb { grid-area: thumb; max-width: none; }
+body.phone .tp-lanes .lthumb:has(.noshot), body.phone .tp-lanes .lthumb .cap { display: none; }
+body.phone .tp-lanes .lane:not(:has(.lshot)) { grid-template-areas: 'head head' 'now now' 'steps steps' 'meta meta' 'raw raw'; }
+body.phone .tp-lanes .lane:not([data-fold="full"]) .steps li { display: none; }
+body.phone .tp-lanes .lane:not([data-fold="full"]) .steps li.s-current, body.phone .tp-lanes .lane:not([data-fold="full"]) .steps li.s-current + li,
+body.phone .tp-lanes .lane:not([data-fold="full"]) .steps:not(:has(.s-current)) li:nth-child(-n+2) { display: flex; }
+body.phone .tp-lanes .lane:not([data-fold="full"]) .lraw { display: none; }
+body.phone .tp-lanes .lane[data-fold="min"] .lsteps, body.phone .tp-lanes .lane[data-fold="min"] .lmeta, body.phone .tp-lanes .lane[data-fold="min"] .lthumb { display: none; }
+body.phone .tp-lanes .lane[data-fold="min"] { grid-template-areas: 'head head' 'now now'; }
+body.phone .tp-lanes .bar { flex: 1 1 auto; }
+body.phone .tp-lanes .rawt { min-height: 44px; }
+body.phone .tp-story li { grid-template-columns: 44px 8px minmax(0, 1fr); gap: 10px; }
+body.phone .tp-story li.day { display: block; color: var(--dim); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; padding: 8px 0 0; border-top: 1px solid var(--line); }
+body.phone .tp-story li.day:first-child { border-top: 0; padding-top: 0; }
+body.phone .tp-story .s { font-size: 15px; }
+body.phone .tp-story .s a { display: inline-block; min-height: 24px; }
+body.phone .tp-more-ev { display: block; width: 100%; min-height: 48px; margin-top: 10px; border: 1px solid var(--line); border-radius: 10px; background: none; color: var(--body); font-size: 14px; }
+body.phone .tp-files { flex-direction: column; gap: 0; }
+body.phone .tp-files .chip { min-height: 48px; display: flex; align-items: center; background: none; border-bottom: 1px solid var(--line); border-radius: 0; font-size: 15px; padding: 0; }
+body.phone .tp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 14px; }
+body.phone .tp-grid .thumb { width: auto; height: auto; aspect-ratio: 1; }
+body.phone .tp-say { position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 17; background: var(--bg); border-top: 1px solid var(--line);
+  padding: 10px calc(var(--sar) + 16px) calc(var(--sab) + 10px) calc(var(--sal) + 16px); }
+body.phone.typing .tp-say { padding-bottom: 10px; }
+body.phone .tp-say .say { flex-direction: row; align-items: flex-end; max-width: none; }
+body.phone .tp-say textarea { font-size: 16px; min-height: 48px; max-height: 9.5em; }
+body.phone .tp-say button { min-height: 48px; }
+body.phone .tp-st:not(:empty) { padding-top: 6px; font-size: 13px; }
+body.phone .tp-st button { min-height: 32px; }
+/* The worker sheet: a bottom sheet over a dim page, grabber on top; dragged up it is nearly full height. */
+body.phone .wdim:not([hidden]) { display: block; position: fixed; inset: 0; z-index: 23; background: rgba(0,0,0,.55); }
+body.phone .wsheet:not([hidden]) { display: flex; flex-direction: column; gap: 10px; position: fixed; left: 0; right: 0; bottom: 0; z-index: 24; max-height: 70dvh; overflow: auto;
+  background: #1A1917; border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; padding: 0 calc(var(--sar) + 18px) calc(var(--sab) + 18px) calc(var(--sal) + 18px); animation: sheetup .22s ease-out; transition: transform .15s ease-out; }
+body.phone .wsheet.tall { max-height: calc(100dvh - var(--sat) - 24px); min-height: calc(100dvh - var(--sat) - 24px); }
+@keyframes sheetup { from { transform: translateY(40%); } }
+body.phone .wsheet .grab { display: flex; justify-content: center; align-items: center; min-height: 28px; position: sticky; top: 0; background: #1A1917; }
+body.phone .wsheet .grab i { width: 40px; height: 5px; border-radius: 3px; background: var(--muted); }
+body.phone .ws-h { display: flex; align-items: center; gap: 10px; }
+body.phone .ws-h b { font-size: 19px; color: var(--ink); }
+body.phone .ws-h .x { margin-left: auto; flex: 0 0 48px; width: 48px; height: 48px; display: inline-flex; align-items: center; justify-content: center; opacity: 1; }
+body.phone .wsheet > p { margin: 0; font-size: 14px; }
+body.phone .ws-b { display: flex; flex-direction: column; gap: 12px; font-size: 15px; color: var(--body); overflow-wrap: anywhere; }
+body.phone .ws-b .k { display: block; color: var(--dim); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 2px; }
+body.phone .ws-go { display: flex; gap: 10px; margin-top: 6px; }
+body.phone .ws-go button { flex: 1; min-height: 52px; border-radius: 12px; border: 1px solid var(--muted); background: transparent; color: var(--ink); font-size: 16px; font-weight: 600; }
+body.phone .ws-go .primary { background: var(--amber); border-color: var(--amber); color: #1A1206; }
+body.phone.sheeted { overflow: hidden; }
+/* The gallery on the phone: the picture fills the width; swipe sideways for the next. */
+body.phone .panel .ph .x { min-width: 44px; min-height: 44px; }
+body.phone .gal-nav button { min-height: 44px; }
 </style>
 </head>
 <body>
@@ -655,6 +766,8 @@ body.phone .todo.page .say button { min-height: 48px; }
       </section>
       <section aria-labelledby="h-topics" data-tab="topics">
         <div class="sec-h" style="margin-bottom:14px;align-items:center"><h2 id="h-topics">Topics</h2><div class="seg" role="group" aria-label="Topic view" id="views"></div></div>
+        <div id="tpills" class="phone-block"></div>
+        <div id="tpage"></div>
         <div id="topics"><div id="tnow"><div class="tgrid thead" aria-hidden="true" id="thead"></div><div id="tlist"></div><div id="tunsorted"></div><div id="tparked"></div></div><div id="tarch" hidden style="border-top:1px solid var(--line)"></div></div>
       </section>
     </main>
@@ -699,12 +812,14 @@ body.phone .todo.page .say button { min-height: 48px; }
 <div id="overlay"></div>
 <div id="toast"></div>
 <div class="sheetdim" id="sheetDim" data-replyx="1" aria-hidden="true"></div>
+<div class="wdim" id="wdim" hidden aria-hidden="true"></div>
+<div class="wsheet" id="wsheet" role="dialog" aria-label="Worker" hidden></div>
 <div class="peek" id="peek" role="tooltip" hidden></div>
 <div id="tip" role="tooltip" hidden></div>
 <script type="module">
 import { patchHtml, patchList } from '/cockpit-patch.js?v=__COCKPIT_VERSION__';
 import { linkView } from '/cockpit-links.js?v=__COCKPIT_VERSION__';
-import { BAR_LOCK, LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, TODO_HOLD, badges, pullAction, replyMark, swipeLater, swipeLock, tabOf, todoSwipe, viewOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
+import { BAR_LOCK, LONG_PRESS, PHONE_MAX, POLL_TIMEOUT, PRESS_SLOP, TABS, TODO_HOLD, TOPIC_CLOSE_W, LANE_NEXT, FILES_STEP, badges, laneFold, mediaPage, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, TIMELINE_STEP, todoSwipe, topicReveal, viewOf } from '/cockpit-shell.js?v=__COCKPIT_VERSION__';
 // The server's version of this page (src/queue-run.ts PAGE_VERSION): a poll naming another means the cockpit restarted on new code.
 const PAGE_VERSION = '__COCKPIT_VERSION__';
 const STAGE_LABEL = { new: 'New', plan: 'Plan', build: 'Build', check: 'Check', you: 'You', shipped: 'Shipped' };
@@ -747,6 +862,9 @@ const S = {
   todoOrder: null,
   // Workers whose recent activity list is unfolded on their live card.
   rawOpen: new Set(),
+  // The phone's topics: the topic page shown, its ••• menu, the segment picked per topic, how much of each timeline
+  // shows, each live card's fold, whether shipped topics are unfolded, and the worker sheet (and whether it is tall).
+  topicPage: null, menu: false, segment: {}, tlShown: {}, filesShown: {}, laneFold: {}, shipOpen: false, sheet: null, sheetTall: false,
 };
 // Drafts the previous page kept when the cockpit restarted on new code (newVersion), back in their boxes.
 try {
@@ -834,7 +952,7 @@ function render() {
   // A worker square rebuilt under keyboard focus gets it back.
   if (cell && document.activeElement !== a) document.querySelector(`.cell[data-worker="${CSS.escape(cell)}"]`)?.focus({ preventScroll: true });
   document.querySelectorAll('textarea').forEach(grow);
-  shellBadges(); callsShell(); todosShell();
+  shellBadges(); callsShell(); todosShell(); topicsShell();
   tick();
 }
 
@@ -941,6 +1059,8 @@ function showTip(name) {
 }
 function hideTip() { S.tip = null; $('tip').hidden = true; }
 function openWorker(name) {
+  // On the phone a worker opens its sheet, wherever its square or pill is.
+  if (isPhone()) return openSheet(name);
   const c = S.data.workers.cards.find(x => x.name === name);
   if (!c?.topic) return toast(`${name} works on no topic yet.`);
   hideTip();
@@ -1337,20 +1457,34 @@ function renderTopics() {
   patchHtml($('thead'), 'head', `<span></span><span>State</span><span style="text-align:right">Moved</span><span></span>`);
   // A row's signature leaves out its chips and live cards: those change with every tool call and are patched into
   // their own boxes below, so a heartbeat never rebuilds the row, its thumbnails or the box you type in.
-  patchList($('tlist'), d.topics.length ? d.topics.map(t => {
-    const open = S.open === t.id;
+  // On the phone a row opens the topic's own page (no unfolding in place), Close sits behind it for a swipe left, and
+  // shipped topics fold into one row at the end so the ones that move fit the first screen.
+  const phone = isPhone();
+  const shipped = phone ? d.topics.filter(t => t.chips.some(c => c.kind === 'shipped')) : [];
+  const listed = phone && !S.shipOpen ? d.topics.filter(t => !shipped.includes(t)) : d.topics;
+  const rows = listed.map(t => {
+    const open = !phone && S.open === t.id;
     const tellState = open ? [d.tells?.[t.id], S.tellLocal[t.id]] : null;
     const { chips, lanes, ...still } = t;
-    return { key: t.id, sig: JSON.stringify([still, rowHtml(t), open, open && !!S.storyAll[t.id], tellState]), html: `<div class="topic${open ? ' open' : ''}">
+    return { key: t.id, sig: JSON.stringify([still, rowHtml(t), open, open && !!S.storyAll[t.id], tellState, phone]), html: `<div class="topic${open ? ' open' : ''}">
       <div class="tgrid">
         <button class="tbtn" data-topic="${esc(t.id)}" aria-expanded="${open}"><span class="tt">${esc(t.title)}</span><span class="tl">${rowHtml(t)}</span></button>
         <div class="chipbox" data-chips="${esc(t.id)}"></div>
         <span class="moved" data-age="${esc(t.moved)}"></span>
         <button class="ghost x" data-close="${esc(t.id)}" aria-label="Close topic ${esc(t.title)}" title="Close: to the archive"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button>
       </div>
+      ${phone ? `<button class="tclose" data-close="${esc(t.id)}" tabindex="-1" aria-label="Close topic ${esc(t.title)}">Close</button>` : ''}
       ${open ? deep(t) : ''}
     </div>` };
-  }) : [{ key: '-empty', sig: 'empty', html: `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>` }]);
+  });
+  if (shipped.length) {
+    const fold = { key: '-shipped', sig: `${shipped.length}|${!!S.shipOpen}`, html: `<button class="shipfold" data-shipfold="1" aria-expanded="${!!S.shipOpen}"><span>Shipped · ${shipped.length}</span><span class="dim">${S.shipOpen ? 'Hide' : 'Show'}</span></button>` };
+    const at = S.shipOpen ? rows.findIndex(r => shipped.some(t => t.id === r.key)) : -1;
+    rows.splice(at < 0 ? rows.length : at, 0, fold);
+  }
+  patchList($('tlist'), rows.length ? rows : [{ key: '-empty', sig: 'empty', html: `<div class="empty">No topics yet. orch opens them with <span class="mono">orch topic new</span>.</div>` }]);
+  if (phone) renderPills(); else patchHtml($('tpills'), '', '');
+  if (phone && S.topicPage) renderTopicPage(); else patchHtml($('tpage'), '', '');
   for (const t of d.topics) {
     const box = $('tlist').querySelector(`[data-chips="${CSS.escape(t.id)}"]`);
     if (box) patchHtml(box, JSON.stringify([t.chips, t.stage]), chipsHtml(t));
@@ -1364,7 +1498,7 @@ function renderTopics() {
   const parked = d.workers.parked;
   patchHtml($('tparked'), parked.join(','), parked.length ? `<div class="parked"><span>Parked</span><span class="n">${esc(parked.join(', '))}</span><span>kept, not running</span></div>` : '');
   patchList($('tarch'), d.archive.length ? d.archive.map(t => ({ key: t.id, sig: JSON.stringify(t), html:
-    `<div class="arch"><div class="t"><span>${esc(t.title)}</span><span>${esc(t.line)}</span></div><span class="c" data-age="${esc(t.closed)}" data-pre="closed "></span><button data-reopen="${esc(t.id)}">Reopen</button></div>` }))
+    `<div class="arch" data-arch="${esc(t.id)}"><div class="t"><span>${esc(t.title)}</span><span>${esc(t.line)}</span></div><span class="c" data-age="${esc(t.closed)}" data-pre="closed "></span><button data-reopen="${esc(t.id)}">Reopen</button></div>` }))
     : [{ key: '-empty', sig: 'empty', html: `<div class="empty">Nothing closed yet. × on a topic puts it here.</div>` }]);
 }
 function lastWords(t) { const e = t.events.at(-1); return e ? `${e.who === 'you' ? 'You' : e.who}: ${e.text}` : ''; }
@@ -1931,6 +2065,13 @@ function backDiscard(id) {
   T.back.splice(i, 1); saveBack(); renderTalk();
 }
 function openTopicFromTalk(id) {
+  // On the phone a topic link is the Topics tab's page of it (an archived one too, with Reopen there).
+  if (isPhone()) {
+    if (!topicOf(id) && !archivedOf(id)) return toast(`${topicTitle(id) ?? id} is gone.`);
+    closeTodoPage({ back: false });
+    if (document.body.dataset.tab !== 'topics') showTab('topics');
+    return openTopicPage(id);
+  }
   if (!S.data.topics.some(t => t.id === id)) return toast(`${topicTitle(id) ?? id} is closed; Reopen it from the archive.`);
   S.view = 'now'; S.open = id; render();
   // Below the docked width the panel covers the page: step out of the way. On the phone: to the Topics tab.
@@ -1986,8 +2127,46 @@ document.addEventListener('click', e => {
   if (d.send) return sendSay(d.send);
   if (d.undo) return void undo(d.undo);
   if (d.view) { S.view = d.view; render(); return; }
+  if (d.topic && isPhone()) {
+    // A row open on its Close button shuts on a tap; else the tap opens the topic's page.
+    const row = b.closest('.topic');
+    if (row?.classList.contains('revealed')) { row.classList.remove('revealed'); return; }
+    return openTopicPage(d.topic);
+  }
   if (d.topic) { S.open = S.open === d.topic ? null : d.topic; render(); return; }
   if (d.close) return void closeTopic(d.close);
+  if (d.shipfold) { S.shipOpen = !S.shipOpen; render(); return; }
+  if (d.pill) return openSheet(d.pill);
+  if (d.gotab) return showTab(d.gotab);
+  if (d.topicback) return closeTopicPage();
+  if (d.tpmore) { S.menu = !S.menu; render(); return; }
+  if (d.menuclose) { const id = d.menuclose; S.menu = false; closeTopicPage(); return void closeTopic(id); }
+  if (d.menucopy) {
+    S.menu = false; render();
+    const url = `${location.origin}${location.pathname}#/topics/${S.topicPage}`;
+    return void navigator.clipboard?.writeText(url).then(() => toast('Link copied.'), () => toast(url));
+  }
+  if (d.seg) { S.segment[S.topicPage] = d.seg; render(); return; }
+  if (d.filesmore) { S.filesShown[d.filesmore] = (S.filesShown[d.filesmore] ?? FILES_STEP) + FILES_STEP; render(); return; }
+  if (d.tlmore) { S.tlShown[d.tlmore] = (S.tlShown[d.tlmore] ?? TIMELINE_STEP) + TIMELINE_STEP; render(); return; }
+  if (d.sheetx) return closeSheet();
+  // The way on from the sheet takes the sheet's place in history: back from there goes to the list, not the sheet.
+  // Answer the call opens that call (by its key) or none: one answered or gone meanwhile says so, never another.
+  if (d.wanswer) {
+    const key = d.wanswer;
+    if (!askState().ordered.some(a => a.key === key)) { toast('That call is answered or gone.'); return paintSheet(); }
+    dropSheet(); showTab('calls'); S.focus = key; render();
+    document.querySelector(`.ask[data-key="${CSS.escape(key)}"]`)?.scrollIntoView({ block: 'center' });
+    return;
+  }
+  if (d.wtopic) {
+    // list: the entry before is the topics list, so ‹ Topics may step back to it; from another tab it may not.
+    const id = d.wtopic, had = dropSheet(), list = document.body.dataset.tab === 'topics';
+    if (!list) showTab('topics');
+    if (!had) return openTopicPage(id);
+    history.replaceState({ topic: id, list }, '', `#/topics/${id}`);
+    return openTopicPage(id, false);
+  }
   if (d.reopen) return void reopen(d.reopen);
   if (d.storyall) { S.storyAll[d.storyall] = true; render(); return; }
   if (d.raw) { S.rawOpen.has(d.raw) ? S.rawOpen.delete(d.raw) : S.rawOpen.add(d.raw); render(); return; }
@@ -2047,7 +2226,7 @@ document.addEventListener('keydown', e => {
   const t = e.target;
   if (t.tagName === 'TEXTAREA') {
     // On the phone Return in a reply or a to-do's box is a new line and only Send sends, so half-written words never go.
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !(isPhone() && (t.dataset.say !== undefined || t.dataset.todo !== undefined))) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !(isPhone() && (t.dataset.say !== undefined || t.dataset.todo !== undefined || t.dataset.tell !== undefined))) {
       e.preventDefault();
       if (t.dataset.say !== undefined) sendSay(t.dataset.say);
       if (t.dataset.tell !== undefined) tell(t.dataset.tell);
@@ -2092,7 +2271,7 @@ function applyPhone() {
   // The capture box's hint names no key on the phone, where Return says Done.
   $('todoInput').placeholder = on ? 'Write it down' : 'Write it down, Enter adds';
   if (on) showTab(SH.tab, { keep: true });
-  else { delete document.body.dataset.tab; document.body.classList.remove('typing'); closeReply(); closeTodoPage({ back: false }); document.body.style.removeProperty('--barh'); }
+  else { delete document.body.dataset.tab; document.body.classList.remove('typing'); closeReply(); closeTodoPage({ back: false }); closeTopicPage({ back: false }); closeSheet({ back: false }); document.body.style.removeProperty('--barh'); }
   // What differs between the two layouts (the folded board, the bar's room) is drawn again for the one now shown.
   if (S.data) render();
 }
@@ -2103,6 +2282,8 @@ function showTab(tab, { keep = false } = {}) {
   if (tab === 'talk' && from && from !== 'talk') SH.prev = from;
   SH.tab = tab;
   if (S.todoPage && tab !== 'todos') closeTodoPage({ back: false });
+  if (S.topicPage && tab !== 'topics') closeTopicPage({ back: false });
+  closeSheet({ back: false });
   document.body.dataset.tab = tab;
   measureBar();
   // A view pushed on this tab (#/todos/T-3) keeps its address.
@@ -2147,6 +2328,7 @@ $('tabbar').addEventListener('click', e => {
   // The tab already shown: back to its top; on To-dos also into the capture box, as Notes' new-note button would.
   // On a to-do's page, To-dos goes back to the list.
   if (tab === 'todos' && S.todoPage) return closeTodoPage();
+  if (tab === 'topics' && S.topicPage) return closeTopicPage();
   if (tab === document.body.dataset.tab && tab !== 'talk') { scrollTo({ top: 0, behavior: 'smooth' }); if (tab === 'todos') $('todoInput').focus(); return; }
   showTab(tab);
 });
@@ -2194,7 +2376,12 @@ function closeReply() {
   if (!typable(document.activeElement)) document.body.classList.remove('typing');
 }
 $('sheetDim').addEventListener('click', closeReply);
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && S.replying) closeReply(); });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  if (S.replying) closeReply();
+  if (S.sheet) closeSheet();
+  if (S.menu) { S.menu = false; render(); }
+});
 // The keyboard's height (visualViewport), so a sheet sits on it instead of under it.
 if (window.visualViewport) {
   const kb = () => document.documentElement.style.setProperty('--kb', `${Math.max(0, Math.round(innerHeight - visualViewport.height - visualViewport.offsetTop))}px`);
@@ -2299,7 +2486,7 @@ function closeTodoPage({ back = true } = {}) {
   document.body.classList.remove('todopage');
   // Its box goes with the page, and a box taken out under the keyboard sends no focusout: typing ends here.
   if (document.activeElement?.closest?.('.todo')) document.activeElement.blur();
-  if (viewOf(location.hash).id) { if (back && history.state?.todo === id) history.back(); else history.replaceState(null, '', '#/todos'); }
+  if (pageOf(location.hash, 'todos')) { if (back && history.state?.todo === id) history.back(); else history.replaceState(null, '', '#/todos'); }
   render();
   if (!typable(document.activeElement)) document.body.classList.remove('typing');
   scrollTo(0, SH.listScroll ?? 0);
@@ -2307,11 +2494,16 @@ function closeTodoPage({ back = true } = {}) {
 // The address says which page shows: back, forward, a reload or a link. One asked for before the board loaded waits
 // in SH.pendingPage; only that opens from a render, so a page being closed (its address goes on history.back(), a
 // moment later) never opens again from its own render.
-SH.pendingPage = viewOf(location.hash).id;
+const pageOf = (hash, tab) => { const v = viewOf(hash); return v.tab === tab ? v.id : null; };
+SH.pendingPage = pageOf(location.hash, 'todos');
+SH.pendingTopic = pageOf(location.hash, 'topics');
 function syncView() {
-  const v = viewOf(location.hash);
-  if (v.id && S.todoPage !== v.id) { if (S.data) openTodoPage(v.id, false); else SH.pendingPage = v.id; }
-  else if (!v.id && S.todoPage) closeTodoPage({ back: false });
+  const id = pageOf(location.hash, 'todos'), tid = pageOf(location.hash, 'topics');
+  if (id && S.todoPage !== id) { if (S.data) openTodoPage(id, false); else SH.pendingPage = id; }
+  else if (!id && S.todoPage) closeTodoPage({ back: false });
+  if (tid && S.topicPage !== tid) { if (S.data) openTopicPage(tid, false); else SH.pendingTopic = tid; }
+  else if (!tid && S.topicPage) closeTopicPage({ back: false });
+  if (S.sheet && history.state?.sheet !== S.sheet) closeSheet({ back: false });
 }
 function todosShell() {
   if (!isPhone()) return;
@@ -2322,7 +2514,7 @@ function todosShell() {
   if (id && !S.todoPage && document.body.dataset.tab === 'todos') {
     SH.pendingPage = null;
     if (S.data.todos.open.some(r => r.id === id)) return openTodoPage(id, false);
-    if (viewOf(location.hash).id === id) history.replaceState(null, '', '#/todos');
+    if (pageOf(location.hash, 'todos') === id) history.replaceState(null, '', '#/todos');
   }
   // A to-do that left the board (ticked, dropped) closes its page.
   if (S.todoPage && !S.data.todos.open.some(r => r.id === S.todoPage)) closeTodoPage({ back: false });
@@ -2391,19 +2583,292 @@ function endTodoSwipe(commit) {
 document.addEventListener('touchend', () => endTodoSwipe(true));
 document.addEventListener('touchcancel', () => endTodoSwipe(false));
 
+// Topics on the phone (docs/cockpit.md On the phone). Workers as named pills that open a sheet; a topic opens as its
+// own page, #/topics/<id>, pushed like a to-do's, with Live, Timeline and Files; Close behind a row's swipe left and
+// in the page's ••• menu.
+const topicOf = id => S.data?.topics.find(t => t.id === id) ?? null;
+const archivedOf = id => S.data?.archive.find(t => t.id === id) ?? null;
+const docsOf = t => t.docs.filter(p => !t.links.some(l => l.url === p) && !p.includes('/reviews/'));
+function renderPills() {
+  const w = S.data.workers, cards = w.cards ?? [];
+  const on = cards.filter(c => c.stage !== 'parked').length;
+  patchHtml($('tpills'), JSON.stringify([cards.map(c => [c.name, c.stage]), w.cap, !!S.topicPage]), cards.length && !S.topicPage
+    ? `<div class="pillh"><span>Workers · ${on} of ${w.cap} running</span><button class="ghost" data-gotab="status">Status ›</button></div>
+      <div class="pills">${pillsOf(cards).map(c => `<button class="pill p-${esc(c.stage)}" data-pill="${esc(c.name)}" aria-label="${esc(`${c.name}, ${STAGE_WORD[c.stage]}`)}"><i class="sdot"></i>${esc(c.name)}</button>`).join('')}</div>` : '');
+}
+function openTopicPage(id, push = true) {
+  if (!topicOf(id) && !archivedOf(id)) return;
+  if (!S.topicPage) SH.topicScroll = scrollY;
+  closeSheet({ back: false });
+  S.topicPage = id;
+  if (push && location.hash !== `#/topics/${id}`) history.pushState({ topic: id, list: true }, '', `#/topics/${id}`);
+  document.body.classList.add('topicpage');
+  render(); scrollTo(0, 0);
+}
+function closeTopicPage({ back = true } = {}) {
+  if (!S.topicPage) return;
+  const id = S.topicPage;
+  S.topicPage = null; SH.pendingTopic = null; S.menu = false;
+  document.body.classList.remove('topicpage');
+  if (document.activeElement?.closest?.('#tpage')) document.activeElement.blur();
+  if (pageOf(location.hash, 'topics')) { if (back && history.state?.topic === id && history.state.list) history.back(); else history.replaceState(null, '', '#/topics'); }
+  render();
+  if (!typable(document.activeElement)) document.body.classList.remove('typing');
+  scrollTo(0, SH.topicScroll ?? 0);
+}
+function topicsShell() {
+  if (!isPhone()) return;
+  if (tpswipe && !tpswipe.row.isConnected) endTopicSwipe(false);
+  const id = SH.pendingTopic;
+  if (id && !S.topicPage && document.body.dataset.tab === 'topics') {
+    SH.pendingTopic = null;
+    if (topicOf(id) || archivedOf(id)) return openTopicPage(id, false);
+    if (pageOf(location.hash, 'topics') === id) history.replaceState(null, '', '#/topics');
+  }
+  // A topic gone from both lists (deleted by hand) closes its page; a closed one stays, as its archived page.
+  if (S.topicPage && !topicOf(S.topicPage) && !archivedOf(S.topicPage)) closeTopicPage({ back: false });
+  if (S.sheet && !S.data.workers.cards?.some(c => c.name === S.sheet)) closeSheet();
+  else if (S.sheet) paintSheet();
+}
+// The page: a frame built once per topic (so the box being typed in is never replaced), its parts patched.
+function renderTopicPage() {
+  const id = S.topicPage, t = topicOf(id), a = !t && archivedOf(id), page = $('tpage');
+  if (!t && !a) return patchHtml(page, '', '');
+  const back = `<div class="tp-bar"><button class="tp-back" data-topicback="1">‹ Topics</button>${t ? `<button class="tp-more ghost" data-tpmore="1" aria-label="More for this topic" aria-expanded="${!!S.menu}">•••</button>` : ''}</div>`;
+  if (a) return patchHtml(page, JSON.stringify(['arch', a]), `${back}<div class="tp-head"><h3 class="tp-title">${esc(a.title)}</h3>${a.line ? `<p class="tp-line">${esc(a.line)}</p>` : ''}
+    <p class="dim">In the archive, <span data-age="${esc(a.closed)}" data-pre="closed "></span>.</p></div><button class="tp-reopen" data-reopen="${esc(a.id)}">Reopen</button>`);
+  if (page.dataset.sig !== `live:${id}`) {
+    page.dataset.sig = `live:${id}`;
+    page.innerHTML = `${back}<div class="tp-menu" hidden></div><div class="tp-head"></div><div class="seg tp-seg" role="group" aria-label="Topic part"></div><div class="tp-body"></div>
+      <div class="tp-say"><div class="say"><textarea id="tell-${esc(id)}" data-tell="${esc(id)}" rows="1" enterkeyhint="enter" placeholder="Tell orch about this topic">${esc(S.drafts['tell:' + id] ?? '')}</textarea><button data-tellsend="${esc(id)}">Send</button></div><div class="tp-st"></div></div>`;
+  }
+  const q = c => page.querySelector(c);
+  q('.tp-more')?.setAttribute('aria-expanded', String(!!S.menu));
+  const menu = q('.tp-menu');
+  menu.hidden = !S.menu;
+  patchHtml(menu, String(!!S.menu), S.menu ? `<button data-menuclose="${esc(id)}" class="danger">Close topic</button><button data-menucopy="1">Copy link</button>` : '');
+  patchHtml(q('.tp-head'), JSON.stringify([t.title, t.line, t.summary, t.chips, t.stage, rowHtml(t)]), `<h3 class="tp-title">${esc(t.title)}</h3><div class="chipbox">${chipsHtml(t)}</div>
+    <p class="tp-line">${t.lanes.length ? rowHtml(t) : esc(t.line || lastWords(t))}</p>${t.summary ? `<p class="tp-sum">${esc(t.summary)}</p>` : ''}`);
+  // A picture linked on the topic is in its media already: links count without them.
+  const docs = docsOf(t), links = t.links.filter(l => !isMedia(l.url)), nFiles = t.media.length + links.length + docs.length;
+  const seg = segmentOf({ ...t, links, docs }, S.segment[id]);
+  patchHtml(q('.tp-seg'), JSON.stringify([seg, t.lanes.length, nFiles]), [['live', `Live · ${t.lanes.length}`, t.lanes.length], ['timeline', 'Timeline', 1], ['files', `Files · ${nFiles}`, nFiles]]
+    .map(([k, label, n]) => `<button class="${seg === k ? 'on' : ''}" data-seg="${k}" ${n ? '' : 'disabled'} aria-pressed="${seg === k}">${label}</button>`).join(''));
+  const body = q('.tp-body');
+  if (seg === 'live') {
+    // The lanes box is kept across polls (pictures stay loaded); coming from another part, the patched part's
+    // signature goes with its HTML, so going back to that part draws it again.
+    if (body.dataset.part !== 'live') { body.dataset.part = 'live'; delete body.dataset.sig; body.innerHTML = '<div class="lanes tp-lanes"></div>'; }
+    const box = body.firstElementChild;
+    patchList(box, t.lanes.map(l => ({ key: l.name, sig: 'lane', html: `<div class="lane" data-lane="${esc(l.name)}"></div>` })));
+    t.lanes.forEach((l, i) => {
+      const el = box.querySelector(`[data-lane="${CSS.escape(l.name)}"]`), fold = laneFold(i, S.laneFold[l.name]);
+      el.dataset.fold = fold;
+      paintLane(el, l);
+    });
+  } else if (seg === 'timeline') {
+    body.dataset.part = 'timeline';
+    const shown = S.tlShown[id] ?? TIMELINE_STEP, evs = timelineOf(t.events, shown);
+    // A narrow time column: the clock on each row, the day as a line of its own where it changes.
+    let day = null;
+    patchHtml(body, JSON.stringify(['tl', t.events.length, t.events.at(-1), shown]), t.events.length ? `<ol class="story tp-story">${evs.map(e => {
+      const cls = e.who === 'you' ? 'you' : e.stage === 'shipped' || /all passed|merged/.test(e.text) ? 'ok' : '';
+      const text = e.ref ? `<a href="${esc(e.ref)}" data-open="${esc(e.ref)}" data-label="${esc(e.text.slice(0, 60))}" data-ctx="topic:${esc(id)}">${esc(e.text)}</a>` : esc(e.text);
+      const d = toDate(e.ts), dk = d && !isNaN(d) ? d.toDateString() : '';
+      const head = dk && dk !== day ? `<li class="day">${dk === new Date().toDateString() ? 'Today' : `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.`}</li>` : '';
+      day = dk || day;
+      return `${head}<li><span class="w">${esc(dk ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : e.ts)}</span><span class="d ${cls}"></span><span class="s"><b class="${e.who === 'you' ? 'you' : ''}">${esc(e.who === 'you' ? 'You' : e.who)}</b> ${text}</span></li>`;
+    }).join('')}</ol>${t.events.length > shown ? `<button class="more tp-more-ev" data-tlmore="${esc(id)}">${Math.min(TIMELINE_STEP, t.events.length - shown)} earlier</button>` : ''}` : '<p class="dim">No events yet.</p>');
+  } else {
+    body.dataset.part = 'files';
+    // Pictures newest first, FILES_STEP at a time, each loaded only as it scrolls near; a clip is a label until opened.
+    // data-i stays the picture's place in the topic's media, which the gallery counts in.
+    const pics = mediaPage(t.media, S.filesShown[id]);
+    patchHtml(body, JSON.stringify(['files', links, docs, t.media, pics.length]), `${links.length || docs.length ? `<div class="chips tp-files">${linkChips(links, docs, 'topic:' + id)}</div>` : ''}
+      ${pics.length ? `<div class="thumbs tp-grid">${pics.map(({ p, i }) => `<button class="thumb" data-gal="topic:${esc(id)}" data-i="${i}" aria-label="${esc(base(p))}">${isVideo(p)
+        ? '<span class="play">CLIP</span>' : `<img src="/media?p=${encodeURIComponent(p)}" alt="" loading="lazy" decoding="async">`}</button>`).join('')}</div>` : ''}
+      ${t.media.length > pics.length ? `<button class="more tp-more-ev" data-filesmore="${esc(id)}">${Math.min(FILES_STEP, t.media.length - pics.length)} more</button>` : ''}`);
+  }
+  // The box: Send is live with words and nothing on its way; the note's state under it, as in the desktop's deep dive.
+  const sv = S.data.tells?.[id], loc = S.tellLocal[id];
+  const busy = loc?.phase === 'post' || sv?.phase === 'held' || sv?.phase === 'sending';
+  const ta = q('textarea'), want = S.drafts['tell:' + id] ?? '';
+  if (document.activeElement !== ta && ta.value !== want) ta.value = want;
+  q('[data-tellsend]').disabled = !want.trim() || busy;
+  const st = loc?.phase === 'error' ? `<span class="status err">Not sent: ${esc(loc.error)}</span>`
+    : loc?.phase === 'post' || sv?.phase === 'sending' ? '<span class="status">Sending…</span>'
+    : sv?.phase === 'held' ? `<span class="status"><span data-until="${sv.until - S.skew}"></span> <button class="ghost" data-tellundo="${esc(id)}">Undo</button></span>`
+    : sv?.phase === 'sent' ? `<span class="status ok">Sent to orch ${esc(sv.at)}.</span>${sv.warn ? ` <span class="status err">${esc(sv.warn)}</span>` : ''}`
+    : sv?.phase === 'failed' ? `<span class="status err">Not sent: ${esc(sv.error ?? '')}</span>` : '';
+  patchHtml(q('.tp-st'), st, st);
+}
+// A live card on the page: a tap on it (not on its picture or a link) goes min, open, full, min.
+document.addEventListener('click', e => {
+  if (!isPhone() || !S.topicPage) return;
+  const lane = e.target.closest?.('#tpage .lane');
+  if (!lane || e.target.closest('button, a')) return;
+  const name = lane.dataset.lane, now = lane.dataset.fold;
+  S.laneFold[name] = LANE_NEXT[now] ?? 'open';
+  // Full shows the last calls; Hide on the card folds them away again until the next time it goes full.
+  if (S.laneFold[name] === 'full') S.rawOpen.add(name); else S.rawOpen.delete(name);
+  render();
+});
+// The ••• menu shuts on a tap anywhere outside it, and that tap does nothing else, as an iOS menu.
+document.addEventListener('click', e => {
+  if (!S.menu || e.target.closest?.('.tp-menu, [data-tpmore]')) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  S.menu = false; render();
+}, true);
+// A row tapped on its plain part opens its page (the title's button covers most of it); an archived one too.
+document.addEventListener('click', e => {
+  if (!isPhone() || S.topicPage) return;
+  const arch = e.target.closest?.('#tarch .arch[data-arch]');
+  if (arch && !e.target.closest('button')) return openTopicPage(arch.dataset.arch);
+  // The whole row opens it: its chips and padding as much as its title (one open on Close shuts instead).
+  const row = e.target.closest?.('#tlist .topic');
+  if (!row?.dataset.key || e.target.closest('button, a')) return;
+  if (row.classList.contains('revealed')) return void row.classList.remove('revealed');
+  openTopicPage(row.dataset.key);
+});
+// The worker sheet: what the desktop's hover showed, readable, with the way on. It has its own history entry, so the
+// edge swipe closes it; so do the dim area, a drag down and ×.
+function openSheet(name) {
+  if (!S.data.workers.cards?.some(c => c.name === name)) return;
+  // A sheet just closed takes its history entry back a moment later (history.back() is not at once): one opened in
+  // between would be popped by it, so it opens once that step back has landed.
+  if (SH.sheetBack) { SH.sheetNext = name; return; }
+  if (S.sheet !== name) { if (S.sheet) history.replaceState({ ...history.state, sheet: name }, ''); else history.pushState({ ...history.state, sheet: name }, ''); }
+  S.sheet = name; S.sheetTall = false;
+  document.body.classList.add('sheeted');
+  paintSheet();
+}
+function closeSheet({ back = true } = {}) {
+  if (!S.sheet) return;
+  S.sheet = null; S.sheetTall = false;
+  document.body.classList.remove('sheeted');
+  // Emptied with its signature, so the same worker's sheet opened again is drawn again.
+  const sh = $('wsheet'); sh.hidden = true; sh.innerHTML = ''; delete sh.dataset.sig; $('wdim').hidden = true;
+  if (back && history.state?.sheet) { SH.sheetBack = true; history.back(); }
+}
+addEventListener('popstate', () => {
+  if (!SH.sheetBack) return;
+  SH.sheetBack = false;
+  const next = SH.sheetNext; SH.sheetNext = null;
+  if (next) openSheet(next);
+});
+// Closes the sheet and takes its history entry back without a step back; true when there was one.
+function dropSheet() {
+  const had = !!history.state?.sheet;
+  if (had) { const { sheet, ...rest } = history.state; history.replaceState(Object.keys(rest).length ? rest : null, ''); }
+  closeSheet({ back: false });
+  return had;
+}
+function paintSheet() {
+  const c = S.data.workers.cards.find(x => x.name === S.sheet);
+  if (!c) return;
+  const topic = c.topic ? topicOf(c.topic) : null;
+  // The worker's own open call: its prompt or question (keyed worker:<name>@...), else a merge it asks for; never a
+  // decision whose session happens to share the name, nor one already answered.
+  const open = askState().ordered.filter(a => a.kind !== 'decision' && a.who?.split(/[\s(]/)[0] === c.name);
+  const call = open.find(a => a.key.startsWith(`worker:${c.name}@`)) ?? open[0];
+  const sheet = $('wsheet');
+  sheet.hidden = false; $('wdim').hidden = false;
+  sheet.classList.toggle('tall', !!S.sheetTall);
+  patchHtml(sheet, JSON.stringify([c, topic?.title, call?.key]), `<div class="grab" data-grab="1"><i></i></div>
+    <div class="ws-h"><b>${esc(c.name)}</b><span class="st ${({ you: 'you-c', build: 'build', check: 'check', parked: 'idle' })[c.stage] ?? 'idle'}"><i class="sdot"></i>${esc(STAGE_WORD[c.stage])}</span><button class="ghost x" data-sheetx="1" aria-label="Close"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"></path></svg></button></div>
+    <p class="dim">${esc(c.repo)} · running <span data-age="${esc(c.started)}"></span>${c.status === 'working' ? ' · working now' : ''}</p>
+    <div class="ws-b">
+      ${c.why ? `<div><span class="k">Why parked</span>${esc(c.why)}</div>` : ''}
+      ${call ? `<div><span class="k">Waits on</span>${esc(question(call))}</div>` : ''}
+      ${c.now ? `<div><span class="k">Last said</span>${esc(c.now)}</div>` : ''}
+      <div><span class="k">Task</span>${esc(c.task)}</div>
+      <div><span class="k">Topic</span>${topic ? esc(topic.title) : 'none yet'}</div>
+    </div>
+    <div class="ws-go">${call ? `<button class="primary" data-wanswer="${esc(call.key)}">Answer the call</button>` : ''}${topic ? `<button data-wtopic="${esc(topic.id)}">Open topic</button>` : ''}</div>`);
+  tick();
+}
+let sdrag = null;
+document.addEventListener('touchstart', e => {
+  if (!S.sheet || !e.target.closest?.('#wsheet .grab, #wsheet .ws-h')) return;
+  sdrag = { y: e.touches[0].clientY, dy: 0 };
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!sdrag) return;
+  sdrag.dy = e.touches[0].clientY - sdrag.y;
+  $('wsheet').style.transform = sdrag.dy > 0 ? `translateY(${sdrag.dy}px)` : '';
+}, { passive: true });
+document.addEventListener('touchend', () => {
+  if (!sdrag) return;
+  const act = sheetDrop(sdrag.dy, !!S.sheetTall); sdrag = null;
+  $('wsheet').style.transform = '';
+  if (act === 'close') return closeSheet();
+  S.sheetTall = act === 'tall'; paintSheet();
+});
+// A drag the system takes over (a call, a notification pulled down) leaves the sheet as it was.
+document.addEventListener('touchcancel', () => { if (!sdrag) return; sdrag = null; $('wsheet').style.transform = ''; });
+$('wdim').addEventListener('click', () => closeSheet());
+// A topic row swiped left opens on its Close button (TOPIC_REVEAL); a tap anywhere else, or a swipe back, shuts it.
+let tpswipe = null;
+const shutReveal = except => document.querySelectorAll('#tlist .topic.revealed').forEach(r => { if (r !== except) r.classList.remove('revealed'); });
+document.addEventListener('touchstart', e => {
+  if (!isPhone() || S.topicPage || e.touches.length !== 1) return;
+  const row = e.target.closest?.('#tlist .topic');
+  if (!row || e.target.closest('.tclose')) { if (!e.target.closest?.('.tclose')) shutReveal(); return; }
+  shutReveal(row);
+  tpswipe = { row, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null, open: row.classList.contains('revealed') };
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!tpswipe || tpswipe.lock === 'y') return;
+  if (!tpswipe.row.isConnected) return endTopicSwipe(false);
+  const dx = e.touches[0].clientX - tpswipe.x, dy = e.touches[0].clientY - tpswipe.y;
+  tpswipe.lock ??= swipeLock(dx, dy);
+  if (tpswipe.lock !== 'x') return;
+  tpswipe.dx = dx;
+  const at = Math.max(-TOPIC_CLOSE_W - 24, Math.min(0, (tpswipe.open ? -TOPIC_CLOSE_W : 0) + dx));
+  tpswipe.row.classList.add('swiping');
+  tpswipe.row.style.setProperty('--dx', `${at}px`);
+}, { passive: true });
+function endTopicSwipe(commit) {
+  if (!tpswipe) return;
+  const s = tpswipe; tpswipe = null;
+  s.row.classList.remove('swiping'); s.row.style.removeProperty('--dx');
+  if (s.lock !== 'x') return;
+  // The click a swipe may bring is swallowed on the row's face only: Close, just shown, takes the next tap.
+  swallowClick(s.row.querySelector('.tgrid') ?? s.row);
+  if (commit && s.row.isConnected) s.row.classList.toggle('revealed', topicReveal(s.dx, s.open));
+}
+document.addEventListener('touchend', () => endTopicSwipe(true));
+document.addEventListener('touchcancel', () => endTopicSwipe(false));
+// The gallery: a sideways swipe on the picture goes to the next one or the one before.
+let gswipe = null;
+document.addEventListener('touchstart', e => {
+  gswipe = isPhone() && S.panel?.kind === 'gallery' && e.touches.length === 1 && e.target.closest?.('.gal-main') ? { x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, lock: null } : null;
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!gswipe) return;
+  const dx = e.touches[0].clientX - gswipe.x, dy = e.touches[0].clientY - gswipe.y;
+  gswipe.lock ??= swipeLock(dx, dy); gswipe.dx = dx;
+}, { passive: true });
+document.addEventListener('touchend', () => {
+  const g = gswipe; gswipe = null;
+  if (!g || g.lock !== 'x' || Math.abs(g.dx) < 50 || S.panel?.kind !== 'gallery') return;
+  const n = gallery(S.panel.ctx).length, i = Math.max(0, Math.min(n - 1, S.panel.i + (g.dx < 0 ? 1 : -1)));
+  if (i !== S.panel.i) { S.panel.i = i; paintPanel(); }
+});
+
 // Pull down from the top of a tab: fetch the cockpit and the talk now, in place (src/cockpit-shell.js). Never a reload,
 // so nothing typed is lost; and only a pull on the page itself at its top: not from a grip, a box, a sideways list,
 // while a to-do is dragged or the side panel is open, and given up the moment a drag starts.
 let pull = null;
-const pullBlocked = t => !!t?.closest?.('[data-tgrip], input, textarea, .tk-chips, .seg, #overlay, #talk, #tabbar');
+const pullBlocked = t => !!t?.closest?.('[data-tgrip], input, textarea, .tk-chips, .seg, #overlay, #talk, #tabbar, .pills, #wsheet, #wdim, .tp-menu');
 const endPull = () => { pull = null; const p = $('ptr'); p.style.height = '0px'; p.textContent = ''; p.classList.remove('go'); };
 document.addEventListener('touchstart', e => {
-  if (!isPhone() || T.open || S.panel || drag || scrollY > 0 || e.touches.length !== 1 || pullBlocked(e.target)) return;
+  if (!isPhone() || T.open || S.panel || S.sheet || drag || scrollY > 0 || e.touches.length !== 1 || pullBlocked(e.target)) return;
   pull = { y: e.touches[0].clientY, dy: 0 };
 }, { passive: true });
 document.addEventListener('touchmove', e => {
   if (!pull) return;
-  if (drag || S.panel || swipe?.lock === 'x' || tswipe?.lock === 'x' || e.touches.length !== 1) return endPull();
+  if (drag || S.panel || S.sheet || swipe?.lock === 'x' || tswipe?.lock === 'x' || tpswipe?.lock === 'x' || e.touches.length !== 1) return endPull();
   pull.dy = Math.max(0, e.touches[0].clientY - pull.y);
   const act = pullAction(pull.dy), p = $('ptr');
   p.style.height = `${Math.min(pull.dy, 120) * 0.6}px`;

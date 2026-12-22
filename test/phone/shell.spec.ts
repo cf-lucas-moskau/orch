@@ -100,11 +100,25 @@ test('each tab keeps its own scroll', async ({ page }) => {
   expect(await page.evaluate(() => scrollY)).toBe(400);
 });
 
-test('a worker or a topic link from elsewhere lands on Topics', async ({ page }) => {
+test('a worker from elsewhere opens its sheet, and Open topic lands on its topic page', async ({ page }) => {
   await tab(page, 'status').tap();
   await page.locator('#aside .cell[data-worker="w-alpha"]').tap();
+  await expect(page.locator('#wsheet .ws-h')).toContainText('w-alpha');
+  await page.locator('#wsheet [data-wtopic]').tap();
+  expect(await shown(page)).toBe('topics');
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
+  await expect(page.locator('#tpage .tp-title')).toHaveText('Evrloot 3D items');
+  // ‹ Topics goes to the topics list, never back to Status where the sheet was opened.
+  await page.locator('#tpage [data-topicback]').tap();
   expect(await shown(page)).toBe('topics');
   await expect(page.locator('.topic[data-key="alpha"]')).toBeVisible();
+  // The edge swipe (history back) does go back where it came from.
+  await tab(page, 'status').tap();
+  await page.locator('#aside .cell[data-worker="w-alpha"]').tap();
+  await page.locator('#wsheet [data-wtopic]').tap();
+  await expect(page).toHaveURL(/#\/topics\/alpha$/);
+  await page.goBack();
+  await expect.poll(() => shown(page)).toBe('status');
 });
 
 test('a pull from the top fetches the cockpit now; a short one does nothing', async ({ page }) => {
@@ -129,10 +143,11 @@ test('safe areas: the header clears the status bar and the tab bar the home indi
   for (const b of buttons) expect(Math.round(b)).toBe(vh - 34);
 });
 
-test('tap targets: the tab bar, Calls and To-dos are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
-  // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls, 7 after To-dos;
+test('tap targets: the tab bar, Calls, To-dos and Topics are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
+  // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls, 7 after To-dos,
+  // 1 after Topics: the Status squares;
   // the live cockpit had 55 at 390 px); each later phone PR lowers this and makes its tab strict, PR 7 to 0.
-  const BASELINE = 7;
+  const BASELINE = 1;
   const small: string[] = [];
   for (const name of ['calls', 'todos', 'topics', 'status']) {
     await tab(page, name).tap();
@@ -140,7 +155,7 @@ test('tap targets: the tab bar, Calls and To-dos are at least 44 pt; the rest of
       .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; })
       .map(e => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
       .map(({ e, r }) => `${e.closest('#tabbar') ? 'TABBAR ' : ''}${e.tagName.toLowerCase()}.${(e.className || '').toString().split(' ')[0]} ${Math.round(r.width)}x${Math.round(r.height)}`));
-    if (name === 'calls' || name === 'todos') expect(here, name).toEqual([]);
+    if (name !== 'status') expect(here, name).toEqual([]);
     small.push(...here);
   }
   expect(small.filter(s => s.startsWith('TABBAR')), 'the tab bar itself').toEqual([]);

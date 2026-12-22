@@ -30,7 +30,8 @@ export const decision = (id: string, status: string, opened: string, extra = '')
 // holdMs: how long an answer waits in the outbox before it goes to orch (0: sent within the request).
 // tailscale: what the fake `tailscale status --json` prints; without it the fake prints <dir>/tailscale.json once a
 // test writes it, and fails until then, as on a Mac whose Tailscale is not up.
-// seed: writes the test's own ledger files into the folder before the server starts.
+// seed: writes the test's own ledger files into the folder before the server starts; an agents.json there is what the
+// fake `herdr agent list` prints instead of orch alone (the panes it names count as live).
 // src: the folder the server runs from (default the repo's src/), for a test that changes the page's files under it.
 export type CockpitOptions = { holdMs?: number; env?: Record<string, string>; tailscale?: object; seed?: (dir: string) => void; src?: string };
 export type Cockpit = Awaited<ReturnType<typeof startCockpit>>;
@@ -46,7 +47,7 @@ export async function startCockpit({ holdMs = 0, env = {}, tailscale, seed, src 
   const transcript = join(home, '.claude', 'projects', dir.replace(/[^A-Za-z0-9]/g, '-'), 'orch-sid.jsonl');
   writeFileSync(join(bin, 'herdr'), `#!/bin/bash
 case "$1 $2" in
-  "agent list") echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch","agent_session":{"value":"orch-sid"}}]}}';;
+  "agent list") [ -f "${dir}/agents.json" ] && exec cat "${dir}/agents.json"; echo '{"result":{"agents":[{"agent":"claude","terminal_title_stripped":"orch","cwd":"${dir}","pane_id":"w1:p1","agent_status":"idle","name":"orch","agent_session":{"value":"orch-sid"}}]}}';;
   "agent read") printf '\\xe2\\x9d\\xaf \\n\\xe2\\x94\\x80\\xe2\\x94\\x80\\n';;
   "agent prompt") sleep 1; printf '%s\\n' "$3 $4" >> "${dir}/prompts.txt"; "${process.execPath}" "${join(import.meta.dirname, 'fake-orch.mjs')}" "${transcript}" "$4"; echo '{"result":{}}';;
   "agent get") echo '{"result":{"agent":{"agent_status":"working"}}}';;
