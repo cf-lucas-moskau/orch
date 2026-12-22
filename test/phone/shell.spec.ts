@@ -143,13 +143,13 @@ test('safe areas: the header clears the status bar and the tab bar the home indi
   for (const b of buttons) expect(Math.round(b)).toBe(vh - 34);
 });
 
-test('tap targets: the tab bar, Calls, To-dos and Topics are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
+test('tap targets: the tab bar, Calls, To-dos, Topics and Talk are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
   // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls, 7 after To-dos,
   // 1 after Topics: the Status squares;
   // the live cockpit had 55 at 390 px); each later phone PR lowers this and makes its tab strict, PR 7 to 0.
   const BASELINE = 1;
   const small: string[] = [];
-  for (const name of ['calls', 'todos', 'topics', 'status']) {
+  for (const name of ['calls', 'todos', 'topics', 'talk', 'status']) {
     await tab(page, name).tap();
     const here = await page.evaluate(() => [...document.querySelectorAll('button, a[href], input, textarea, summary, [role="button"]')]
       .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; })
@@ -167,7 +167,7 @@ test('tap targets: the tab bar, Calls, To-dos and Topics are at least 44 pt; the
 
 test('nothing runs off the side on any tab', async ({ page }) => {
   const w = page.viewportSize()!.width;
-  for (const name of ['calls', 'todos', 'topics', 'status']) {
+  for (const name of ['calls', 'todos', 'topics', 'talk', 'status']) {
     await tab(page, name).tap();
     expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBe(w);
   }
