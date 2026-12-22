@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { access, cockpitRev, manifest, requestOrigins, sameOrigin, tailscaleSelf, type AccessInput, inFolder, isTailnetIp, parkedWhy, probeAllowed, tailnetLookup, quietEvents, routineResult, routineRows, routineTag, seats, topicFiles, unsorted, workerCards, workerNow, workersBar } from '../src/cockpit.ts';
 import { planPatch } from '../src/cockpit-patch.js';
 import { linkView } from '../src/cockpit-links.js';
-import { badges, pullAction, replyMark, swipeLater, swipeLock, tabOf, todoSwipe, viewOf } from '../src/cockpit-shell.js';
+import { LANE_NEXT, badges, laneFold, pillsOf, pullAction, replyMark, segmentOf, sheetDrop, swipeLater, swipeLock, tabOf, timelineOf, todoSwipe, topicReveal, viewOf } from '../src/cockpit-shell.js';
 import { createServer, get as httpGet } from 'node:http';
 import type { Worker } from '../src/dispatch.ts';
 import type { Routine } from '../src/routines.ts';
@@ -308,6 +308,46 @@ test('a to-do page has its own address; only a well-formed id under To-dos count
   assert.deepEqual(viewOf('#/todos'), { tab: 'todos', id: null });
   for (const h of ['#/todos/T-', '#/todos/x', '#/todos/T-1/more', '#/topics/T-1', '#/todos/T-1234567']) assert.equal(viewOf(h).id, null, h);
   assert.equal(viewOf('#/topics/T-1').tab, 'topics');
+});
+
+test('a topic page has its own address too, with a topic id as src/topics.ts allows it', () => {
+  assert.deepEqual(viewOf('#/topics/evrloot-3d'), { tab: 'topics', id: 'evrloot-3d' });
+  assert.deepEqual(viewOf('#/topics'), { tab: 'topics', id: null });
+  for (const h of ['#/topics/Evrloot', '#/topics/-x', '#/topics/a/b', `#/topics/${'a'.repeat(41)}`, '#/calls/alpha', '#/todos/alpha']) assert.equal(viewOf(h).id, null, h);
+});
+
+test('topics on the phone: a row opens on Close past 60 px and shuts again; a page opens on Live while a worker runs', () => {
+  assert.deepEqual([-59, -60, -200, 30].map(dx => topicReveal(dx, false)), [false, true, true, false]);
+  assert.deepEqual([-20, 59, 60, 200].map(dx => topicReveal(dx, true)), [true, true, false, false]);
+  const t = (lanes: number, media = 0) => ({ lanes: Array(lanes).fill({}), media: Array(media).fill('a.png'), links: [], docs: [] });
+  assert.equal(segmentOf(t(1)), 'live');
+  assert.equal(segmentOf(t(0)), 'timeline');
+  assert.equal(segmentOf(t(1), 'timeline'), 'timeline');
+  assert.equal(segmentOf(t(0), 'live'), 'timeline', 'Live without a worker falls back');
+  assert.equal(segmentOf(t(0), 'files'), 'timeline', 'Files without a file falls back');
+  assert.equal(segmentOf(t(0, 2), 'files'), 'files');
+});
+
+test('the timeline goes newest first, 30 at a time', () => {
+  const evs = Array.from({ length: 70 }, (_, i) => ({ text: `e${i}` }));
+  assert.deepEqual(timelineOf(evs).map(e => e.text).slice(0, 2), ['e69', 'e68']);
+  assert.equal(timelineOf(evs).length, 30);
+  assert.equal(timelineOf(evs, 60).at(-1)!.text, 'e10');
+  assert.equal(timelineOf(evs, 90).length, 70);
+  assert.equal(evs[0].text, 'e0', 'the topic\'s own list is left alone');
+});
+
+test('worker pills: waiting on you first, then building and in check, parked last; a live card folds min, open, full', () => {
+  const c = (name: string, stage: string) => ({ name, stage });
+  assert.deepEqual(pillsOf([c('z', 'parked'), c('b', 'build'), c('y', 'you'), c('a', 'check')]).map(x => x.name), ['y', 'a', 'b', 'z']);
+  assert.deepEqual([0, 1, 2].map(i => laneFold(i)), ['open', 'min', 'min']);
+  assert.equal(laneFold(0, 'full'), 'full');
+  assert.deepEqual([LANE_NEXT.min, LANE_NEXT.open, LANE_NEXT.full], ['open', 'full', 'min']);
+});
+
+test('a bottom sheet: down past 80 px closes, up past 60 px goes tall, less leaves it', () => {
+  assert.deepEqual([[79, false], [80, false], [120, true], [-59, false], [-60, false], [-10, true], [0, false]].map(([dy, tall]) => sheetDrop(dy as number, tall as boolean)),
+    ['short', 'close', 'close', 'short', 'tall', 'tall', 'short']);
 });
 
 test('a to-do swipe does its action only past 40 % of the row, at least 96 px', () => {

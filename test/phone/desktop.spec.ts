@@ -60,3 +60,21 @@ test('a to-do on desktop is the row it was: grip and × shown, a click unfolds i
   await r.locator('.tt').click();
   await expect(r).not.toHaveClass(/open/);
 });
+
+test('a topic on desktop is the row it was: × shown, a click unfolds its deep dive in place; no pills, page, Close or fold', async ({ page, cockpit }) => {
+  await page.goto(cockpit.base);
+  const r = page.locator('#tlist .topic[data-key="alpha"]');
+  await expect(r).toBeVisible();
+  await expect(r.locator('.x')).toBeVisible();
+  await expect(r.locator('.tclose')).toHaveCount(0);
+  await expect(page.locator('#tpills')).toBeHidden();
+  await expect(page.locator('[data-shipfold]')).toHaveCount(0);
+  await r.locator('.tbtn').click();
+  await expect(r).toHaveClass(/open/);
+  await expect(r.locator('.deep textarea[data-tell]')).toBeVisible();
+  await expect(page.locator('#tpage')).toBeHidden();
+  expect(new URL(page.url()).hash).toBe('');
+  // A worker's square still opens its topic in place (the sheet is the phone's).
+  await page.locator('.cell[data-worker="w-alpha"]').click();
+  await expect(page.locator('#wsheet')).toBeHidden();
+});
