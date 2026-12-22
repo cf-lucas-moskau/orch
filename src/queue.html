@@ -740,6 +740,14 @@ body.phone .gal-nav button { min-height: 44px; }
 /* Talk on the phone: orch's state as the pill, the header's two buttons 44 pt, targets as chips drawn at 34 pt that
    take taps 44 pt tall and scroll sideways, a 16 px box that grows to six lines and then scrolls, Send only. With the
    keyboard up the tab bar goes and the composer rides on the keyboard (--kb from visualViewport). */
+/* The phone's Talk is keyed off the shell (body.phone, below 700 px), not the narrow desktop layout's 640 px. */
+body.phone .talk { border-left: 0; }
+body.phone .tk-list { padding: 18px; gap: 18px; }
+body.phone .tk-in { padding-left: 12px; padding-right: 12px; }
+body.phone .tk-chips { flex-wrap: nowrap; overflow-x: auto; max-height: none; scrollbar-width: none; }
+body.phone .tk-chip { flex-shrink: 0; }
+body.phone .tk-foot { display: none; } body.phone .tk-foot.has { display: flex; }
+body.phone .tk-foot .kb { display: none; }
 body.phone .tk-h { padding: 6px 8px 6px 16px; }
 body.phone .tk-h .acts .ghost { min-height: 44px; min-width: 44px; font-size: 13px; white-space: nowrap; }
 body.phone .tk-chips { gap: 0; margin: -5px 0; scroll-padding: 0 16px; overscroll-behavior-x: contain; }
@@ -751,7 +759,23 @@ body.phone .tk-box .ghost { width: 44px; height: 44px; }
 body.phone .tk-send { min-height: 44px; }
 body.phone .tk-shot { font-size: 13px; }
 body.phone .tk-shot button { min-height: 44px; padding: 0 8px; font-size: 14px; }
-body.phone.typing .talk { bottom: var(--kb, 0px); }
+/* The transcript's own controls take taps 44 pt tall without growing the lines around them: a transparent border (or
+   padding) widens the hit box, a negative margin gives the room back. Topic tags, the folded quiet turns, a waiting
+   message's Undo, a taken-back one's Put in the box and Discard, and the links in orch's replies. */
+body.phone .tk-meta { align-items: center; }
+body.phone button.tk-tag { min-width: 44px; border: 13px solid transparent; border-left-width: 0; border-right-width: 0; background-clip: padding-box; margin: -13px 0; font-size: 13px; }
+body.phone .tk-quiet { min-height: 44px; font-size: 13px; }
+body.phone .tk-state { flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
+body.phone .tk-state button { min-height: 44px; min-width: 44px; font-size: 14px; }
+body.phone .tk-orch a { display: inline-block; min-width: 44px; padding: 13px 0; margin: -13px 0; overflow-wrap: anywhere; max-width: 100%; vertical-align: baseline; }
+body.phone.typing .talk { top: var(--vvt, 0px); bottom: auto; height: var(--vvh, 100dvh); padding-top: 0; }
+body.phone.typing .tk-list { min-height: 0; }
+body.phone .tk-h, body.phone .tk-in { flex-shrink: 0; }
+/* Little room (the keyboard up on a short screen): the header goes and the list gives up its padding, and the box grows
+   only as far as Send stays in view. */
+body.phone.typing.shortvv .tk-h { display: none; }
+body.phone.typing.shortvv .tk-list { padding-top: 0; padding-bottom: 0; }
+body.phone.typing .tk-box textarea { max-height: max(44px, min(calc(6 * 1.4em + 22px), calc(var(--vvh, 100dvh) - 180px))); }
 </style>
 </head>
 <body>
@@ -1353,6 +1377,14 @@ async function addTodo(words) {
 }
 // A message from an opened to-do: to the server at once, held there a few seconds (Undo), then to orch; the box empties
 // and the server gives the words back on Undo or a failure.
+// A message went: its box empties only if it still holds those words. The box keeps its focus on the phone while the
+// send is on its way, so anything typed since is the next message and stays (as talkSend does).
+function clearSent(k, sel, words) {
+  const box = document.querySelector(sel), now = box ? box.value : S.drafts[k] ?? '';
+  if (now.trim() !== words) return;
+  delete S.drafts[k];
+  if (box) { box.value = ''; grow(box); box.nextElementSibling && (box.nextElementSibling.disabled = true); }
+}
 async function todoSend(id) {
   const k = 'todo:' + id, words = (S.drafts[k] ?? '').trim(); if (!words) return;
   const r = S.data.todos.open.find(x => x.id === id);
@@ -1360,8 +1392,8 @@ async function todoSend(id) {
   S.todoSay[id] = { phase: 'post' }; render();
   try {
     await post('/api/todo', { op: 'say', id, text: words });
-    delete S.todoSay[id]; delete S.drafts[k];
-    const box = document.querySelector(`[data-todo="${CSS.escape(id)}"]`); if (box) box.value = '';
+    delete S.todoSay[id];
+    clearSent(k, `[data-todo="${CSS.escape(id)}"]`, words);
   } catch (e) { S.todoSay[id] = { phase: 'error', error: e.message }; }
   render(); load(true);
 }
@@ -1793,8 +1825,8 @@ async function tell(id) {
     const d = await topicOp(id, 'tell', words);
     S.data.tells = { ...S.data.tells, [id]: d };
     // The box empties; the server keeps the words and gives them back on Undo or a failure.
-    delete S.tellLocal[id]; delete S.drafts['tell:' + id];
-    const box = document.querySelector(`[data-tell="${CSS.escape(id)}"]`); if (box) box.value = '';
+    delete S.tellLocal[id];
+    clearSent('tell:' + id, `[data-tell="${CSS.escape(id)}"]`, words);
   } catch (e) { S.tellLocal[id] = { phase: 'error', error: e.message }; }
   render(); load(true);
 }
@@ -2408,7 +2440,15 @@ document.addEventListener('keydown', e => {
 });
 // The keyboard's height (visualViewport), so a sheet sits on it instead of under it.
 if (window.visualViewport) {
-  const kb = () => document.documentElement.style.setProperty('--kb', `${Math.max(0, Math.round(innerHeight - visualViewport.height - visualViewport.offsetTop))}px`);
+  // --vvt/--vvh: the part of the page that shows, so Talk's composer is pinned to it while typing (on a short screen
+  // with the keyboard up the layout viewport reaches below it); shortvv: too little of it for the header too.
+  const kb = () => {
+    const s = document.documentElement.style, h = Math.round(visualViewport.height), top = Math.round(visualViewport.offsetTop);
+    s.setProperty('--kb', `${Math.max(0, Math.round(innerHeight - h - top))}px`);
+    s.setProperty('--vvt', `${top}px`); s.setProperty('--vvh', `${h}px`);
+    document.body.classList.toggle('shortvv', h < 460);
+  };
+  kb();
   visualViewport.addEventListener('resize', kb); visualViewport.addEventListener('scroll', kb);
 }
 // A press or a swipe already did its thing: the click its release brings is swallowed, on that element or, for an

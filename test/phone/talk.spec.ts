@@ -18,6 +18,13 @@ test.afterEach(() => c.stop());
 
 const shot = (page: Page, name: string) => page.screenshot({ path: `test-results/phone/${test.info().project.name.replace(/\W+/g, '-')}-${name}.png` });
 const box = (page: Page) => page.locator('#tkInput');
+// The visible part of the page as iOS's visualViewport gives it with the keyboard up: its height and how far the page
+// is scrolled under it.
+const keyboard = (page: Page, height: number, offsetTop: number) => page.evaluate(({ height, offsetTop }) => {
+  Object.defineProperty(visualViewport, 'height', { configurable: true, get: () => height });
+  Object.defineProperty(visualViewport, 'offsetTop', { configurable: true, get: () => offsetTop });
+  visualViewport!.dispatchEvent(new Event('resize'));
+}, { height, offsetTop });
 
 test('the box: 16 px, Return is a new line and only Send sends; it grows to six lines, then scrolls', async ({ page }) => {
   const b = box(page);
@@ -60,14 +67,15 @@ test('a Send pressed while typing keeps the box focused in every composer, so no
 test('with the keyboard up the tab bar goes and the composer sits on the keyboard', async ({ page }) => {
   await box(page).tap();
   await expect(page.locator('#tabbar')).toBeHidden();
-  // The keyboard's height as visualViewport gives it (a browser test has no keyboard).
-  await page.evaluate(() => document.documentElement.style.setProperty('--kb', '300px'));
-  const vh = page.viewportSize()!.height, tin = (await page.locator('#talk .tk-in').boundingBox())!;
+  // The keyboard as visualViewport reports it (a browser test has no keyboard): 300 px less to see.
+  const vh = page.viewportSize()!.height;
+  await keyboard(page, vh - 300, 0);
+  const tin = (await page.locator('#talk .tk-in').boundingBox())!;
   expect(Math.round(tin.y + tin.height)).toBe(vh - 300);
   await expect(box(page)).toBeInViewport();
   await shot(page, 'talk-typing');
   await box(page).blur();
-  await page.evaluate(() => document.documentElement.style.setProperty('--kb', '0px'));
+  await keyboard(page, vh, 0);
   await expect(page.locator('#tabbar')).toBeVisible();
   const talk = (await page.locator('#talk').boundingBox())!, bar = (await page.locator('#tabbar').boundingBox())!;
   expect(talk.y + talk.height).toBeLessThanOrEqual(bar.y + 1);
@@ -148,10 +156,112 @@ test('the header: orch\'s state is a small pill that leaves room for its two but
   expect(await page.locator('#tkPill').evaluate(e => getComputedStyle(e).borderTopWidth)).toBe('0px');
 });
 
-test('every target on Talk is at least 44 pt', async ({ page }) => {
+test('every target on Talk is at least 44 pt, on a transcript with everything a real one has', async ({ page }) => {
+  // Its own cockpit, holding messages a minute so one waits with Undo.
+  c.stop();
+  c = await startCockpit({ seed, holdMs: 60_000 });
+  const at = (s: number) => new Date(Date.now() - s * 1000).toISOString();
+  appendFileSync(c.transcript, [
+    // Watcher turns orch handled quietly (folded into one line), a message from a topic's page (tagged), a reply
+    // with links, a list and code, and a turn orch tagged itself.
+    { type: 'user', timestamp: at(100), origin: { kind: 'task-notification' }, message: { role: 'user', content: 'DONE worker w-alpha' } },
+    { type: 'assistant', timestamp: at(99), message: { role: 'assistant', content: [{ type: 'text', text: 'Gated w-alpha, all green.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(98) },
+    { type: 'user', timestamp: at(97), origin: { kind: 'task-notification' }, message: { role: 'user', content: 'STALLED worker w-beta' } },
+    { type: 'assistant', timestamp: at(96), message: { role: 'assistant', content: [{ type: 'text', text: 'Nudged w-beta.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(95) },
+    { type: 'user', timestamp: at(90), origin: { kind: 'human' }, message: { role: 'user', content: 'Topic alpha (title, not Lucas\'s words: "Evrloot 3D items"): Lucas wrote: "Is the shield in?"' } },
+    { type: 'assistant', timestamp: at(85), message: { role: 'assistant', content: [{ type: 'text', text: 'Yes, see [PR 622](https://github.com/o/game/pull/622) and [the brief](https://example.com/b).\n\n- fitted on the **Behemoth**\n- `npm test` green\n\nMore at https://example.com/log.' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(84) },
+    { type: 'user', timestamp: at(80), origin: { kind: 'human' }, message: { role: 'user', content: 'Cockpit: Lucas wrote: "Anything else?"' } },
+    { type: 'assistant', timestamp: at(75), message: { role: 'assistant', content: [{ type: 'text', text: 'The helmets are next. [topic:alpha]' }] } },
+    { type: 'system', subtype: 'turn_duration', timestamp: at(74) },
+  ].map(l => JSON.stringify(l)).join('\n') + '\n');
+  await page.goto(`${c.base}/#/talk`);
+  await expect(page.locator('#tkList')).toContainText('The helmets are next.');
+  await expect(page.locator('#tkList .tk-quiet')).toBeVisible();
+  await expect(page.locator('#tkList .tk-tag[data-tktopic="alpha"]').first()).toBeVisible();
+  // A message waiting with Undo, and one taken back (Put in the box, Discard).
+  await box(page).fill('wait for it'); await box(page).dispatchEvent('input');
+  await page.locator('#tkSend').tap();
+  await expect(page.locator('#tkList [data-tkundo]')).toBeVisible();
+  await box(page).fill('one more'); await box(page).dispatchEvent('input');
+  await page.locator('#tkSend').tap();
+  // Something new in the box, so the message taken back waits in the list instead of going into it.
+  await box(page).fill('typing on'); await box(page).dispatchEvent('input');
+  await page.locator('#tkList [data-tkundo]').first().tap();
+  await expect(page.locator('#tkList [data-tkedit]')).toBeVisible();
+  // The folded quiet lines, opened.
+  await page.locator('#tkList .tk-quiet').tap();
+  await expect(page.locator('#tkList .tk-qlines')).toBeVisible();
+  await box(page).blur();
   const small = await page.evaluate(() => [...document.querySelectorAll('#talk button, #talk a[href], #talk textarea')]
     .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
     .map(e => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
-    .map(({ e, r }) => `${e.tagName.toLowerCase()}.${(e.className || '').toString().split(' ')[0]}#${e.id} ${Math.round(r.width)}x${Math.round(r.height)}`));
+    .map(({ e, r }) => `${e.tagName.toLowerCase()}.${(e.className || '').toString().split(' ')[0]}${e.id ? '#' + e.id : ''} "${(e.textContent ?? '').trim().slice(0, 20)}" ${Math.round(r.width)}x${Math.round(r.height)}`));
   expect(small).toEqual([]);
+  await shot(page, 'talk-full');
+});
+
+// Review round 1.
+test('a note or a to-do message typed while the last one is on its way stays in the box', async ({ page }) => {
+  // The server answers each post a second late.
+  await page.route(/\/api\/(topic|todo)$/, async r => { if (r.request().method() === 'POST') await new Promise(res => setTimeout(res, 1000)); await r.continue(); });
+  await page.goto(`${c.base}/#/topics/alpha`);
+  const tell = page.locator('#tpage textarea[data-tell]');
+  await tell.tap(); await tell.fill('first note'); await tell.dispatchEvent('input');
+  await page.locator('#tpage [data-tellsend]').tap();
+  await tell.fill('the next one'); await tell.dispatchEvent('input');
+  await expect.poll(() => c.prompts(), { timeout: 15_000 }).toContain('first note');
+  await page.waitForTimeout(500);
+  await expect(tell).toHaveValue('the next one');
+  // The same on a to-do's page.
+  await page.goto(`${c.base}/#/todos/T-1`);
+  const say = page.locator('#todos .todo.page textarea[data-todo]');
+  await say.tap(); await say.fill('first message'); await say.dispatchEvent('input');
+  await page.locator('#todos .todo.page [data-tsay]').tap();
+  await say.fill('a second thought'); await say.dispatchEvent('input');
+  await expect.poll(() => c.prompts(), { timeout: 15_000 }).toContain('first message');
+  await page.waitForTimeout(500);
+  await expect(say).toHaveValue('a second thought');
+  // Sent words with nothing typed since do empty the box.
+  await page.locator('#todos .todo.page [data-tsay]').tap();
+  await expect.poll(() => c.prompts(), { timeout: 15_000 }).toContain('a second thought');
+  await expect(say).toHaveValue('');
+});
+
+test('between 640 and 700 px it is still the phone\'s Talk: chips in one sideways row, no key hints, Return a new line', async ({ page }) => {
+  await page.setViewportSize({ width: 680, height: 900 });
+  await expect(page.locator('body')).toHaveClass(/phone/);
+  expect(await page.locator('#tkChips').evaluate(e => getComputedStyle(e).flexWrap)).toBe('nowrap');
+  await expect(page.locator('#talk .tk-foot')).toBeHidden();
+  await expect(box(page)).toHaveAttribute('enterkeyhint', 'enter');
+  expect(await box(page).evaluate(e => getComputedStyle(e).fontSize)).toBe('16px');
+  await box(page).tap(); await box(page).press('a'); await box(page).press('Enter'); await box(page).press('b');
+  await expect(box(page)).toHaveValue('a\nb');
+  expect(c.prompts()).toBe('');
+});
+
+test('on a short screen with the keyboard up, the composer stays in the visible part and Send in view', async ({ page }) => {
+  await page.locator('#tkFile').setInputFiles({ name: 'a.png', mimeType: 'image/png', buffer: iconPng(64) });
+  await expect(page.locator('#tkShot img')).toBeVisible();
+  await box(page).tap();
+  await box(page).fill(Array.from({ length: 14 }, (_, i) => `line ${i}`).join('\n')); await box(page).dispatchEvent('input');
+  // An SE with the keyboard up: 320 px to see, the page scrolled 80 px under it.
+  await keyboard(page, 320, 80);
+  await expect(page.locator('body')).toHaveClass(/shortvv/);
+  const send = (await page.locator('#tkSend').boundingBox())!, tin = (await page.locator('#talk .tk-in').boundingBox())!;
+  expect(send.y).toBeGreaterThanOrEqual(80);
+  expect(send.y + send.height).toBeLessThanOrEqual(400);
+  expect(Math.round(tin.y + tin.height)).toBe(400);
+  expect((await page.locator('#tkShot').boundingBox())!.y).toBeGreaterThanOrEqual(80);
+  // The box still scrolls its lines.
+  expect(await box(page).evaluate(e => e.scrollHeight > e.clientHeight)).toBe(true);
+  await expect(page.locator('#talk .tk-h')).toBeHidden();
+  // With 500 px to see the header stays, and Send is still in view.
+  await keyboard(page, 500, 0);
+  await expect(page.locator('#talk .tk-h')).toBeVisible();
+  const s2 = (await page.locator('#tkSend').boundingBox())!;
+  expect(s2.y + s2.height).toBeLessThanOrEqual(500);
+  await keyboard(page, page.viewportSize()!.height, 0);
 });
