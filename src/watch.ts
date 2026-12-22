@@ -1,6 +1,6 @@
 // Tails today's feed and prints one line per event that might need the user. Run under Monitor.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync,readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -14,6 +14,7 @@ import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type L
 import { post, prune, read, readBeat } from './lead-inbox.ts';
 import { replay as replayStalls, stallLine, step as stepStall, tick as tickStalls, type Stall } from './stall.ts';
 import { flagLines } from './now.ts';
+import { hungLine, look, REPROMPT, underReview, type Watches } from './review-hang.ts';
 import { loadCache as loadNow } from './now-io.ts';
 import { parseDiskFloor } from './dispatch.ts';
 import { afterThin, CHECK_MS, CLONE_SWEEP_MS, cloneLine, logLine, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
@@ -333,6 +334,8 @@ function startOrchSide() {
   setInterval(syncFollowers, 30_000);
   void sweepReviews();
   setInterval(() => void sweepReviews(), 30_000);
+  void checkReviewHangs();
+  setInterval(() => void checkReviewHangs(), Number(process.env.ORCH_REVIEW_CHECK_MS ?? 30_000));
   sayStalls(startStalls);
   setInterval(() => sayStalls(tickStalls(stalls, Date.now())), Number(process.env.ORCH_STALL_CHECK_MS ?? 60_000));
   sayNowFlags();
@@ -528,6 +531,46 @@ async function sweepClones() {
     if (line) say(line);
   } catch (e) { console.log(`DISK error: chrome sweep ${e instanceof Error ? e.message : e}`); }
   finally { sweeping = false; }
+}
+
+// Codex approval reviews that never end (src/review-hang.ts): every 30 s look at each running Codex worker's pane, cancel
+// a hung review with Escape and re-prompt, and say STALLED once it hung again after that. review-hang.json keeps the
+// ages and retry counts over a re-arm. Every action is logged.
+const logAction = (msg: string) => appendFileSync(join(root, 'log.md'), `- ${new Date().toLocaleString('sv-SE').slice(0, 16)} review-hang ${msg}\n`);
+const screenOf = (pane: string) => herdrText(['agent', 'read', pane, '--source', 'visible']);
+async function cancelReview(name: string, pane: string, command: string) {
+  const stuck = (why: string) => { logAction(`${name}: ${why}`); say(hungLine(name, pane, why)); };
+  // Read again right before the key: Escape must hit that review and nothing else.
+  if (underReview(await screenOf(pane) ?? '') !== command) return logAction(`${name}: the review ended by itself, nothing sent`);
+  if (await herdrText(['agent', 'send-keys', pane, 'esc']) === null) return stuck('Escape could not be sent');
+  logAction(`${name}: sent Escape to a review open for 8 min: ${command.split('\n')[0].slice(0, 120)}`);
+  await herdrText(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--timeout', '8000']);
+  // orch steer refuses a pane with a dialog or a draft in the box, and confirms the prompt landed.
+  const r = await run(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'orch.ts'), 'steer', pane, REPROMPT], root, 60_000);
+  if (r?.code !== 0) return stuck('cancelled, but the re-prompt did not land');
+  logAction(`${name}: re-prompted`);
+}
+let reviewBusy = false;
+async function checkReviewHangs() {
+  if (reviewBusy) return;
+  reviewBusy = true;
+  try {
+    const watches: Watches = json('review-hang.json', {});
+    for (const w of json('workers.json', []).filter((w: any) => w.status === 'running' && w.kind === 'codex' && w.pane)) {
+      const screen = await screenOf(w.pane);
+      if (screen === null) continue;
+      const command = underReview(screen);
+      const act = look(watches, w.pane, command, Date.now());
+      writeFileSync(join(root, 'review-hang.json'), JSON.stringify(watches, null, 2) + '\n');
+      if (act === 'cancel') await cancelReview(w.name, w.pane, command!);
+      if (act === 'stalled') {
+        const why = 'hung again after two cancels';
+        logAction(`${w.name}: ${why}, left for orch`);
+        say(hungLine(w.name, w.pane, why));
+      }
+    }
+  } catch (e) { console.log(`STALLED error: review check: ${e instanceof Error ? e.message : e}`); }
+  finally { reviewBusy = false; }
 }
 
 // Keep board.md and sessions.json fresh so new sessions get names (the plan's 10-minute refresh).

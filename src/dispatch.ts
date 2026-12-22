@@ -6,6 +6,11 @@ import type { Merged } from './review.ts';
 // entries, work parked under a scratch path that cleanup treats as unsaved. All are projects.md columns.
 export type Project = { repo: string; path: string; gates: string[]; notes: string; clone?: string[]; scratch?: string[]; scratchKeep?: string[] };
 export type Kind = 'claude' | 'codex';
+// Codex's approval review gives up after 90 s, but on "Selected model is at capacity" it retries once 320 to 362 s later
+// (22.12.), so each such review failed. 7 minutes lets the retry run and stays under the watcher's 8 (src/review-hang.ts).
+// The review itself is unchanged: past the deadline the command is still refused.
+export const withReviewDeadline = (kind: Kind, args: string[]) =>
+  kind === 'codex' ? [...args.length ? args : ['--'], '-c', 'auto_review.timeout_ms=420000'] : args;
 export type Worker = {
   name: string; kind?: Kind; model?: string; pair?: string; base?: string; prHead?: string; prRemote?: string; parent?: string; repo: string; repoPath?: string; task: string; branch: string; worktree: string;
   workspace: string; pane: string; sid: string; started: string; status: 'running' | 'closed';

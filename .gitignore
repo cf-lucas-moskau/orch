@@ -13,6 +13,7 @@ projects.md
 workers.json
 overlap.json
 stalled.json
+review-hang.json
 done.json
 disk.json
 disk-hygiene.json
