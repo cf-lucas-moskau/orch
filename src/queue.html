@@ -636,11 +636,11 @@ body.phone .pillh { display: flex; align-items: center; justify-content: space-b
 body.phone .pillh button { min-height: 44px; padding: 0 0 0 12px; color: var(--link); font-size: 14px; }
 body.phone .pills { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding-bottom: 14px; -webkit-overflow-scrolling: touch; }
 body.phone .pills::-webkit-scrollbar { display: none; }
-body.phone .pill { flex-shrink: 0; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--well); color: var(--ink); font-size: 14px; font-weight: 500; }
-body.phone .pill .sdot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); }
-body.phone .pill.p-you { border-color: #5A3F1F; background: #33271A; } body.phone .pill.p-you .sdot { background: var(--amber); }
-body.phone .pill.p-check .sdot { background: var(--green); }
-body.phone .pill.p-parked { color: var(--dim); } body.phone .pill.p-parked .sdot { background: var(--muted); }
+body.phone .pills .pill { flex-shrink: 0; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: var(--well); color: var(--ink); font-size: 14px; font-weight: 500; }
+body.phone .pills .pill .sdot { width: 8px; height: 8px; border-radius: 50%; background: var(--blue); }
+body.phone .pills .pill.p-you { border-color: #5A3F1F; background: #33271A; } body.phone .pills .pill.p-you .sdot { background: var(--amber); }
+body.phone .pills .pill.p-check .sdot { background: var(--green); }
+body.phone .pills .pill.p-parked { color: var(--dim); } body.phone .pills .pill.p-parked .sdot { background: var(--muted); }
 body.phone .sec-h:has(#views) { flex-wrap: wrap; gap: 12px; }
 body.phone #views { width: 100%; }
 body.phone .topic { position: relative; overflow: hidden; }
@@ -737,6 +737,21 @@ body.phone.sheeted { overflow: hidden; }
 /* The gallery on the phone: the picture fills the width; swipe sideways for the next. */
 body.phone .panel .ph .x { min-width: 44px; min-height: 44px; }
 body.phone .gal-nav button { min-height: 44px; }
+/* Talk on the phone: orch's state as the pill, the header's two buttons 44 pt, targets as chips drawn at 34 pt that
+   take taps 44 pt tall and scroll sideways, a 16 px box that grows to six lines and then scrolls, Send only. With the
+   keyboard up the tab bar goes and the composer rides on the keyboard (--kb from visualViewport). */
+body.phone .tk-h { padding: 6px 8px 6px 16px; }
+body.phone .tk-h .acts .ghost { min-height: 44px; min-width: 44px; font-size: 13px; white-space: nowrap; }
+body.phone .tk-chips { gap: 0; margin: -5px 0; scroll-padding: 0 16px; overscroll-behavior-x: contain; }
+body.phone .tk-chip { min-height: 44px; border: 5px solid transparent; background-clip: padding-box; box-shadow: inset 0 0 0 1px #34322C; font-size: 13px; padding: 0 12px; }
+body.phone .tk-chip[aria-pressed="true"] { box-shadow: none; }
+body.phone .tk-box { padding: 6px 6px 6px 14px; }
+body.phone .tk-box textarea { font-size: 16px; line-height: 1.4; max-height: calc(6 * 1.4em + 22px); overflow-y: auto; }
+body.phone .tk-box .ghost { width: 44px; height: 44px; }
+body.phone .tk-send { min-height: 44px; }
+body.phone .tk-shot { font-size: 13px; }
+body.phone .tk-shot button { min-height: 44px; padding: 0 8px; font-size: 14px; }
+body.phone.typing .talk { bottom: var(--kb, 0px); }
 </style>
 </head>
 <body>
@@ -1969,6 +1984,13 @@ function setTarget(t) {
   renderTalkChips();
 }
 const pickTarget = t => { setTarget(t); tkInput.focus(); };
+// A press on Send leaves the box its focus: the keyboard stays up for the next message, as in Messages, and the
+// composer does not drop by the tab bar's height under the finger before the click lands (it rides on the keyboard
+// while typing; a blur would bring the tab bar back first).
+// The same for every composer's Send on the phone: Talk, a call's reply, a topic's note, a to-do's message.
+document.addEventListener('mousedown', e => {
+  if (isPhone() && document.activeElement?.tagName === 'TEXTAREA' && e.target.closest?.('#tkSend, [data-send], [data-tellsend], [data-tsay]')) e.preventDefault();
+});
 const updateSend = () => { $('tkSend').disabled = T.busy || !!T.shot?.uploading || (!tkInput.value.trim() && !T.shot); };
 // While a message is on its way the box takes no edits, so its success can only clear what it sent.
 function lockComposer(on) {
@@ -2226,7 +2248,7 @@ document.addEventListener('keydown', e => {
   const t = e.target;
   if (t.tagName === 'TEXTAREA') {
     // On the phone Return in a reply or a to-do's box is a new line and only Send sends, so half-written words never go.
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !(isPhone() && (t.dataset.say !== undefined || t.dataset.todo !== undefined || t.dataset.tell !== undefined))) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !(isPhone() && (t.dataset.say !== undefined || t.dataset.todo !== undefined || t.dataset.tell !== undefined || t === tkInput))) {
       e.preventDefault();
       if (t.dataset.say !== undefined) sendSay(t.dataset.say);
       if (t.dataset.tell !== undefined) tell(t.dataset.tell);
@@ -2270,6 +2292,8 @@ function applyPhone() {
   if (!on && g.parentElement === $('aside')) document.querySelector('header').append(g);
   // The capture box's hint names no key on the phone, where Return says Done.
   $('todoInput').placeholder = on ? 'Write it down' : 'Write it down, Enter adds';
+  // On the phone Return in the Talk box is a new line; the key says so.
+  tkInput.setAttribute('enterkeyhint', on ? 'enter' : 'send');
   if (on) showTab(SH.tab, { keep: true });
   else { delete document.body.dataset.tab; document.body.classList.remove('typing'); closeReply(); closeTodoPage({ back: false }); closeTopicPage({ back: false }); closeSheet({ back: false }); document.body.style.removeProperty('--barh'); }
   // What differs between the two layouts (the folded board, the bar's room) is drawn again for the one now shown.
