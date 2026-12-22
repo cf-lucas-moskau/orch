@@ -21,7 +21,8 @@ export const herdrFollowed = <W extends Followed>(workers: W[], hooked: Set<stri
 // Codex's own auto-review (--approve-for-me) shows as blocked while it "Reviewing approval request (Ns ...)" and
 // clears by itself. Such a pane counts as working until it has shown that for GRACE_MS; then it is blocked, said once.
 export const REVIEWING = /Reviewing approval request/;
-export const GRACE_MS = 180_000;
+// Past the review's own 7 min deadline (dispatch.ts REVIEW_DEADLINE_MS), so a pending retry is not surfaced.
+export const GRACE_MS = 450_000;
 // One entry per pane in review: when it was first seen, the BLOCKED line it owes, and whether that line was said.
 // Persisted by the watcher (review-hold.json), so a re-arm keeps the hold and the sweep still says a real block.
 export type Hold = { since: number; line: string; said: boolean };

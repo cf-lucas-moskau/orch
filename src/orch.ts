@@ -10,7 +10,7 @@ import { LEADS, leadAgent, leadPrompt, leadUp, ownerOf, parsePane, type LeadReco
 import { read as readInbox, readBeat } from './lead-inbox.ts';
 import { SECRET_PATHS, secretMentions, secretTouches, herdrCaps, readyStep, submitStep, type HerdrCaps, type HerdrReply, potetoLine, potetoMissing, prTitle, promptVerdict, type PromptSample, newOverlaps, overlapLine, overlaps, type OverlapSeen, type Touch,
   canDispatch, canSteer, cleanupBlocker, cleanupFlags, keepTarget, unsavedIgnored, projectFor, parseDiskFloor, renderConsumers, scratchDir, workerComposeProjects, inputDraft, findLive, isTrustDialog, pairNames, parseAutonomy, parseCap, parseProjects, pickWinner, resolveProject,
-  restoreList, resumeCommand, trustKeys, workerBrief, workerPrompt, type Autonomous, type Candidate, type Disk, type Kind, type Live, type Project, type Worker,
+  restoreList, resumeCommand, trustKeys, withReviewDeadline, workerBrief, workerPrompt, type Autonomous, type Candidate, type Disk, type Kind, type Live, type Project, type Worker,
 } from './dispatch.ts';
 import { nextTasks, parsePlan, setTaskState } from './plan.ts';
 import { addressTask, mergeBlocker, prHeadTarget, renderTriage, triagePrs, type Pr, type PrState } from './prs.ts';
@@ -167,7 +167,7 @@ function relaunch(name: string, kind: Kind, pane: string, model?: string) {
   herdr('agent', 'send-keys', name, 'ctrl+c'); spawnSync('sleep', ['1']);
   herdr('agent', 'send-keys', name, 'ctrl+c');
   for (let i = 0; i < 15 && herdr('agent', 'get', name).result?.agent?.agent_status; i++) spawnSync('sleep', ['1']);
-  const started = herdr('agent', 'start', name, '--kind', kind, '--pane', pane, '--timeout', '60000', ...modelArgs(kind, model));
+  const started = herdr('agent', 'start', name, '--kind', kind, '--pane', pane, '--timeout', '60000', ...withReviewDeadline(kind, modelArgs(kind, model)));
   return started.error ? started : waitReady(name);
 }
 
@@ -335,7 +335,7 @@ function startWorker(p: Project, name: string, kind: Kind, task: string, extra: 
   const pane = wt.result.root_pane.pane_id, workspace = wt.result.workspace.workspace_id, path = wt.result.worktree.path;
   const cloned = cloneInto(p, path);
 
-  let started = herdr('agent', 'start', name, '--kind', kind, '--pane', pane, '--timeout', '60000', ...modelArgs(kind, extra.model));
+  let started = herdr('agent', 'start', name, '--kind', kind, '--pane', pane, '--timeout', '60000', ...withReviewDeadline(kind, modelArgs(kind, extra.model)));
   const screen = spawnSync('herdr', ['agent', 'read', name, '--source', 'visible'], { encoding: 'utf8' }).stdout;
   // The worktree is a fresh folder orch just created, so its folder trust prompt is answered.
   if (started.error?.code === 'agent_not_ready') for (const key of trustKeys(screen) ?? []) herdr('agent', 'send-keys', name, key);
