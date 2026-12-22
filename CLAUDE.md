@@ -66,7 +66,7 @@ Everything except the READMEs is local to this machine and not in git.
 | `todos/T-<n>.json` | Lucas's to-dos (`orch todo`, src/todos.ts): text, topic, source, due, status open/done/dropped, owner lucas/orch, context, next, links, created, updated, closed. Closed over 7 days: `todos/archive/`. |
 | `workers.json` | Workers orch dispatched: name, repo, branch, worktree, pane, session id, status. |
 | `stalled.json` | Stalled worker turns the watcher already reported (`STALLED`, src/stall.ts). |
-| `review-hang.json` | Codex approval reviews the watcher is timing: one over 8 min on screen gets Escape and a re-prompt, twice, then `STALLED … approval review hung` (src/review-hang.ts). The pane's timer is the turn's age, not the review's. |
+| `review-hang.json` | Codex approval reviews the watcher is timing (commands as hashes) and re-prompts it still owes: one over 8 min on screen gets Escape and a re-prompt, twice, then `STALLED … approval review hung` (src/review-hang.ts). The pane's timer is the turn's age, not the review's. |
 | `done.json` | Finished worker turns the watcher already reported; a finish it missed is replayed on arm (src/finish.ts). |
 | `capacity.json` | When each lead last got `IDLE` and when each running worker last said DONE and was last told `UNSHIPPED` (src/capacity.ts). |
 | `tempo/` | Tempo booking: `config.json` (Atlassian site, email, `cloudId` for scoped tokens, optional `tempoUrl`, `gitAuthors`, `sources`), `rules.json` (the mapping from meetings, repos and commits to Jira issues and Tempo attributes, drafted by `tempo learn`, edit freely). Tokens are in the keychain, never here. |

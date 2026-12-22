@@ -14,7 +14,8 @@ import { LEADS, leadAgent, leadNotice, leadUp, ownerOf, parsePane, shows, type L
 import { post, prune, read, readBeat } from './lead-inbox.ts';
 import { replay as replayStalls, stallLine, step as stepStall, tick as tickStalls, type Stall } from './stall.ts';
 import { flagLines } from './now.ts';
-import { hungLine, look, REPROMPT, underReview, type Watches } from './review-hang.ts';
+import { commandHash, hungLine, look, REPROMPT, underReview, type Pending, type Watches } from './review-hang.ts';
+import { redactLines } from './now-io.ts';
 import { loadCache as loadNow } from './now-io.ts';
 import { parseDiskFloor } from './dispatch.ts';
 import { afterThin, CHECK_MS, CLONE_SWEEP_MS, cloneLine, logLine, NEVER, parseDfFreeGb, parseDiskThin, sizeLines, THIN_ARGS, thinDue, type DiskState } from './disk.ts';
@@ -535,39 +536,84 @@ async function sweepClones() {
 
 // Codex approval reviews that never end (src/review-hang.ts): every 30 s look at each running Codex worker's pane, cancel
 // a hung review with Escape and re-prompt, and say STALLED once it hung again after that. review-hang.json keeps the
-// ages and retry counts over a re-arm. Every action is logged.
+// ages, retry counts and owed re-prompts over a re-arm, commands as hashes. Every action is logged.
 const logAction = (msg: string) => appendFileSync(join(root, 'log.md'), `- ${new Date().toLocaleString('sv-SE').slice(0, 16)} review-hang ${msg}\n`);
-const screenOf = (pane: string) => herdrText(['agent', 'read', pane, '--source', 'visible']);
-async function cancelReview(name: string, pane: string, command: string) {
-  const stuck = (why: string) => { logAction(`${name}: ${why}`); say(hungLine(name, pane, why)); };
-  // Read again right before the key: Escape must hit that review and nothing else.
-  if (underReview(await screenOf(pane) ?? '') !== command) return logAction(`${name}: the review ended by itself, nothing sent`);
-  if (await herdrText(['agent', 'send-keys', pane, 'esc']) === null) return stuck('Escape could not be sent');
-  logAction(`${name}: sent Escape to a review open for 8 min: ${command.split('\n')[0].slice(0, 120)}`);
-  await herdrText(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--timeout', '8000']);
+type ReviewState = { watches: Watches; pending: Pending };
+const reviewState = (): ReviewState => ({ watches: {}, pending: {}, ...json('review-hang.json', {}) });
+const saveReviewState = (s: ReviewState) => {
+  const f = join(root, 'review-hang.json');
+  writeFileSync(`${f}.tmp`, JSON.stringify(s, null, 2) + '\n');
+  renameSync(`${f}.tmp`, f);
+};
+// What the pane shows: its turn's status and the command under review while that turn runs. null: herdr can't tell.
+async function reviewPane(pane: string) {
+  const status = (await herdrCall(new Set(), ['agent', 'get', pane], HERDR_GET_MS)).result?.agent?.agent_status;
+  const screen = await herdrText(['agent', 'read', pane, '--source', 'visible']);
+  if (!status || screen === null) return null;
+  // herdr shows a pane under review as blocked.
+  const running = status === 'working' || status === 'blocked';
+  return { status, over: !running, command: running ? underReview(screen) : null };
+}
+const stuck = (name: string, pane: string, why: string) => { logAction(`${name}: ${why}`); say(hungLine(name, pane, why)); };
+// Sends the re-prompt a cancelled review is owed and forgets the debt, whichever way it went.
+async function reprompt(s: ReviewState, pane: string, name: string) {
   // orch steer refuses a pane with a dialog or a draft in the box, and confirms the prompt landed.
   const r = await run(process.execPath, ['--experimental-strip-types', '--no-warnings', join(import.meta.dirname, 'orch.ts'), 'steer', pane, REPROMPT], root, 60_000);
-  if (r?.code !== 0) return stuck('cancelled, but the re-prompt did not land');
+  delete s.pending[pane];
+  saveReviewState(s);
+  if (r?.code !== 0) return stuck(name, pane, 'cancelled, but the re-prompt did not land');
   logAction(`${name}: re-prompted`);
+}
+async function cancelReview(s: ReviewState, name: string, pane: string, command: string) {
+  // Look again right before the key: Escape must hit that review and nothing else.
+  if ((await reviewPane(pane))?.command !== command) {
+    delete s.watches[pane];
+    saveReviewState(s);
+    return logAction(`${name}: the review ended by itself, nothing sent`);
+  }
+  // Owed from before the key, so a watcher that dies here sends it on its next start.
+  s.pending[pane] = { name, command: commandHash(command) };
+  saveReviewState(s);
+  if (await herdrText(['agent', 'send-keys', pane, 'esc']) === null) {
+    delete s.pending[pane];
+    saveReviewState(s);
+    return stuck(name, pane, 'Escape could not be sent');
+  }
+  const [shown = ''] = await redactLines([command.split('\n')[0]]);
+  logAction(`${name}: sent Escape to a review open for 8 min: ${shown.slice(0, 60)}`);
+  await herdrText(['agent', 'wait', pane, '--until', 'idle', '--until', 'done', '--timeout', '8000']);
+  await reprompt(s, pane, name);
+}
+// A re-prompt still owed was cut off by a watcher exit. It is sent unless the Escape never arrived (the review is still
+// there) or the turn runs again (it got through).
+async function settlePending(s: ReviewState, workers: any[]) {
+  for (const [pane, p] of Object.entries(s.pending)) {
+    const now = workers.some(w => w.pane === pane && w.name === p.name) ? await reviewPane(pane) : undefined;
+    if (now === null) continue;
+    const reviewing = !!now?.command && commandHash(now.command) === p.command;
+    if (now && !reviewing && now.status !== 'working') await reprompt(s, pane, p.name);
+    else {
+      delete s.pending[pane];
+      if (reviewing) delete s.watches[pane];
+      saveReviewState(s);
+    }
+  }
 }
 let reviewBusy = false;
 async function checkReviewHangs() {
   if (reviewBusy) return;
   reviewBusy = true;
   try {
-    const watches: Watches = json('review-hang.json', {});
-    for (const w of json('workers.json', []).filter((w: any) => w.status === 'running' && w.kind === 'codex' && w.pane)) {
-      const screen = await screenOf(w.pane);
-      if (screen === null) continue;
-      const command = underReview(screen);
-      const act = look(watches, w.pane, command, Date.now());
-      writeFileSync(join(root, 'review-hang.json'), JSON.stringify(watches, null, 2) + '\n');
-      if (act === 'cancel') await cancelReview(w.name, w.pane, command!);
-      if (act === 'stalled') {
-        const why = 'hung again after two cancels';
-        logAction(`${w.name}: ${why}, left for orch`);
-        say(hungLine(w.name, w.pane, why));
-      }
+    const s = reviewState();
+    const workers = json('workers.json', []).filter((w: any) => w.status === 'running' && w.kind === 'codex' && w.pane);
+    await settlePending(s, workers);
+    for (const w of workers) {
+      const now = s.pending[w.pane] ? null : await reviewPane(w.pane);
+      if (!now) continue;
+      const act = look(s.watches, w.pane, now.command, now.over, Date.now());
+      saveReviewState(s);
+      if (act === 'cancel') await cancelReview(s, w.name, w.pane, now.command!);
+      if (act === 'stalled') stuck(w.name, w.pane, 'hung again after two cancels');
     }
   } catch (e) { console.log(`STALLED error: review check: ${e instanceof Error ? e.message : e}`); }
   finally { reviewBusy = false; }
