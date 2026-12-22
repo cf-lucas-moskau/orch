@@ -36,10 +36,11 @@ test('the tab bar shows one part of the cockpit per tab, Calls first, and the UR
   expect(await shown(page)).toBe('status');
 });
 
-test('Status holds the workers, the Claude meter, routines and Art; the header keeps only orch and its live state', async ({ page }) => {
+test('Status holds the workers, routines and Art; the header keeps only orch and its live state', async ({ page }) => {
   await tab(page, 'status').tap();
-  await expect(page.locator('#aside #gauges')).toBeVisible();
-  await expect(page.locator('#aside button.cell')).toHaveCount(1);
+  // The workers as rows; the desktop's squares and meter stay out of sight on the phone.
+  await expect(page.locator('#aside #gauges')).toBeHidden();
+  await expect(page.locator('#stwork .wrow')).toHaveCount(1);
   await expect(page.locator('#routines li')).toHaveCount(1);
   await expect(page.locator('#aside .artlink')).toHaveAttribute('href', '/art');
   await expect(page.locator('#talkBtn')).toBeHidden();
@@ -102,7 +103,7 @@ test('each tab keeps its own scroll', async ({ page }) => {
 
 test('a worker from elsewhere opens its sheet, and Open topic lands on its topic page', async ({ page }) => {
   await tab(page, 'status').tap();
-  await page.locator('#aside .cell[data-worker="w-alpha"]').tap();
+  await page.locator('#aside .wrow[data-worker="w-alpha"]').tap();
   await expect(page.locator('#wsheet .ws-h')).toContainText('w-alpha');
   await page.locator('#wsheet [data-wtopic]').tap();
   expect(await shown(page)).toBe('topics');
@@ -114,7 +115,7 @@ test('a worker from elsewhere opens its sheet, and Open topic lands on its topic
   await expect(page.locator('.topic[data-key="alpha"]')).toBeVisible();
   // The edge swipe (history back) does go back where it came from.
   await tab(page, 'status').tap();
-  await page.locator('#aside .cell[data-worker="w-alpha"]').tap();
+  await page.locator('#aside .wrow[data-worker="w-alpha"]').tap();
   await page.locator('#wsheet [data-wtopic]').tap();
   await expect(page).toHaveURL(/#\/topics\/alpha$/);
   await page.goBack();
@@ -143,11 +144,10 @@ test('safe areas: the header clears the status bar and the tab bar the home indi
   for (const b of buttons) expect(Math.round(b)).toBe(vh - 34);
 });
 
-test('tap targets: the tab bar, Calls, To-dos, Topics and Talk are at least 44 pt; the rest of the page may not get worse', async ({ page }) => {
-  // The small targets left on the tabs not yet made for touch (21 when the shell landed, 20 after Calls, 7 after To-dos,
-  // 1 after Topics: the Status squares;
-  // the live cockpit had 55 at 390 px); each later phone PR lowers this and makes its tab strict, PR 7 to 0.
-  const BASELINE = 1;
+test('tap targets: every tab and the tab bar are at least 44 pt, no exceptions left', async ({ page }) => {
+  // Small targets went from 21 when the shell landed (the live cockpit had 55 at 390 px) to 20 after Calls, 7 after
+  // To-dos, 1 after Topics and 0 after Status: every tab is strict now, and stays so.
+  const BASELINE = 0;
   const small: string[] = [];
   for (const name of ['calls', 'todos', 'topics', 'talk', 'status']) {
     await tab(page, name).tap();
@@ -155,7 +155,7 @@ test('tap targets: the tab bar, Calls, To-dos, Topics and Talk are at least 44 p
       .filter(e => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; })
       .map(e => ({ e, r: e.getBoundingClientRect() })).filter(({ r }) => r.width < 44 || r.height < 44)
       .map(({ e, r }) => `${e.closest('#tabbar') ? 'TABBAR ' : ''}${e.tagName.toLowerCase()}.${(e.className || '').toString().split(' ')[0]} ${Math.round(r.width)}x${Math.round(r.height)}`));
-    if (name !== 'status') expect(here, name).toEqual([]);
+    expect(here, name).toEqual([]);
     small.push(...here);
   }
   expect(small.filter(s => s.startsWith('TABBAR')), 'the tab bar itself').toEqual([]);
@@ -185,4 +185,25 @@ test.describe('the live state', () => {
       await shot(page, 'stale');
     } finally { c.stop(); }
   });
+});
+
+// Lucas's steps on his iPhone, as far as a browser can take them: what Add to Home Screen reads, then a first open
+// from the home screen (start URL /, the app's own window) through every tab.
+test('Add to Home Screen gets orch full screen with its icon, and a first open walks every tab', async ({ page, cockpit }) => {
+  const meta = (n: string) => page.locator(`meta[name="${n}"]`).getAttribute('content');
+  expect(await meta('apple-mobile-web-app-capable')).toBe('yes');
+  expect(await meta('apple-mobile-web-app-title')).toBe('orch');
+  const icon = await page.request.get(`${cockpit.base}${await page.locator('link[rel="apple-touch-icon"]').getAttribute('href')}`);
+  expect(icon.headers()['content-type']).toBe('image/png');
+  const man = await (await page.request.get(`${cockpit.base}${await page.locator('link[rel="manifest"]').getAttribute('href')}`)).json();
+  expect(man).toMatchObject({ short_name: 'orch', display: 'standalone', start_url: '/' });
+  // First open from the home screen: the start URL, no tab in it yet.
+  await page.goto(`${cockpit.base}${man.start_url}`);
+  await expect(page.locator('#headline')).not.toHaveText('Loading…');
+  expect(await shown(page)).toBe('calls');
+  for (const [name, what] of [['todos', '#todoInput'], ['topics', '#tlist'], ['talk', '#tkInput'], ['status', '#stwork .wrow'], ['calls', '#headline']] as const) {
+    await tab(page, name).tap();
+    expect(await shown(page)).toBe(name);
+    await expect(page.locator(what).first()).toBeVisible();
+  }
 });

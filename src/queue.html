@@ -290,6 +290,7 @@ h1 .nw { white-space: nowrap; }
 .rres.all { -webkit-line-clamp: unset; }
 .quiet-t { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 10px; font-size: 13px; text-align: left; }
 .quiet-t span:last-child { color: var(--ink); }
+.quiet[hidden] { display: none; }
 .quiet { display: flex; flex-direction: column; gap: 6px; padding: 0 10px; color: var(--dim); font-size: 12px; font-family: var(--mono); max-height: 360px; overflow-y: auto; }
 .rsum { display: none; }
 
@@ -767,6 +768,32 @@ body.phone button.tk-tag { min-width: 44px; border: 13px solid transparent; bord
 body.phone .tk-quiet { min-height: 44px; font-size: 13px; }
 body.phone .tk-state { flex-wrap: wrap; gap: 4px 16px; font-size: 13px; }
 body.phone .tk-state button { min-height: 44px; min-width: 44px; font-size: 14px; }
+/* Status on the phone: worker rows and seats in place of the header's squares and meter; routines, the quiet events
+   folded and Art progress as on the desktop's side, at touch size. */
+body.phone #gauges { display: none; }
+body.phone .st-sec .sec-h { margin-bottom: 6px; }
+body.phone #stseats:not(:empty), body.phone #aside .rhead { margin-top: 26px; }
+body.phone .wrows { display: flex; flex-direction: column; border-top: 1px solid var(--line); }
+body.phone .wrow { display: grid; grid-template-columns: 12px minmax(0, 1fr) 14px; grid-auto-rows: auto; gap: 2px 12px; align-items: center; min-height: 60px; padding: 10px 0; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink); text-align: left; font-size: 15px; }
+body.phone .wrow > * { grid-column: 2; } body.phone .wrow .wdot { grid-column: 1; grid-row: 1 / span 3; align-self: center; width: 10px; height: 10px; border-radius: 50%; background: var(--blue); }
+body.phone .wrow .wdot.w-you { background: var(--amber); } body.phone .wrow .wdot.w-check { background: var(--green); } body.phone .wrow .wdot.w-park { background: var(--muted); }
+body.phone .wrow .wn { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+body.phone .wrow .wn .dim { color: var(--dim); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.phone .wrow .wl.wcall { color: var(--amber); }
+body.phone .wrow .wl { color: var(--body); font-size: 14px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+body.phone .wrow .chev { grid-column: 3; grid-row: 1 / span 3; color: var(--dim); font-size: 18px; }
+body.phone .seat { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+body.phone .seat:last-child { border-bottom: 1px solid var(--line); }
+body.phone .seat .sn { display: flex; align-items: center; gap: 10px; font-size: 15px; } body.phone .seat .sn .dim { color: var(--dim); font-size: 12px; margin-left: auto; }
+body.phone .smeter { display: grid; grid-template-columns: 92px minmax(0, 1fr) 48px; gap: 12px; align-items: center; font-size: 13px; color: var(--dim); }
+body.phone .smeter .meter { width: auto; height: 8px; } body.phone .smeter .v { color: var(--ink); text-align: right; font-variant-numeric: tabular-nums; }
+body.phone .routines li { grid-template-columns: 48px 12px minmax(0, 1fr); }
+body.phone .rres { font-size: 14px; min-height: 44px; padding: 2px 0; }
+body.phone .quiet-t { width: 100%; font-size: 14px; }
+body.phone .quiet { font-size: 13px; padding-bottom: 12px; }
+/* The toast on Talk sits over the composer, not on it (--tkin: the composer's height, measured). */
+body.phone[data-tab="talk"] .toast { bottom: calc(var(--tabh) + var(--sab) + var(--tkin, 150px) + 10px); }
+body.phone.typing[data-tab="talk"] .toast { bottom: calc(var(--kb, 0px) + var(--tkin, 150px) + 10px); }
 body.phone .tk-orch a { display: inline-block; min-width: 44px; padding: 13px 0; margin: -13px 0; overflow-wrap: anywhere; max-width: 100%; vertical-align: baseline; }
 body.phone.typing .talk { top: var(--vvt, 0px); bottom: auto; height: var(--vvh, 100dvh); padding-top: 0; }
 body.phone.typing .tk-list { min-height: 0; }
@@ -811,6 +838,8 @@ body.phone.typing .tk-box textarea { max-height: max(44px, min(calc(6 * 1.4em + 
       </section>
     </main>
     <aside id="aside" aria-labelledby="h-routines" data-tab="status">
+      <section class="phone-block st-sec" id="stwork" aria-label="Workers"></section>
+      <section class="phone-block st-sec" id="stseats" aria-label="Claude seats"></section>
       <button class="rsum" id="rsum"></button>
       <div class="sec-h rhead"><h2 id="h-routines">Routines</h2><span class="note" id="next"></span></div>
       <ol class="routines" id="routines"></ol>
@@ -853,6 +882,7 @@ body.phone.typing .tk-box textarea { max-height: max(44px, min(calc(6 * 1.4em + 
 <div class="sheetdim" id="sheetDim" data-replyx="1" aria-hidden="true"></div>
 <div class="wdim" id="wdim" hidden aria-hidden="true"></div>
 <div class="wsheet" id="wsheet" role="dialog" aria-label="Worker" hidden></div>
+<div id="satProbe" aria-hidden="true" style="position:fixed;top:0;left:0;width:0;height:var(--sat);visibility:hidden;pointer-events:none"></div>
 <div class="peek" id="peek" role="tooltip" hidden></div>
 <div id="tip" role="tooltip" hidden></div>
 <script type="module">
@@ -870,7 +900,9 @@ const isVideo = u => /\.(mp4|webm|mov)$/i.test(u);
 const isDoc = u => /^\//.test(u) && /\.(md|markdown|txt)$/i.test(u);
 const pad = n => String(n).padStart(2, '0');
 // Ledger times are local "YYYY-MM-DD HH:MM" (log, decisions, topics) or ISO UTC (feed, ideas).
-const toDate = s => !s ? null : /T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? new Date(s) : new Date(s.replace(' ', 'T'));
+// A time as the server sends it: an ISO string, "YYYY-MM-DD HH:MM" local, or epoch ms (a number, or its digits in a
+// data attribute).
+const toDate = s => s === null || s === undefined || s === '' ? null : typeof s === 'number' || /^\d{10,}$/.test(s) ? new Date(Number(s)) : /T.*(Z|[+-]\d\d:?\d\d)$/.test(s) ? new Date(s) : new Date(s.replace(' ', 'T'));
 function age(s) {
   const d = toDate(s); if (!d || isNaN(d)) return '';
   const m = Math.max(0, Math.round((Date.now() - d) / 60000));
@@ -1000,7 +1032,7 @@ function tick() {
   const now = new Date();
   const clock = `<span class="day">${now.toLocaleDateString('en-GB', { weekday: 'long' })} </span>${now.getDate()} ${now.toLocaleDateString('en-GB', { month: 'long' })}, ${pad(now.getHours())}:${pad(now.getMinutes())}`;
   if ($('now').innerHTML !== clock) $('now').innerHTML = clock;
-  for (const el of document.querySelectorAll('[data-age]')) { const t = (el.dataset.pre ?? '') + age(el.dataset.age); if (el.textContent !== t) el.textContent = t; }
+  for (const el of document.querySelectorAll('[data-age]')) { const a = age(el.dataset.age), t = (el.dataset.pre ?? '') + a + (a && a !== 'now' ? el.dataset.post ?? '' : ''); if (el.textContent !== t) el.textContent = t; }
   liveTick();
   liveState();
   for (const el of document.querySelectorAll('[data-until]')) {
@@ -1085,6 +1117,7 @@ function tipHtml(c) {
     <span class="tc">${topic ? `Click: open ${esc(topic.title)}` : 'No topic yet'}</span>`;
 }
 function showTip(name) {
+  if (isPhone()) return hideTip();
   const c = S.data?.workers.cards?.find(x => x.name === name);
   const cell = document.querySelector(`.cell[data-worker="${CSS.escape(name)}"]`);
   if (!c || !cell) return hideTip();
@@ -1642,7 +1675,7 @@ function renderAside() {
   const d = S.data, r = d.routines;
   $('next').innerHTML = r.next ? `next <span style="color:var(--ink)">${esc(r.next.name)} ${esc(shortWhen(r.next.at))}</span>` : '';
   $('routines').innerHTML = r.rows.map(x => `<li><span class="tm">${esc(shortWhen(x.at)).replace(' ', '<br>')}</span><span class="rdot ${x.kind}"></span>
-    <div style="min-width:0;display:flex;flex-direction:column;gap:2px"><div class="rn"><span>${esc(x.name)}</span><span class="rtag ${x.kind}">${esc(x.label)}</span></div><span class="rres${S.routinesAll ? ' all' : ''}" data-rall="1">${esc(x.result)}</span></div></li>`).join('')
+    <div style="min-width:0;display:flex;flex-direction:column;gap:2px"><div class="rn"><span>${esc(x.name)}</span><span class="rtag ${x.kind}">${esc(x.label)}</span></div><span class="rres${S.routinesAll ? ' all' : ''}" data-rall="1" role="button" tabindex="0" aria-expanded="${!!S.routinesAll}">${esc(x.result)}</span></div></li>`).join('')
     || '<li style="display:block;color:var(--dim)">No routine has run yet.</li>';
   const ok = r.rows.filter(x => x.kind === 'ok').length, look = r.rows.filter(x => x.kind !== 'ok' && x.kind !== 'paused').length;
   $('rsum').innerHTML = `<span>Routines: ${ok} ok${look ? `, ${look} to look at` : ''}</span><span>${r.next ? esc(`${r.next.name} ${shortWhen(r.next.at)}`) : ''}</span>`;
@@ -1651,6 +1684,33 @@ function renderAside() {
   $('quietT').setAttribute('aria-expanded', S.quiet);
   $('quiet').hidden = !S.quiet;
   if (S.quiet) $('quiet').innerHTML = q.map(e => `<span>${esc(e.ts.slice(11))} ${esc(e.text)}</span>`).join('') || '<span>none</span>';
+  if (isPhone()) renderStatus(); else { patchHtml($('stwork'), '', ''); patchHtml($('stseats'), '', ''); }
+}
+// Status on the phone (docs/cockpit.md On the phone): every worker as a row, waiting on you first, a tap opens its
+// sheet; every Claude seat with its week and 5 h window, the live one marked. The header's squares and meter are the
+// desktop's; on the phone these take their place.
+function renderStatus() {
+  const d = S.data, w = d.workers, cards = w.cards ?? [];
+  const on = cards.filter(c => c.stage !== 'parked').length;
+  const dot = { you: 'w-you', build: 'w-build', check: 'w-check', parked: 'w-park' };
+  const lanes = d.topics.flatMap(t => t.lanes ?? []);
+  // Per row: the call it waits on first (amber), then its live progress (the Now line, else the step it is on), else
+  // why it is parked, its topic or its task.
+  const rows = pillsOf(cards).map(c => {
+    const call = workerCall(c.name), l = lanes.find(x => x.name === c.name);
+    const prog = l ? (l.now || (l.step ? `${l.step.of > 1 ? `step ${l.step.n} of ${l.step.of} · ` : ''}${l.step.line || l.step.text}` : '')) : '';
+    return { c, call: call ? question(call) : '', prog: prog || c.now || '', rest: c.why ?? (c.topic ? topicOf(c.topic)?.title : '') ?? c.task };
+  });
+  patchHtml($('stwork'), JSON.stringify([rows.map(r => [r.c, r.call, r.prog, r.rest]), w.cap]), `<div class="sec-h"><h2>Workers</h2><span class="note">${on} of ${w.cap} running${cards.length > on ? ` · ${cards.length - on} parked` : ''}</span></div>
+    ${cards.length ? `<div class="wrows">${rows.map(({ c, call, prog, rest }) => {
+      const lines = [call && `<span class="wl wcall">Waits on you: ${esc(call)}</span>`, prog && `<span class="wl wprog">${esc(prog)}</span>`].filter(Boolean);
+      return `<button class="wrow" data-worker="${esc(c.name)}" aria-label="${esc(`${c.name}, ${STAGE_WORD[c.stage]}`)}"><i class="wdot ${dot[c.stage] ?? 'w-build'}"></i><span class="wn"><b>${esc(c.name)}</b><span class="dim">${esc(STAGE_WORD[c.stage])} · ${esc(c.repo)}</span></span>${lines.length ? lines.join('') : `<span class="wl">${esc(rest || c.task)}</span>`}<span class="chev" aria-hidden="true">›</span></button>`;
+    }).join('')}</div>` : '<p class="dim">No workers running.</p>'}`);
+  const pct = v => v === null || v === undefined ? '?' : `${v} %`;
+  const meter = (label, v) => `<div class="smeter"><span>${label}</span><div class="meter"><i class="${v >= 80 ? 'hot' : ''}" style="width:${Math.min(100, v ?? 0)}%"></i></div><span class="v">${pct(v)}</span></div>`;
+  patchHtml($('stseats'), JSON.stringify(d.seats), d.seats.length ? `<div class="sec-h"><h2>Claude seats</h2></div>${d.seats.map(s => `<div class="seat${s.active ? ' on' : ''}">
+      <div class="sn"><b>${esc(s.name)}</b>${s.active ? '<span class="pill">live</span>' : ''}${s.at ? `<span class="dim">read <span data-age="${esc(s.at)}" data-post=" ago"></span></span>` : ''}</div>
+      ${meter('Week', s.week)}${meter('5 h window', s.fiveHour)}</div>`).join('')}` : '');
 }
 
 // The side panel: a gallery, a markdown file, a live page in an iframe, or a plain link.
@@ -1901,6 +1961,7 @@ function closeTalk() {
   if (isPhone() && document.body.dataset.tab === 'talk') showTab(SH.prev);
 }
 let tkLoading = false, tkTicks = 0;
+const TALK_EAGER_MS = 60_000;
 // A poll the server answers with same: true renders nothing.
 async function loadTalk(force = false) {
   if (tkLoading) return;
@@ -1917,7 +1978,11 @@ async function loadTalk(force = false) {
   finally { tkLoading = false; }
   if (changed || was !== T.error) renderTalk();
 }
-setInterval(() => { if (T.open || ++tkTicks % 4 === 0) loadTalk(); }, 2500);
+// Closed, it reads every 10 s; but in the page's first minute, while the server has not found orch's transcript yet
+// (it learns orch's session from its first herdr check, a moment after it starts), every 2.5 s, so the Talk badge does
+// not wait a slow round for it. A transcript that never shows (orch down) goes back to every 10 s after that minute.
+const tkStart = Date.now();
+setInterval(() => { if (T.open || (!T.data?.found && Date.now() - tkStart < TALK_EAGER_MS) || ++tkTicks % 4 === 0) loadTalk(); }, 2500);
 
 const topicTitle = id => S.data?.topics.concat(S.data.archive).find(t => t.id === id)?.title;
 const tkTag = t => t ? `<button class="tk-tag" data-tktopic="${esc(t.id)}" title="Open ${esc(topicTitle(t.id) ?? t.title)} in the cockpit">${esc(topicTitle(t.id) ?? t.title)}</button>` : '';
@@ -2449,8 +2514,20 @@ if (window.visualViewport) {
     document.body.classList.toggle('shortvv', h < 460);
   };
   kb();
-  visualViewport.addEventListener('resize', kb); visualViewport.addEventListener('scroll', kb);
+  visualViewport.addEventListener('resize', () => { kb(); placeToast(); }); visualViewport.addEventListener('scroll', () => { kb(); placeToast(); });
 }
+// A toast on the phone stays inside the part of the page that shows: above a tall Talk composer it would rise past the
+// top (under the keyboard's visual viewport); then it moves down until its top is 8 px below the visible top and the
+// safe area, over the composer's upper edge if it must. Run on every toast and whenever the composer or view changes.
+function placeToast() {
+  const el = $('toast').querySelector('.toast'); if (!el) return;
+  el.style.bottom = '';
+  if (!isPhone()) return;
+  const vv = window.visualViewport, top = (vv ? vv.offsetTop : 0) + $('satProbe').offsetHeight + 8;
+  const r = el.getBoundingClientRect();
+  if (r.top < top) el.style.bottom = `${parseFloat(getComputedStyle(el).bottom) - (top - r.top)}px`;
+}
+new MutationObserver(placeToast).observe($('toast'), { childList: true });
 // A press or a swipe already did its thing: the click its release brings is swallowed, on that element or, for an
 // option, on whichever option now sits under the finger (the next call's, once the answered one left the bar).
 let swallow = null;
@@ -2827,14 +2904,17 @@ function dropSheet() {
   closeSheet({ back: false });
   return had;
 }
+// The worker's own open call: its prompt or question (keyed worker:<name>@...), else a merge it asks for; never a
+// decision whose session happens to share the name, nor one already answered.
+function workerCall(name) {
+  const open = askState().ordered.filter(a => a.kind !== 'decision' && a.who?.split(/[\s(]/)[0] === name);
+  return open.find(a => a.key.startsWith(`worker:${name}@`)) ?? open[0];
+}
 function paintSheet() {
   const c = S.data.workers.cards.find(x => x.name === S.sheet);
   if (!c) return;
   const topic = c.topic ? topicOf(c.topic) : null;
-  // The worker's own open call: its prompt or question (keyed worker:<name>@...), else a merge it asks for; never a
-  // decision whose session happens to share the name, nor one already answered.
-  const open = askState().ordered.filter(a => a.kind !== 'decision' && a.who?.split(/[\s(]/)[0] === c.name);
-  const call = open.find(a => a.key.startsWith(`worker:${c.name}@`)) ?? open[0];
+  const call = workerCall(c.name);
   const sheet = $('wsheet');
   sheet.hidden = false; $('wdim').hidden = false;
   sheet.classList.toggle('tall', !!S.sheetTall);
@@ -2947,6 +3027,8 @@ document.addEventListener('touchend', () => {
 });
 document.addEventListener('touchcancel', endPull);
 applyPhone();
+// The Talk composer's height, so a toast on Talk sits above it whatever it holds (chips, a screenshot, six lines).
+if (window.ResizeObserver) new ResizeObserver(([e]) => { document.documentElement.style.setProperty('--tkin', `${Math.round(e.borderBoxSize?.[0]?.blockSize ?? e.target.offsetHeight)}px`); placeToast(); }).observe(document.querySelector('#talk .tk-in'));
 // The Talk badge needs orch's replies from the start, not at the closed panel's first slow poll.
 if (isPhone()) loadTalk();
 

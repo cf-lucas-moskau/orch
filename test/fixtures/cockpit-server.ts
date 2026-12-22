@@ -57,16 +57,26 @@ esac
   writeFileSync(join(bin, 'tailscale'), tailscale ? `#!/bin/bash\ncat <<'JSON'\n${JSON.stringify(tailscale)}\nJSON\n` : `#!/bin/bash\n[ -f "${dir}/tailscale.json" ] && exec cat "${dir}/tailscale.json"\nexit 1\n`);
   for (const f of ['herdr', 'gh', 'tailscale']) chmodSync(join(bin, f), 0o755);
   seed?.(dir);
-  const port = 20000 + Math.floor(Math.random() * 20000);
-  const srv: ChildProcess = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(src, 'queue-run.ts')], {
-    env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let out = '', err = '', exited: number | null | undefined;
-  srv.stdout!.on('data', d => { out += d; });
-  srv.stderr!.on('data', d => { err += d; });
-  srv.on('exit', c => { exited = c; });
-  await new Promise<void>((res, rej) => { srv.stdout!.on('data', () => out.includes('queue on http://127.0.0.1') && res()); srv.on('exit', c => rej(new Error(`exit ${c}: ${err}`))); });
+  // A random port another process holds (other workers run servers on this machine too) is tried again on another.
+  let port = 0, srv!: ChildProcess, out = '', err = '', exited: number | null | undefined;
+  for (let tries = 1; ; tries++) {
+    port = 20000 + Math.floor(Math.random() * 20000);
+    out = ''; err = ''; exited = undefined;
+    const s: ChildProcess = srv = spawn(process.execPath, ['--experimental-strip-types', '--no-warnings', join(src, 'queue-run.ts')], {
+      env: { ...process.env, ORCH_DIR: dir, ORCH_QUEUE_PORT: String(port), ORCH_ART_LIVE: 'off', ORCH_NOW: 'off', ORCH_QUEUE_HOLD_MS: String(holdMs), PATH: `${bin}:${process.env.PATH}`, HOME: home, ORCH_SID: '', ...env }, stdio: ['ignore', 'pipe', 'pipe'], detached: true,
+    });
+    s.stdout!.on('data', d => { if (srv === s) out += d; });
+    s.stderr!.on('data', d => { if (srv === s) err += d; });
+    s.on('exit', c => { if (srv === s) exited = c; });
+    try {
+      await new Promise<void>((res, rej) => { s.stdout!.on('data', () => out.includes('queue on http://127.0.0.1') && res()); s.on('exit', c => rej(new Error(`exit ${c}: ${err}`))); });
+      break;
+    } catch (e) { if (tries >= 5 || !/EADDRINUSE/.test((e as Error).message)) throw e; }
+  }
   const prompts = () => existsSync(join(dir, 'prompts.txt')) ? readFileSync(join(dir, 'prompts.txt'), 'utf8') : '';
-  const stop = () => { srv.kill(); rmSync(dir, { recursive: true, force: true }); };
-  return { dir, port, base: `http://127.0.0.1:${port}`, prompts, transcript, stop, kill: () => srv.kill(), out: () => out, err: () => err, exited: () => exited };
+  // Its own process group (detached), so the fake herdr and orch it started die with it and write nothing into a folder
+  // being removed; the removal still tries again for a write that was already under way.
+  const killAll = () => { try { process.kill(-srv.pid!, 'SIGTERM'); } catch { srv.kill(); } };
+  const stop = () => { killAll(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); };
+  return { dir, port, base: `http://127.0.0.1:${port}`, prompts, transcript, stop, kill: killAll, out: () => out, err: () => err, exited: () => exited };
 }
